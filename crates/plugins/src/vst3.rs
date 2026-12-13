@@ -509,22 +509,28 @@ struct Timer {
     next: Instant,
 }
 
+/// A file an editor's run loop watches: the registration's own number (a handler that lets go
+/// of a file and registers it again makes a new one), its handler and the file.
+type Watch = (u64, ComPtr<IEventHandler>, FileDescriptor);
+
 /// What a run loop has due ([`Frame::due`]): each watched file with something for its handler,
 /// and whether that is its end; then each timer whose time has come.
-type Due = (Vec<(ComPtr<IEventHandler>, FileDescriptor, bool)>, Vec<ComPtr<ITimerHandler>>);
+type Due = (Vec<(Watch, bool)>, Vec<ComPtr<ITimerHandler>>);
 
 /// The host's side of an editor's window: a resize the editor asks for and, on Linux, its run
 /// loop (`IRunLoop`, which an editor finds through its frame): the files it watches and the
 /// timers it sets, run on the main thread by [`Instance::idle`].
 struct Frame {
     window: *mut c_void,
-    watched: Mutex<Vec<(ComPtr<IEventHandler>, FileDescriptor)>>,
+    watched: Mutex<Vec<Watch>>,
+    /// The number the next registration is given.
+    registrations: AtomicU64,
     timers: Mutex<Vec<Timer>>,
 }
 
 impl Frame {
     fn new(window: *mut c_void) -> Frame {
-        Frame { window, watched: Mutex::new(Vec::new()), timers: Mutex::new(Vec::new()) }
+        Frame { window, watched: Mutex::new(Vec::new()), registrations: AtomicU64::new(0), timers: Mutex::new(Vec::new()) }
     }
 
     /// What is due now: the watched files that have something for their handler (and whether
@@ -533,15 +539,15 @@ impl Frame {
     fn due(&self) -> Due {
         use crate::editor::Ready;
         let watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let fds: Vec<FileDescriptor> = watched.iter().map(|(_, fd)| *fd).collect();
+        let fds: Vec<FileDescriptor> = watched.iter().map(|(_, _, fd)| *fd).collect();
         let ready = crate::editor::readable(&fds);
         let ready = watched
             .into_iter()
             .zip(ready)
-            .filter_map(|((handler, fd), ready)| match ready {
+            .filter_map(|(watch, ready)| match ready {
                 Ready::Nothing => None,
-                Ready::Data => Some((handler, fd, false)),
-                Ready::Ended => Some((handler, fd, true)),
+                Ready::Data => Some((watch, false)),
+                Ready::Ended => Some((watch, true)),
             })
             .collect();
         let now = Instant::now();
@@ -557,9 +563,10 @@ impl Frame {
         (ready, fired)
     }
 
-    /// Whether `handler` still watches `fd`: one a handler before it let go of is not called.
-    fn watches(&self, handler: &ComPtr<IEventHandler>, fd: FileDescriptor) -> bool {
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(h, f)| h.as_ptr() == handler.as_ptr() && *f == fd)
+    /// Whether the registration `id` still stands: one a handler before it let go of is not
+    /// called.
+    fn watches(&self, id: u64) -> bool {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(i, _, _)| *i == id)
     }
 
     /// Whether `handler` is still a timer's.
@@ -567,13 +574,13 @@ impl Frame {
         self.timers.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|t| t.handler.as_ptr() == handler.as_ptr())
     }
 
-    /// Stops watching `fd` for `handler`: that file ended, and it was told. The other files the
-    /// handler watches stay watched.
-    fn forget(&self, handler: &ComPtr<IEventHandler>, fd: FileDescriptor) {
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).retain(|(h, f)| {
-            let keep = h.as_ptr() != handler.as_ptr() || *f != fd;
+    /// Ends the registration `id`: its file ended, and its handler was told. The other files the
+    /// handler watches stay watched, and so does one it registered again while it was told.
+    fn forget(&self, id: u64) {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).retain(|(i, _, fd)| {
+            let keep = *i != id;
             if !keep {
-                crate::editor::unwatch(*f);
+                crate::editor::unwatch(*fd);
             }
             keep
         });
@@ -586,7 +593,7 @@ impl Frame {
 
     /// Lets go of every handler and timer: the editor is gone.
     fn stop(&self) {
-        for (_, fd) in std::mem::take(&mut *self.watched.lock().unwrap_or_else(PoisonError::into_inner)) {
+        for (_, _, fd) in std::mem::take(&mut *self.watched.lock().unwrap_or_else(PoisonError::into_inner)) {
             crate::editor::unwatch(fd);
         }
         self.timers.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -612,14 +619,15 @@ fn kept<I: Interface>(ptr: *mut I) -> Option<ComPtr<I>> {
 impl IRunLoopTrait for Frame {
     unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: FileDescriptor) -> tresult {
         let Some(handler) = kept(handler) else { return kInvalidArgument };
-        self.watched.lock().unwrap_or_else(PoisonError::into_inner).push((handler, fd));
+        let id = self.registrations.fetch_add(1, Ordering::Relaxed);
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).push((id, handler, fd));
         crate::editor::watch(fd);
         kResultOk
     }
 
     unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
         let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
-        watched.retain(|(h, fd)| {
+        watched.retain(|(_, h, fd)| {
             let keep = h.as_ptr() != handler;
             if !keep {
                 crate::editor::unwatch(*fd);
@@ -1008,15 +1016,15 @@ impl Instance {
         let due = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.due());
         if let Some((files, timers)) = due {
             let frame = || self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|e| e.frame.clone());
-            for (handler, fd, ended) in files {
+            for ((id, handler, fd), ended) in files {
                 // One that a handler before it let go of is not called.
-                if !frame().is_some_and(|f| f.watches(&handler, fd)) {
+                if !frame().is_some_and(|f| f.watches(id)) {
                     continue;
                 }
                 // SAFETY: a handler the editor registered, called on the main thread as VST3 asks.
                 let _ = self.call(|| unsafe { handler.onFDIsSet(fd) });
                 if ended && let Some(f) = frame() {
-                    f.forget(&handler, fd);
+                    f.forget(id);
                 }
             }
             for handler in timers {
@@ -1025,6 +1033,27 @@ impl Instance {
                 }
                 // SAFETY: as above.
                 let _ = self.call(|| unsafe { handler.onTimer() });
+            }
+        }
+        // A window the user resized: its editor is told the size, as far as it takes it, and the
+        // window is made the size it took.
+        let resized = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|e| e.window.resized().map(|size| (e.view.clone(), size)));
+        if let Some((view, (width, height))) = resized {
+            let side = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+            // SAFETY: the editor's view, asked on the main thread to fit the size, then given it.
+            let took = self.call(|| unsafe {
+                let mut rect = ViewRect { left: 0, top: 0, right: side(width), bottom: side(height) };
+                view.checkSizeConstraint(&mut rect);
+                view.onSize(&mut rect);
+                rect
+            });
+            if let Ok(rect) = took {
+                let took = ((rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
+                if took != (width, height)
+                    && let Some(editor) = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_mut()
+                {
+                    editor.window.resize(took.0, took.1);
+                }
             }
         }
         let closed = self.editor.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|e| e.window.closed() || self.crash().is_some());
@@ -1296,6 +1325,11 @@ mod run_loop_tests {
         unsafe fn onFDIsSet(&self, _fd: FileDescriptor) {}
     }
 
+    /// The registration numbers standing for `fd`.
+    fn registrations(frame: &Frame, fd: FileDescriptor) -> Vec<u64> {
+        frame.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, _, f)| *f == fd).map(|(id, _, _)| *id).collect()
+    }
+
     #[test]
     fn a_file_that_ends_lets_go_of_that_file_only() {
         let frame = Frame::new(ptr::null_mut());
@@ -1306,11 +1340,30 @@ mod run_loop_tests {
             assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1001), kResultOk);
             assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1002), kResultOk);
         }
-        frame.forget(&handler, 1001);
-        assert!(!frame.watches(&handler, 1001));
-        assert!(frame.watches(&handler, 1002), "the handler's other file is still watched");
+        let (first, second) = (registrations(&frame, 1001)[0], registrations(&frame, 1002)[0]);
+        frame.forget(first);
+        assert!(!frame.watches(first));
+        assert!(frame.watches(second), "the handler's other file is still watched");
         // SAFETY: as above.
         assert_eq!(unsafe { frame.unregisterEventHandler(handler.as_ptr()) }, kResultOk);
-        assert!(!frame.watches(&handler, 1002));
+        assert!(!frame.watches(second));
+    }
+
+    #[test]
+    fn a_file_registered_again_while_its_end_is_told_stays_watched() {
+        let frame = Frame::new(ptr::null_mut());
+        let quiet = ComWrapper::new(Quiet);
+        let handler = quiet.to_com_ptr::<IEventHandler>().unwrap();
+        // SAFETY: a live handler, kept by the frame for as long as it watches.
+        assert_eq!(unsafe { frame.registerEventHandler(handler.as_ptr(), 1003) }, kResultOk);
+        let ended = registrations(&frame, 1003)[0];
+        // Told of the end, the handler lets go and registers a new file under the same number.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(frame.unregisterEventHandler(handler.as_ptr()), kResultOk);
+            assert_eq!(frame.registerEventHandler(handler.as_ptr(), 1003), kResultOk);
+        }
+        frame.forget(ended);
+        assert_eq!(registrations(&frame, 1003).len(), 1, "the new registration is not the one that ended");
     }
 }

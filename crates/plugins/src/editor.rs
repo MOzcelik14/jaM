@@ -166,6 +166,11 @@ mod win32 {
         pub fn closed(&self) -> bool {
             self.closed.load(Ordering::Acquire)
         }
+
+        /// The size the user resized it to since last asked (#88 covers Windows).
+        pub fn resized(&self) -> Option<(u32, u32)> {
+            None
+        }
     }
 
     impl Drop for Window {
@@ -229,6 +234,11 @@ mod x11 {
     //! only when one of those files has something to read or a timer is due, so that
     //! [`crate::idle`] runs the loop on the main thread, as VST3 asks. An editor that sits still
     //! costs the interface no frames.
+    //!
+    //! The thread is also the XEmbed embedder: a window an editor makes in ours (or moves into
+    //! it) is told it is embedded (`XEMBED_EMBEDDED_NOTIFY`, which VSTGUI waits for before it
+    //! shows itself) and mapped while its `_XEMBED_INFO` asks for it. A window the user resizes
+    //! is noted ([`Window::resized`]) for the main thread to tell the editor.
 
     use std::error::Error;
     use std::ffi::{c_int, c_void};
@@ -238,7 +248,10 @@ mod x11 {
 
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, PropMode, StackMode, WindowClass};
+    use x11rb::protocol::xproto::{
+        AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
+        StackMode, WindowClass,
+    };
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
 
@@ -269,13 +282,100 @@ mod x11 {
         delete: u32,
         name: u32,
         utf8: u32,
+        xembed: u32,
+        xembed_info: u32,
     }
 
-    /// The editor windows open, each with whether its size is fixed, and the ones the user closed.
+    /// An editor window open: its id, whether its size is fixed, the size the editor in it has,
+    /// the size the window has, the size the user resized it to while the editor is yet to be
+    /// told, and when the window was last asked to be the editor's size, and how many times.
+    struct Open {
+        id: u32,
+        fixed: bool,
+        size: (u32, u32),
+        actual: (u32, u32),
+        resized: Option<(u32, u32)>,
+        asked: Option<(Instant, u32)>,
+    }
+
+    impl Open {
+        fn new(id: u32, fixed: bool, size: (u32, u32)) -> Open {
+            Open { id, fixed, size, actual: size, resized: None, asked: None }
+        }
+    }
+
+    /// How long a window manager is given to make a window the size it was asked before it is
+    /// asked again, and how many times it is asked. KWin, for one, lets a window's own resize
+    /// go while the user drags its border, and the window would stay the size the user left it,
+    /// with the editor smaller than it.
+    const ASK_AGAIN: Duration = Duration::from_millis(250);
+    const ASKS: u32 = 8;
+
+    /// The editor windows open, and the ones the user closed.
     struct Windows {
-        open: Vec<(u32, bool)>,
+        open: Vec<Open>,
         closed: Vec<u32>,
     }
+
+    impl Windows {
+        fn get(&mut self, id: u32) -> Option<&mut Open> {
+            self.open.iter_mut().find(|o| o.id == id)
+        }
+
+        /// Whether `id` is one of our editor windows.
+        fn ours(&self, id: u32) -> bool {
+            self.open.iter().any(|o| o.id == id)
+        }
+
+        /// The window `id` is now `size`: whether that is news for its editor (the user resized
+        /// it to a size the editor does not have).
+        fn configured(&mut self, id: u32, size: (u32, u32)) -> bool {
+            let Some(open) = self.get(id) else { return false };
+            open.actual = size;
+            if open.actual == open.size {
+                open.asked = None;
+                return false;
+            }
+            if open.fixed {
+                return false;
+            }
+            open.size = size;
+            open.resized = Some(size);
+            open.asked = None;
+            true
+        }
+
+        /// The editor in the window `id` is now `size`, which the window is asked to be.
+        fn sized(&mut self, id: u32, size: (u32, u32), now: Instant) -> bool {
+            let Some(open) = self.get(id) else { return false };
+            open.size = size;
+            // The window's report of the editor's own size is no news.
+            open.resized = None;
+            open.asked = Some((now, 0));
+            open.fixed
+        }
+
+        /// The windows that are still not the size of their editor, long enough after they were
+        /// asked, to be asked again; each with that size.
+        fn ask_again(&mut self, now: Instant) -> Vec<(u32, (u32, u32))> {
+            let mut again = Vec::new();
+            for open in &mut self.open {
+                let Some((at, asks)) = open.asked else { continue };
+                if open.actual == open.size || asks >= ASKS {
+                    open.asked = None;
+                } else if now.duration_since(at) >= ASK_AGAIN {
+                    open.asked = Some((now, asks + 1));
+                    again.push((open.id, open.size));
+                }
+            }
+            again
+        }
+    }
+
+    /// `XEMBED_EMBEDDED_NOTIFY`, the XEmbed message's opcode; `XEMBED_MAPPED`, the flag in
+    /// `_XEMBED_INFO` that asks to be shown.
+    const EMBEDDED_NOTIFY: u32 = 0;
+    const XEMBED_MAPPED: u32 = 1;
 
     static WINDOWS: Mutex<Windows> = Mutex::new(Windows { open: Vec::new(), closed: Vec::new() });
     static DISPLAY: OnceLock<Option<Display>> = OnceLock::new();
@@ -306,7 +406,39 @@ mod x11 {
         let (root, black) = conn.setup().roots.get(screen).map(|s| (s.root, s.black_pixel)).ok_or("the X11 display has no such screen")?;
         let atom = |name: &[u8]| -> Result<u32, Box<dyn Error>> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
         let (protocols, delete, name, utf8) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_DELETE_WINDOW")?, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?);
-        Ok(Display { conn, root, black, protocols, delete, name, utf8 })
+        let (xembed, xembed_info) = (atom(b"_XEMBED")?, atom(b"_XEMBED_INFO")?);
+        Ok(Display { conn, root, black, protocols, delete, name, utf8, xembed, xembed_info })
+    }
+
+    /// The editor made the window `child` in ours, `parent`, or moved it there: it is told it is
+    /// embedded, its `_XEMBED_INFO` is watched, and it is shown if that asks for it.
+    fn embed(display: &Display, parent: u32, child: u32) {
+        let conn = &display.conn;
+        let _ = conn.change_window_attributes(child, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+        // Time, opcode, detail, the embedder, the protocol version.
+        let notify = ClientMessageEvent::new(32, child, display.xembed, [x11rb::CURRENT_TIME, EMBEDDED_NOTIFY, 0, parent, 0]);
+        let _ = conn.send_event(false, child, EventMask::NO_EVENT, notify);
+        map_as_asked(display, child);
+    }
+
+    /// Shows or hides the embedded window `child` as its `_XEMBED_INFO` asks; a window without
+    /// one shows itself, and is left alone.
+    fn map_as_asked(display: &Display, child: u32) {
+        let conn = &display.conn;
+        let flags = conn
+            .get_property(false, child, display.xembed_info, display.xembed_info, 0, 2)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().and_then(|mut v| v.nth(1)));
+        match flags {
+            Some(flags) if flags & XEMBED_MAPPED != 0 => {
+                let _ = conn.map_window(child);
+            }
+            Some(_) => {
+                let _ = conn.unmap_window(child);
+            }
+            None => {}
+        }
     }
 
     /// The thread that reads the display (see the module's docs).
@@ -319,13 +451,28 @@ mod x11 {
             let fds = if pending { Vec::new() } else { WATCHED.lock().unwrap_or_else(PoisonError::into_inner).clone() };
             let readable = wait(&fds, TICK);
             let Some(display) = DISPLAY.get().and_then(Option::as_ref) else { continue };
-            let mut closed = false;
+            let (mut closed, mut resized, mut sent) = (false, false, false);
             loop {
                 match display.conn.poll_for_event() {
                     Ok(Some(Event::ClientMessage(event))) if event.type_ == display.protocols && event.data.as_data32()[0] == display.delete => {
                         let _ = display.conn.unmap_window(event.window);
                         windows().closed.push(event.window);
                         closed = true;
+                    }
+                    Ok(Some(Event::CreateNotify(event))) if windows().ours(event.parent) => {
+                        embed(display, event.parent, event.window);
+                        sent = true;
+                    }
+                    Ok(Some(Event::ReparentNotify(event))) if event.event == event.parent && windows().ours(event.parent) => {
+                        embed(display, event.parent, event.window);
+                        sent = true;
+                    }
+                    Ok(Some(Event::ConfigureNotify(event))) if event.event == event.window => {
+                        resized |= windows().configured(event.window, (u32::from(event.width), u32::from(event.height)));
+                    }
+                    Ok(Some(Event::PropertyNotify(event))) if event.atom == display.xembed_info && event.state == Property::NEW_VALUE => {
+                        map_as_asked(display, event.window);
+                        sent = true;
                     }
                     Ok(Some(_)) => {}
                     Ok(None) => break,
@@ -335,7 +482,11 @@ mod x11 {
                     }
                 }
             }
-            if closed {
+            let again = windows().ask_again(Instant::now());
+            for (id, (width, height)) in &again {
+                let _ = display.conn.configure_window(*id, &ConfigureWindowAux::new().width(*width).height(*height));
+            }
+            if closed || sent || !again.is_empty() {
                 let _ = display.conn.flush();
             }
             let due = NEXT.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|next| next <= Instant::now());
@@ -344,7 +495,7 @@ mod x11 {
                 PENDING.store(true, Ordering::Release);
                 woken = Instant::now();
             }
-            if closed || run {
+            if closed || resized || run {
                 crate::wake();
             }
         }
@@ -430,7 +581,8 @@ mod x11 {
             let made = || -> Result<u32, Box<dyn Error>> {
                 let conn = &display.conn;
                 let id = conn.generate_id()?;
-                let aux = CreateWindowAux::new().background_pixel(display.black);
+                // Its own size and the windows editors make in it (or move into it) are reported.
+                let aux = CreateWindowAux::new().background_pixel(display.black).event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_NOTIFY);
                 conn.create_window(
                     x11rb::COPY_DEPTH_FROM_PARENT,
                     id,
@@ -443,7 +595,10 @@ mod x11 {
                     WindowClass::INPUT_OUTPUT,
                     x11rb::COPY_FROM_PARENT,
                     &aux,
-                )?;
+                )?
+                // Made before the editor is handed it: a plugin on a connection of its own makes
+                // its window in ours at once.
+                .check()?;
                 conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
                 conn.change_property8(PropMode::REPLACE, id, display.name, display.utf8, title.as_bytes())?;
                 conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"loopcraft-plugin\0LoopCraft\0")?;
@@ -459,7 +614,7 @@ mod x11 {
                 Ok(id)
             };
             let id = made().map_err(|e| format!("X11 would not make a window for the editor: {e}"))?;
-            windows().open.push((id, !resizable));
+            windows().open.push(Open::new(id, !resizable, (u32::from(side(width)), u32::from(side(height)))));
             Ok(Window { id })
         }
 
@@ -486,12 +641,17 @@ mod x11 {
         pub fn closed(&self) -> bool {
             windows().closed.contains(&self.id)
         }
+
+        /// The size the user resized it to since last asked, for the editor in it.
+        pub fn resized(&self) -> Option<(u32, u32)> {
+            windows().get(self.id).and_then(|o| o.resized.take())
+        }
     }
 
     impl Drop for Window {
         fn drop(&mut self) {
             let mut windows = windows();
-            windows.open.retain(|(id, _)| *id != self.id);
+            windows.open.retain(|o| o.id != self.id);
             windows.closed.retain(|id| *id != self.id);
             drop(windows);
             if let Some(display) = DISPLAY.get().and_then(Option::as_ref) {
@@ -505,10 +665,12 @@ mod x11 {
     pub fn resize_handle(handle: *mut c_void, width: u32, height: u32) {
         let Some(display) = DISPLAY.get().and_then(Option::as_ref) else { return };
         let Ok(id) = u32::try_from(handle as usize) else { return };
-        if windows().open.iter().any(|(open, fixed)| *open == id && *fixed) {
+        let size = (u32::from(side(width)), u32::from(side(height)));
+        let fixed = windows().sized(id, size, Instant::now());
+        if fixed {
             let _ = fix_size(display, id, width, height);
         }
-        let _ = display.conn.configure_window(id, &ConfigureWindowAux::new().width(u32::from(side(width))).height(u32::from(side(height))));
+        let _ = display.conn.configure_window(id, &ConfigureWindowAux::new().width(size.0).height(size.1));
         let _ = display.conn.flush();
     }
 
@@ -579,6 +741,48 @@ mod x11 {
         }
 
         #[test]
+        fn only_a_size_the_editor_does_not_have_is_news_for_it() {
+            let mut windows = Windows { open: Vec::new(), closed: Vec::new() };
+            windows.open.push(Open::new(1, false, (300, 200)));
+            windows.open.push(Open::new(2, true, (300, 200)));
+            assert!(!windows.configured(1, (300, 200)), "the size it has");
+            assert!(windows.configured(1, (400, 250)));
+            assert_eq!(windows.get(1).and_then(|o| o.resized.take()), Some((400, 250)));
+            assert!(!windows.configured(1, (400, 250)), "told once");
+            assert!(!windows.configured(2, (500, 500)), "a fixed size is not resized");
+            assert!(!windows.configured(3, (500, 500)), "not one of ours");
+            assert!(windows.ours(2) && !windows.ours(3));
+        }
+
+        #[test]
+        fn a_window_left_bigger_than_its_editor_is_asked_again_until_it_fits() {
+            let mut windows = Windows { open: Vec::new(), closed: Vec::new() };
+            windows.open.push(Open::new(1, false, (300, 200)));
+            let start = Instant::now();
+            // The user drags it wider; the editor keeps its shape, and the window is asked to fit.
+            assert!(windows.configured(1, (450, 200)));
+            assert!(!windows.sized(1, (300, 200), start));
+            assert!(windows.ask_again(start).is_empty(), "the window manager is given time");
+            // It let that go (the drag went on): asked again, and again, a few times at most.
+            assert_eq!(windows.ask_again(start + ASK_AGAIN), vec![(1, (300, 200))]);
+            assert!(windows.ask_again(start + ASK_AGAIN).is_empty());
+            let mut at = start + ASK_AGAIN;
+            let mut asks = 1;
+            loop {
+                at += ASK_AGAIN;
+                if windows.ask_again(at).is_empty() {
+                    break;
+                }
+                asks += 1;
+            }
+            assert_eq!(asks, ASKS, "a window manager that never gives in is not asked for ever");
+            // Once it fits, it is left alone.
+            assert!(!windows.sized(1, (300, 200), at));
+            assert!(!windows.configured(1, (300, 200)), "its own size is no news");
+            assert!(windows.ask_again(at + ASK_AGAIN * 4).is_empty());
+        }
+
+        #[test]
         fn the_earliest_timer_is_the_one_waited_for_until_the_next_idle() {
             let now = Instant::now();
             schedule(now + Duration::from_secs(9));
@@ -612,6 +816,9 @@ impl Window {
     pub fn resize(&mut self, _width: u32, _height: u32) {}
     pub fn closed(&self) -> bool {
         true
+    }
+    pub fn resized(&self) -> Option<(u32, u32)> {
+        None
     }
 }
 
