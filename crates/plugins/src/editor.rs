@@ -1,11 +1,11 @@
 //! The windows plugin editors show in. On Windows each editor is embedded in a window of ours,
-//! owned by the app's window so that it stays in front of it. On Linux and FreeBSD a VST3 editor is embedded
-//! in an X11 window of ours (under XWayland too), kept in front of the app's window when that is
-//! an X11 one; elsewhere an editor shows in a window of its own when the plugin can make one.
+//! owned by the app's window so that it stays in front of it. On Linux and FreeBSD a VST3 or CLAP
+//! editor is embedded in an X11 window of ours (under XWayland too), kept in front of the app's
+//! window when that is an X11 one; elsewhere an editor shows in a window of its own when the
+//! plugin can make one. The files and timers an X11 editor runs on (a VST3 run loop's, a CLAP
+//! plugin's `clap.posix-fd-support` and `clap.timer-support`) are [`watch`]ed and
+//! [`schedule`]d here, and run on the main thread by [`crate::idle`].
 //!
-//! shortcut: CLAP editors are embedded on Windows only: on Linux and FreeBSD embedding wants the host's timer
-//! and file extensions, which this host does not offer yet; a CLAP editor that can float still
-//! shows.
 //! On macOS a plugin that can only be embedded (in an NSView) says it has no editor here; add
 //! that window when a user of macOS reports one.
 
@@ -20,9 +20,9 @@ pub const API: &CStr = if cfg!(windows) {
 };
 
 /// Whether CLAP editors are embedded in windows of ours here.
-pub const EMBEDS: bool = cfg!(windows);
+pub const EMBEDS: bool = WINDOWS;
 
-/// What a file a VST3 editor's run loop watches has for it ([`readable`]).
+/// What a file an editor's run loop watches has for it ([`readable`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ready {
     /// Nothing yet.
@@ -47,7 +47,7 @@ impl Ready {
     }
 }
 
-/// Whether there are windows of ours to embed a VST3 editor in here.
+/// Whether there are windows of ours to embed an editor in here.
 pub const WINDOWS: bool = cfg!(any(windows, all(unix, not(target_os = "macos"))));
 
 #[cfg(windows)]
@@ -229,10 +229,10 @@ pub fn set_owner(window: *mut c_void) {
 mod x11 {
     //! One connection to the X11 display for every editor window, opened with the first. A thread
     //! of its own reads what the display sends: a window the user closed is hidden at once and
-    //! taken down on the next idle, and the interface is woken for it. It also watches what VST3
+    //! taken down on the next idle, and the interface is woken for it. It also watches what
     //! editors asked their run loop to watch ([`watch`], [`schedule`]) and wakes the interface
     //! only when one of those files has something to read or a timer is due, so that
-    //! [`crate::idle`] runs the loop on the main thread, as VST3 asks. An editor that sits still
+    //! [`crate::idle`] runs the loop on the main thread, as VST3 and CLAP ask. An editor that sits still
     //! costs the interface no frames.
     //!
     //! The thread is also the XEmbed embedder: a window an editor makes in ours (or moves into
@@ -258,7 +258,7 @@ mod x11 {
     /// The app's own window, which editor windows are kept in front of (0: none, or not X11).
     pub static OWNER: AtomicU32 = AtomicU32::new(0);
 
-    /// The files VST3 editors' run loops watch (one entry per handler).
+    /// The files editors' run loops watch (one entry per handler or registration).
     static WATCHED: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
 
     /// When the next run-loop timer is due, if one is set.
@@ -514,12 +514,12 @@ mod x11 {
         poll(fds, timeout).iter().any(|p| p.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0)
     }
 
-    /// A VST3 editor's run loop watches the file `fd`.
+    /// An editor's run loop watches the file `fd`.
     pub fn watch(fd: c_int) {
         WATCHED.lock().unwrap_or_else(PoisonError::into_inner).push(fd);
     }
 
-    /// A VST3 editor's run loop no longer watches the file `fd` (for one handler).
+    /// An editor's run loop no longer watches the file `fd` (for one handler).
     pub fn unwatch(fd: c_int) {
         let mut watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(at) = watched.iter().position(|&w| w == fd) {
@@ -527,7 +527,7 @@ mod x11 {
         }
     }
 
-    /// A VST3 editor set a run-loop timer next due at `at`.
+    /// An editor set a run-loop timer next due at `at`.
     pub fn schedule(at: Instant) {
         let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
         *next = Some(next.map_or(at, |n| n.min(at)));
@@ -830,7 +830,7 @@ pub fn scale() -> f64 {
     1.0
 }
 
-/// Linux's VST3 run loop, where there is none: nothing is ever watched or scheduled.
+/// Linux's editor run loop, where there is none: nothing is ever watched or scheduled.
 #[cfg(not(all(unix, not(target_os = "macos"))))]
 pub fn watch(_fd: std::ffi::c_int) {}
 

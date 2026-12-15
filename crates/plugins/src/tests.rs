@@ -16,11 +16,14 @@ use clap_sys::events::{
     CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING, clap_event_note, clap_event_transport,
 };
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_host_gui, clap_plugin_gui, clap_window};
+use clap_sys::ext::posix_fd_support::{CLAP_EXT_POSIX_FD_SUPPORT, clap_plugin_posix_fd_support, clap_posix_fd_flags};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
+use clap_sys::ext::timer_support::{CLAP_EXT_TIMER_SUPPORT, clap_plugin_timer_support};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status};
 use clap_sys::stream::{clap_istream, clap_ostream};
@@ -69,6 +72,9 @@ struct Stand {
     hidden_released: u32,
     /// It refuses to show its editor.
     refuses_show: bool,
+    /// The times its timers fired, and what it was told of its files.
+    timers: u32,
+    told: Vec<(i32, u32)>,
 }
 
 static DESTROYED: AtomicU32 = AtomicU32::new(0);
@@ -254,6 +260,10 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         (&raw const STATE).cast()
     } else if id == CLAP_EXT_GUI {
         (&raw const GUI).cast()
+    } else if id == CLAP_EXT_TIMER_SUPPORT {
+        (&raw const TIMER).cast()
+    } else if id == CLAP_EXT_POSIX_FD_SUPPORT {
+        (&raw const FILES).cast()
     } else {
         ptr::null()
     }
@@ -291,12 +301,29 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         released: false,
         hidden_released: 0,
         refuses_show: false,
+        timers: 0,
+        told: Vec::new(),
     }));
     unsafe {
         (*stand).plugin.plugin_data = stand.cast();
+        MADE.set(&(*stand).plugin);
         &(*stand).plugin
     }
 }
+
+thread_local! {
+    /// The stand-in last made on this thread.
+    static MADE: Cell<*const clap_plugin> = const { Cell::new(ptr::null()) };
+}
+
+unsafe extern "C" fn on_timer(plugin: *const clap_plugin, _: clap_id) {
+    unsafe { stand(plugin) }.timers += 1;
+}
+unsafe extern "C" fn on_fd(plugin: *const clap_plugin, fd: i32, flags: clap_posix_fd_flags) {
+    unsafe { stand(plugin) }.told.push((fd, flags));
+}
+static TIMER: clap_plugin_timer_support = clap_plugin_timer_support { on_timer: Some(on_timer) };
+static FILES: clap_plugin_posix_fd_support = clap_plugin_posix_fd_support { on_fd: Some(on_fd) };
 
 static FACTORY: clap_plugin_factory = clap_plugin_factory { get_plugin_count: Some(count), get_plugin_descriptor: Some(get), create_plugin: Some(create) };
 
@@ -480,4 +507,53 @@ fn a_copy_that_goes_with_its_floating_editor_shown_takes_the_editor_down_first()
     clap::instance(half.handle()).unwrap().open_editor("Half").unwrap();
     drop(half);
     assert_eq!(DESTROYED_WITH_EDITOR.load(Ordering::SeqCst), before, "the plugin was destroyed with its editor still made");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn the_timers_and_files_a_plugin_registers_call_it_back_on_idle() {
+    use clap_sys::ext::posix_fd_support::{CLAP_POSIX_FD_ERROR, CLAP_POSIX_FD_READ, clap_host_posix_fd_support};
+    use clap_sys::ext::timer_support::clap_host_timer_support;
+    /// What the host behind `plugin` offers as `id`.
+    fn host_extension<T>(plugin: *const clap_plugin, id: &CStr) -> *const T {
+        let host = unsafe { stand(plugin) }.host;
+        unsafe { (*host).get_extension.map(|get| get(host, id.as_ptr())) }.unwrap_or(ptr::null()).cast()
+    }
+    let _lib = library();
+    let half = load("test.half", &[]);
+    let instance = clap::instance(half.handle()).unwrap();
+    let plugin = MADE.get();
+    let host = unsafe { stand(plugin) }.host;
+    let timers = host_extension::<clap_host_timer_support>(plugin, CLAP_EXT_TIMER_SUPPORT);
+    let files = host_extension::<clap_host_posix_fd_support>(plugin, CLAP_EXT_POSIX_FD_SUPPORT);
+    assert!(!timers.is_null() && !files.is_null(), "an X11 editor's loop is offered");
+    let mut id: clap_id = 0;
+    assert!(unsafe { (*timers).register_timer.unwrap()(host, 1, &mut id) });
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let [read, write] = fds;
+    assert!(unsafe { (*files).register_fd.unwrap()(host, read, CLAP_POSIX_FD_READ) });
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let next = instance.idle();
+    assert!(unsafe { stand(plugin) }.timers > 0, "a due timer fires");
+    assert!(next.is_some(), "and is set for its next time");
+    assert!(unsafe { stand(plugin) }.told.is_empty(), "an empty pipe has nothing to tell");
+    assert_eq!(unsafe { libc::write(write, [1u8].as_ptr().cast(), 1) }, 1);
+    instance.idle();
+    assert_eq!(unsafe { stand(plugin) }.told.last(), Some(&(read, CLAP_POSIX_FD_READ)));
+    // The other end goes: it is told once, with the error, and the file is watched no longer.
+    unsafe { libc::close(write) };
+    instance.idle();
+    assert_eq!(unsafe { stand(plugin) }.told.last(), Some(&(read, CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR)));
+    let told = unsafe { stand(plugin) }.told.len();
+    instance.idle();
+    assert_eq!(unsafe { stand(plugin) }.told.len(), told, "an ended file is not told again");
+    assert!(!unsafe { (*files).unregister_fd.unwrap()(host, read) }, "it was let go");
+    // A timer it lets go of fires no more.
+    assert!(unsafe { (*timers).unregister_timer.unwrap()(host, id) });
+    let fired = unsafe { stand(plugin) }.timers;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert_eq!(instance.idle(), None, "no timer is left");
+    assert_eq!(unsafe { stand(plugin) }.timers, fired);
+    unsafe { libc::close(read) };
 }

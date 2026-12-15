@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
@@ -23,11 +24,16 @@ use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, cla
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
+use clap_sys::ext::posix_fd_support::{
+    CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_ERROR, CLAP_POSIX_FD_READ, clap_host_posix_fd_support, clap_plugin_posix_fd_support, clap_posix_fd_flags,
+};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
+use clap_sys::ext::timer_support::{CLAP_EXT_TIMER_SUPPORT, clap_host_timer_support, clap_plugin_timer_support};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
+use clap_sys::id::{CLAP_INVALID_ID, clap_id};
 use clap_sys::plugin::clap_plugin;
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
@@ -206,6 +212,118 @@ struct HostData {
     /// And the plugin destroyed it itself (`was_destroyed`): it is only acknowledged with
     /// `destroy`, never hidden.
     destroyed: AtomicBool,
+    /// The timers and files it asked the host to run (main thread).
+    run_loop: Mutex<RunLoop>,
+}
+
+/// Registrations a plugin may hold of each kind, and the longest timer period taken (an hour).
+const MOST_REGISTRATIONS: usize = 256;
+const LONGEST_PERIOD_MS: u32 = 3_600_000;
+
+/// A timer a plugin set: its id, how often it fires and when next.
+struct Timer {
+    id: clap_id,
+    every: Duration,
+    next: Instant,
+}
+
+/// The timers and files a plugin asked the host to run (`clap.timer-support`,
+/// `clap.posix-fd-support`). An editor in an X11 window has no event loop of its own: it hands
+/// the host its display connection's file and its repaint timers, the editor windows' thread
+/// ([`crate::editor`]) wakes the interface when one has something, and [`Instance::idle`] calls
+/// the plugin back on the main thread, as CLAP asks. The plugin's callbacks run with no lock held,
+/// so it may register and unregister from inside them.
+#[derive(Default)]
+struct RunLoop {
+    timers: Vec<Timer>,
+    files: Vec<(i32, clap_posix_fd_flags)>,
+    /// The id the next timer gets: ids are not used again in one copy.
+    next_id: clap_id,
+}
+
+impl RunLoop {
+    /// A timer every `period_ms` from `now`: its id and when it first fires. `None` once there
+    /// are too many, or no ids are left.
+    fn add_timer(&mut self, period_ms: u32, now: Instant) -> Option<(clap_id, Instant)> {
+        if self.timers.len() >= MOST_REGISTRATIONS {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).filter(|&next| next != CLAP_INVALID_ID)?;
+        let every = Duration::from_millis(u64::from(period_ms.clamp(1, LONGEST_PERIOD_MS)));
+        let next = now + every;
+        self.timers.push(Timer { id, every, next });
+        Some((id, next))
+    }
+
+    fn remove_timer(&mut self, id: clap_id) -> bool {
+        let before = self.timers.len();
+        self.timers.retain(|t| t.id != id);
+        self.timers.len() != before
+    }
+
+    fn has_timer(&self, id: clap_id) -> bool {
+        self.timers.iter().any(|t| t.id == id)
+    }
+
+    /// The timers due at `now`, each set for its next time from `now`: a late frame fires each
+    /// once rather than every tick it missed.
+    fn due(&mut self, now: Instant) -> Vec<clap_id> {
+        self.timers
+            .iter_mut()
+            .filter(|t| t.next <= now)
+            .map(|t| {
+                t.next = now + t.every;
+                t.id
+            })
+            .collect()
+    }
+
+    /// When the next timer is due.
+    fn next(&self) -> Option<Instant> {
+        self.timers.iter().map(|t| t.next).min()
+    }
+
+    /// Watches the file `fd` for what `flags` asks. Only reading is offered: the editor windows'
+    /// thread waits for files to read, and a file open for writing would be ready at every look.
+    fn add_file(&mut self, fd: i32, flags: clap_posix_fd_flags) -> bool {
+        if fd < 0 || !reads_only(flags) || self.files.len() >= MOST_REGISTRATIONS || self.files.iter().any(|&(f, _)| f == fd) {
+            return false;
+        }
+        self.files.push((fd, flags));
+        true
+    }
+
+    /// The flags `fd` was watched for before they became `flags`.
+    fn modify_file(&mut self, fd: i32, flags: clap_posix_fd_flags) -> Option<clap_posix_fd_flags> {
+        if !reads_only(flags) {
+            return None;
+        }
+        let entry = self.files.iter_mut().find(|(f, _)| *f == fd)?;
+        Some(std::mem::replace(&mut entry.1, flags))
+    }
+
+    /// The flags `fd` was watched for, no longer.
+    fn remove_file(&mut self, fd: i32) -> Option<clap_posix_fd_flags> {
+        let at = self.files.iter().position(|&(f, _)| f == fd)?;
+        Some(self.files.swap_remove(at).1)
+    }
+
+    fn watches(&self, fd: i32) -> Option<clap_posix_fd_flags> {
+        self.files.iter().find(|&&(f, _)| f == fd).map(|&(_, flags)| flags)
+    }
+}
+
+/// `flags` ask for nothing but reading and errors.
+fn reads_only(flags: clap_posix_fd_flags) -> bool {
+    flags & !(CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR) == 0
+}
+
+/// Tells the editor windows' thread to wait for `fd` when `flags` ask to read it, or no longer.
+fn watch(fd: i32, flags: clap_posix_fd_flags, on: bool) {
+    if flags & CLAP_POSIX_FD_READ != 0 {
+        if on { crate::editor::watch(fd) } else { crate::editor::unwatch(fd) }
+    }
 }
 
 static HOST_NAME: &CStr = c"LoopCraft";
@@ -234,6 +352,15 @@ unsafe extern "C" fn host_extension(_host: *const clap_host, id: *const c_char) 
     }
     if id == CLAP_EXT_PARAMS {
         return (&raw const PARAMS).cast();
+    }
+    // Where editors are X11 windows, which have no event loop of their own.
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        if id == CLAP_EXT_TIMER_SUPPORT {
+            return (&raw const TIMER_SUPPORT).cast();
+        }
+        if id == CLAP_EXT_POSIX_FD_SUPPORT {
+            return (&raw const FD_SUPPORT).cast();
+        }
     }
     ptr::null()
 }
@@ -308,12 +435,70 @@ unsafe extern "C" fn params_clear(_host: *const clap_host, _id: u32, _flags: u32
 
 static PARAMS: clap_host_params = clap_host_params { rescan: Some(params_rescan), clear: Some(params_clear), request_flush: Some(host_nothing) };
 
+/// The run loop behind `host`.
+///
+/// # Safety
+/// As [`data`].
+unsafe fn run_loop<'a>(host: *const clap_host) -> std::sync::MutexGuard<'a, RunLoop> {
+    // SAFETY: as the function says.
+    unsafe { data(host) }.run_loop.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+unsafe extern "C" fn register_timer(host: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
+    if timer_id.is_null() {
+        return false;
+    }
+    // SAFETY: the plugin calls back with the host it was given.
+    let Some((id, next)) = unsafe { run_loop(host) }.add_timer(period_ms, Instant::now()) else { return false };
+    // SAFETY: the plugin's own place for the id, checked above.
+    unsafe { *timer_id = id };
+    crate::editor::schedule(next);
+    true
+}
+
+unsafe extern "C" fn unregister_timer(host: *const clap_host, timer_id: clap_id) -> bool {
+    // SAFETY: the plugin calls back with the host it was given.
+    unsafe { run_loop(host) }.remove_timer(timer_id)
+}
+
+static TIMER_SUPPORT: clap_host_timer_support = clap_host_timer_support { register_timer: Some(register_timer), unregister_timer: Some(unregister_timer) };
+
+unsafe extern "C" fn register_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    // SAFETY: the plugin calls back with the host it was given.
+    let added = unsafe { run_loop(host) }.add_file(fd, flags);
+    if added {
+        watch(fd, flags, true);
+    }
+    added
+}
+
+unsafe extern "C" fn modify_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    // SAFETY: the plugin calls back with the host it was given.
+    let Some(before) = unsafe { run_loop(host) }.modify_file(fd, flags) else { return false };
+    watch(fd, before, false);
+    watch(fd, flags, true);
+    true
+}
+
+unsafe extern "C" fn unregister_fd(host: *const clap_host, fd: i32) -> bool {
+    // SAFETY: the plugin calls back with the host it was given.
+    let Some(before) = unsafe { run_loop(host) }.remove_file(fd) else { return false };
+    watch(fd, before, false);
+    true
+}
+
+static FD_SUPPORT: clap_host_posix_fd_support =
+    clap_host_posix_fd_support { register_fd: Some(register_fd), modify_fd: Some(modify_fd), unregister_fd: Some(unregister_fd) };
+
 /// One copy of a plugin, set up to play at one rate.
 pub struct Instance {
     lib: Arc<Library>,
     plugin: *const clap_plugin,
     gui: *const clap_plugin_gui,
     state: *const clap_plugin_state,
+    /// What it is called back with for its timers and files (null: it has none).
+    timer: *const clap_plugin_timer_support,
+    files: *const clap_plugin_posix_fd_support,
     /// Kept alive for the plugin, which holds pointers to them.
     _host: Box<clap_host>,
     data: Box<HostData>,
@@ -387,7 +572,7 @@ impl Instance {
             return Err(format!("{} has no plugin {id}", lib.path.display()));
         }
         // SAFETY: a plugin the factory made, used as CLAP says: init first, then its extensions.
-        let (ok, gui, state_ext, ports) = guard::call(|| unsafe {
+        let (ok, gui, state_ext, ports, timer, files) = guard::call(|| unsafe {
             let ok = (*plugin).init.is_some_and(|init| init(plugin));
             let ext = |id: &CStr| (*plugin).get_extension.map_or(ptr::null(), |get| get(plugin, id.as_ptr()));
             (
@@ -395,6 +580,8 @@ impl Instance {
                 ext(CLAP_EXT_GUI).cast::<clap_plugin_gui>(),
                 ext(CLAP_EXT_STATE).cast::<clap_plugin_state>(),
                 ext(CLAP_EXT_AUDIO_PORTS).cast::<clap_plugin_audio_ports>(),
+                ext(CLAP_EXT_TIMER_SUPPORT).cast::<clap_plugin_timer_support>(),
+                ext(CLAP_EXT_POSIX_FD_SUPPORT).cast::<clap_plugin_posix_fd_support>(),
             )
         })
         .map_err(&stopped)?;
@@ -403,6 +590,8 @@ impl Instance {
             plugin,
             gui,
             state: state_ext,
+            timer,
+            files,
             _host: host,
             data,
             name,
@@ -528,8 +717,9 @@ impl Instance {
         self.call(|plugin| unsafe { (*state).load.is_some_and(|load| load(plugin, &stream)) }).unwrap_or(false)
     }
 
-    /// What it asked the main thread for since the last time: its callback, a new editor size. Main thread.
-    pub(crate) fn idle(&self) {
+    /// What it asked the main thread for since the last time: its callback, its timers and files,
+    /// a new editor size; when its next timer is due. Main thread.
+    pub(crate) fn idle(&self) -> Option<Instant> {
         if self.data.callback.swap(false, Ordering::AcqRel) {
             // SAFETY: what it asked for, on the main thread.
             let _ = self.call(|plugin| unsafe { (*plugin).on_main_thread.inspect(|f| f(plugin)) });
@@ -538,6 +728,7 @@ impl Instance {
         if self.data.closed.swap(false, Ordering::AcqRel) || (self.floating.load(Ordering::Acquire) && self.crash().is_some()) {
             self.close_editor();
         }
+        self.run_loop();
         let resize = self.data.resize.lock().unwrap_or_else(PoisonError::into_inner).take();
         let mut editor = self.editor.lock().unwrap_or_else(PoisonError::into_inner);
         if let (Some((width, height)), Some(window)) = (resize, editor.as_mut()) {
@@ -547,10 +738,74 @@ impl Instance {
                 window.resize(width, height);
             }
         }
+        // A window the user resized: its editor is given the nearest size it takes, and the
+        // window is made that size.
+        if let Some(window) = editor.as_mut()
+            && let Some((width, height)) = window.resized()
+        {
+            let gui = self.gui;
+            // SAFETY: its own editor extension, on the main thread, while the editor shows; the
+            // sizes are ours, alive for the call.
+            let took = self.call(|plugin| unsafe {
+                let (mut w, mut h) = (width, height);
+                if !(*gui).can_resize.is_some_and(|f| f(plugin)) {
+                    return None;
+                }
+                (*gui).adjust_size.map(|f| f(plugin, &mut w, &mut h));
+                (*gui).set_size.is_some_and(|f| f(plugin, w, h)).then_some((w, h))
+            });
+            if let Ok(Some(took)) = took
+                && took != (width, height)
+            {
+                window.resize(took.0, took.1);
+            }
+        }
         // Closed by the user, or stopped by a crash: the editor goes.
         if editor.as_ref().is_some_and(|window| window.closed() || self.crash().is_some()) {
             drop(editor);
             self.close_editor();
+        }
+        self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).next()
+    }
+
+    /// Calls it back for the files it watches that have something, and the timers that are due.
+    /// No lock is held while it runs: it may register and unregister from inside a callback, and
+    /// one it let go of before its turn is not called. Main thread.
+    fn run_loop(&self) {
+        let (due, files) = {
+            let mut run_loop = self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner);
+            (run_loop.due(Instant::now()), run_loop.files.clone())
+        };
+        let still = |fd: i32| self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).watches(fd);
+        if !files.is_empty() {
+            let fds: Vec<std::ffi::c_int> = files.iter().map(|&(fd, _)| fd).collect();
+            for ((fd, _), ready) in files.into_iter().zip(crate::editor::readable(&fds)) {
+                let told = match ready {
+                    crate::editor::Ready::Nothing => continue,
+                    crate::editor::Ready::Data => CLAP_POSIX_FD_READ,
+                    // Its end: it is told once, then no longer watched (it would stay "readable").
+                    crate::editor::Ready::Ended => CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR,
+                };
+                let Some(flags) = still(fd) else { continue };
+                let files_ext = self.files;
+                // SAFETY: its own extension, on the main thread, for a file it registered.
+                let _ = self.call(|plugin| unsafe {
+                    files_ext.as_ref().and_then(|f| f.on_fd).inspect(|on_fd| on_fd(plugin, fd, told & (flags | CLAP_POSIX_FD_ERROR)))
+                });
+                if ready == crate::editor::Ready::Ended
+                    && let Some(before) = self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).remove_file(fd)
+                {
+                    watch(fd, before, false);
+                }
+            }
+        }
+        for id in due {
+            if !self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).has_timer(id) {
+                continue;
+            }
+            let timer = self.timer;
+            // SAFETY: its own extension, on the main thread, for a timer it registered.
+            let _ = self.call(|plugin| unsafe { timer.as_ref().and_then(|t| t.on_timer).inspect(|on_timer| on_timer(plugin, id)) });
         }
     }
 
@@ -619,7 +874,7 @@ impl Instance {
             (*gui).can_resize.is_some_and(|f| f(plugin))
         })?;
         let window = crate::editor::Window::open(title, width.clamp(16, 8192), height.clamp(16, 8192), resizable)?;
-        let parent = clap_window { api, specific: clap_window_handle { win32: window.handle() } };
+        let parent = clap_window { api, specific: window_handle(&window) };
         // SAFETY: as above; `parent` names a window that outlives the editor in it.
         let parented = self.call(|plugin| unsafe { (*gui).set_parent.is_some_and(|f| f(plugin, &parent)) })?;
         if !parented {
@@ -671,6 +926,20 @@ impl Drop for Instance {
             }
             (*plugin).destroy.inspect(|f| f(plugin));
         });
+        // What it left registered (one that crashed could not let go) is watched no longer.
+        let run_loop = std::mem::take(&mut *self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner));
+        for (fd, flags) in run_loop.files {
+            watch(fd, flags, false);
+        }
+    }
+}
+
+/// The window `window` as CLAP names it here: an X11 window id, else a Win32 `HWND`.
+fn window_handle(window: &crate::editor::Window) -> clap_window_handle {
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        clap_window_handle { x11: window.handle() as usize as std::ffi::c_ulong }
+    } else {
+        clap_window_handle { win32: window.handle() }
     }
 }
 
@@ -970,4 +1239,44 @@ impl Drop for Clap {
 #[cfg(test)]
 pub(crate) fn remember(lib: &Arc<Library>) {
     LIBRARIES.lock().unwrap_or_else(PoisonError::into_inner).push((lib.path.clone(), Arc::downgrade(lib)));
+}
+
+#[cfg(test)]
+mod run_loop_tests {
+    use super::*;
+    use clap_sys::ext::posix_fd_support::CLAP_POSIX_FD_WRITE;
+
+    #[test]
+    fn a_timer_fires_once_per_late_look_and_not_after_it_goes() {
+        let mut run_loop = RunLoop::default();
+        let now = Instant::now();
+        let (a, first) = run_loop.add_timer(10, now).unwrap();
+        let (b, _) = run_loop.add_timer(0, now).unwrap();
+        assert_ne!(a, b, "each timer has its own id");
+        assert!(first > now && run_loop.next().is_some_and(|next| next <= first));
+        assert!(run_loop.due(now).is_empty(), "not due yet");
+        let late = now + Duration::from_secs(1);
+        let mut due = run_loop.due(late);
+        due.sort_unstable();
+        assert_eq!(due, vec![a, b], "a late look fires each once");
+        assert!(run_loop.due(late).is_empty(), "and sets it for later");
+        assert!(run_loop.remove_timer(a) && !run_loop.remove_timer(a));
+        assert_eq!(run_loop.due(late + Duration::from_secs(1)), vec![b]);
+        assert!(!run_loop.has_timer(a) && run_loop.has_timer(b));
+    }
+
+    #[test]
+    fn a_file_is_watched_once_and_only_for_reading() {
+        let mut run_loop = RunLoop::default();
+        assert!(run_loop.add_file(7, CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR));
+        assert!(!run_loop.add_file(7, CLAP_POSIX_FD_READ), "a file is registered once");
+        assert!(!run_loop.add_file(-1, CLAP_POSIX_FD_READ), "no such file");
+        assert!(!run_loop.add_file(8, CLAP_POSIX_FD_WRITE), "writing is not offered");
+        assert_eq!(run_loop.modify_file(7, CLAP_POSIX_FD_WRITE), None);
+        assert_eq!(run_loop.modify_file(7, CLAP_POSIX_FD_READ), Some(CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR));
+        assert_eq!(run_loop.modify_file(9, CLAP_POSIX_FD_READ), None, "not registered");
+        assert_eq!(run_loop.watches(7), Some(CLAP_POSIX_FD_READ));
+        assert_eq!(run_loop.remove_file(7), Some(CLAP_POSIX_FD_READ));
+        assert_eq!(run_loop.remove_file(7), None);
+    }
 }
