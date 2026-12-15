@@ -260,6 +260,15 @@ fn main() -> eframe::Result {
             {
                 loopcraft_plugins::set_owner(window.hwnd.get() as *mut std::ffi::c_void);
             }
+            // On X11 too; under Wayland the editors' X11 windows have no owner to name.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc) {
+                match handle.as_raw() {
+                    raw_window_handle::RawWindowHandle::Xlib(window) => loopcraft_plugins::set_owner(window.window as usize as *mut std::ffi::c_void),
+                    raw_window_handle::RawWindowHandle::Xcb(window) => loopcraft_plugins::set_owner(window.window.get() as usize as *mut std::ffi::c_void),
+                    _ => {}
+                }
+            }
             #[cfg(not(target_os = "freebsd"))]
             {
                 app = app.with_midi_input(Box::new(midi_in::MidirIn::new(cc.egui_ctx.clone()))).with_midi_output(Box::new(midi_out::MidirOut::default()));

@@ -40,6 +40,12 @@ libc = "0.2"
 # Editor windows and the crash guard's exception codes.
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_UI_HiDpi"] }
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Editor windows on X11 (MIT OR Apache-2.0), and polling the files a VST3 editor's run loop
+# watches (MIT OR Apache-2.0). Both are in the tree already, through winit.
+x11rb = { version = "0.13", default-features = false }
+libc = "0.2"
+
 [build-dependencies]
 # Compiles the crash guard (`src/guard.c`) where there is a C compiler for it.
 cc = "1"
