@@ -447,6 +447,7 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
     }
     app.settings.seen = Some(revision);
     let prefs = app.session.prefs();
+    crate::i18n::set_language(&prefs.language);
     app.settings.autosave_secs = f64::from(prefs.autosave_secs);
     if app.settings.midi_applied.as_ref() != Some(&prefs.midi_inputs)
         && let Some(midi) = app.settings.midi.as_mut()
@@ -1055,55 +1056,73 @@ fn keyboard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 }
 
 fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
+    let languages: Vec<(String, Value)> = std::iter::once((crate::i18n::tr("System language").to_string(), json!(crate::i18n::SYSTEM_LANGUAGE)))
+        .chain(crate::i18n::LANGUAGES.iter().filter(|l| crate::i18n::available(l.code)).map(|l| (l.name.to_string(), json!(l.code))))
+        .collect();
+    let hint = crate::i18n::tr("Interface language: System language follows the operating system");
+    choice(app, ui, "settings.general.language", rows.next(ui, crate::i18n::tr("Language")), "language", current, &languages, hint);
     // The last follows the system's text scale (after the sizes, so that each keeps its id: .7 is 200%).
     let system = Sight::of(&prefs::Prefs::default(), app.settings.system).scale;
     let scales: Vec<(String, Value)> = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0]
         .iter()
         .map(|s| (format!("{:.0}%", s * 100.0), json!(s)))
-        .chain(std::iter::once((format!("Follow system ({:.0}%)", system * 100.0), Value::Null)))
+        .chain(std::iter::once((crate::i18n::trf("Follow system ({pct}%)", &[("pct", &format!("{:.0}", system * 100.0))]), Value::Null)))
         .collect();
-    let hint = "Interface scale: the size of everything on screen; Follow system takes the operating system's text size";
-    choice(app, ui, "settings.general.scale", rows.next(ui, "Interface scale"), "ui_scale", current, &scales, hint);
-    let every: Vec<(String, Value)> =
-        [5u32, 15, 30, 60, 120, 300].iter().map(|s| (if *s < 60 { format!("Every {s} seconds") } else { format!("Every {} min", s / 60) }, json!(s))).collect();
+    let hint = crate::i18n::tr("Interface scale: the size of everything on screen; Follow system takes the operating system's text size");
+    choice(app, ui, "settings.general.scale", rows.next(ui, crate::i18n::tr("Interface scale")), "ui_scale", current, &scales, hint);
+    let every: Vec<(String, Value)> = [5u32, 15, 30, 60, 120, 300]
+        .iter()
+        .map(|s| {
+            let label = if *s < 60 { crate::i18n::trf("Every {s} seconds", &[("s", s)]) } else { crate::i18n::trf("Every {m} min", &[("m", &(s / 60))]) };
+            (label, json!(s))
+        })
+        .collect();
     choice(
         app,
         ui,
         "settings.general.autosave",
-        rows.next(ui, "Recovery copy"),
+        rows.next(ui, crate::i18n::tr("Recovery copy")),
         "autosave_secs",
         current,
         &every,
-        "How often unsaved work is copied for recovery",
+        crate::i18n::tr("How often unsaved work is copied for recovery"),
     );
 
-    let display = rows.next(ui, "Tempo of new projects");
+    let display = rows.next(ui, crate::i18n::tr("Tempo of new projects"));
     let display = Rect::from_min_size(display.min, vec2(96.0, display.height()));
-    let hint = "Tempo of new projects: drag up or down";
+    let hint = crate::i18n::tr("Tempo of new projects: drag up or down");
     number(app, ui, "settings.general.tempo", display, "default_tempo", current, (1.0, 10.0, 522.0), |tempo| format!("{tempo:.0} BPM"), hint);
 
     toggle(
         app,
         ui,
         "settings.general.typingKeyboard",
-        rows.next(ui, "Typing keyboard"),
+        rows.next(ui, crate::i18n::tr("Typing keyboard")),
         "typing_keyboard",
         current,
-        "The computer keyboard plays the selected channel",
+        crate::i18n::tr("The computer keyboard plays the selected channel"),
     );
-    toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
-    let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
-    toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
-    let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
-    toggle(app, ui, "settings.general.welcome", rows.next(ui, "Welcome on start"), "show_welcome", current, hint);
-    let hint = "A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)";
-    toggle(app, ui, "settings.general.alwaysPianoRoll", rows.next(ui, "Always open piano roll"), "always_piano_roll", current, hint);
-    let hint = "High contrast: stronger lettering and outlines around every control, in the theme you use";
+    toggle(
+        app,
+        ui,
+        "settings.general.metronome",
+        rows.next(ui, crate::i18n::tr("Metronome")),
+        "metronome",
+        current,
+        crate::i18n::tr("A click on every beat while playing"),
+    );
+    let hint = crate::i18n::tr("When LoopCraft starts: open the project you last opened or saved, instead of a new one");
+    toggle(app, ui, "settings.general.reopen", rows.next(ui, crate::i18n::tr("Reopen last project")), "reopen_last", current, hint);
+    let hint = crate::i18n::tr("When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)");
+    toggle(app, ui, "settings.general.welcome", rows.next(ui, crate::i18n::tr("Welcome on start")), "show_welcome", current, hint);
+    let hint = crate::i18n::tr("A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)");
+    toggle(app, ui, "settings.general.alwaysPianoRoll", rows.next(ui, crate::i18n::tr("Always open piano roll")), "always_piano_roll", current, hint);
+    let hint = crate::i18n::tr("High contrast: stronger lettering and outlines around every control, in the theme you use");
     let (high_contrast, reduce_motion) = (t::high_contrast(), !t::eases());
-    let setting = ("high_contrast", "High contrast");
+    let setting = ("high_contrast", crate::i18n::tr("High contrast"));
     system_toggle(app, ui, "settings.general.highContrast", rows.next(ui, setting.1), setting, current, high_contrast, hint);
-    let hint = "Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly";
-    let setting = ("reduce_motion", "Reduce motion");
+    let hint = crate::i18n::tr("Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly");
+    let setting = ("reduce_motion", crate::i18n::tr("Reduce motion"));
     system_toggle(app, ui, "settings.general.reduceMotion", rows.next(ui, setting.1), setting, current, reduce_motion, hint);
 }
 
@@ -1147,9 +1166,10 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tab: Tab) {
 
     let pitch = (inner.width() + 4.0) / Tab::ALL.len() as f32;
     for (n, other) in Tab::ALL.into_iter().enumerate() {
-        let (id, caption) = (other.id(), ["Audio", "MIDI", "General", "Keyboard", "Theme"].get(n).copied().unwrap_or_default());
+        let (id, en) = (other.id(), ["Audio", "MIDI", "General", "Keyboard", "Theme"].get(n).copied().unwrap_or_default());
+        let caption = crate::i18n::tr(en);
         let at = Rect::from_min_size(inner.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, 24.0));
-        if text_button(app, ui, &format!("settings.tab.{id}"), at, caption, other == tab, &format!("{caption} settings")) {
+        if text_button(app, ui, &format!("settings.tab.{id}"), at, caption, other == tab, &crate::i18n::trf("{caption} settings", &[("caption", &caption)])) {
             app.exec(&format!("options.{id}"), json!({}));
         }
     }

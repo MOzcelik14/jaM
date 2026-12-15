@@ -25,6 +25,7 @@ mod control;
 mod controllers;
 mod export;
 mod focus;
+mod i18n;
 mod jobs;
 mod markerlane;
 pub mod midi;
@@ -358,12 +359,12 @@ impl Panel {
     const ALL: [Panel; 4] = [Panel::Playlist, Panel::PianoRoll, Panel::Rack, Panel::Mixer];
 
     fn title(self) -> &'static str {
-        match self {
+        i18n::tr(match self {
             Panel::Playlist => "Playlist",
             Panel::PianoRoll => "Piano roll",
             Panel::Rack => "Channel rack",
             Panel::Mixer => "Mixer",
-        }
+        })
     }
 
     fn id(self) -> &'static str {
@@ -1795,6 +1796,7 @@ impl LoopcraftApp {
     /// A command in the main menu (`menu.<command id>`). A switch that is on shows it, and Last
     /// tweaked names the parameter. Returns whether it was chosen.
     fn menu_command(&mut self, ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str) -> bool {
+        let label = i18n::tid(c.id, label);
         let session = &self.session;
         let checked = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id));
         let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
@@ -1809,7 +1811,8 @@ impl LoopcraftApp {
     /// chosen, and whether that opens a project.
     fn recent_menu(&mut self, ui: &mut egui::Ui) -> Option<(Value, bool)> {
         let mut chosen = None;
-        let entry = widgets::sub_menu(ui, "Recent", |ui| {
+        let recent_title = i18n::tc("menu", "Recent");
+        let entry = widgets::sub_menu(ui, recent_title, |ui| {
             let recent = prefs::recent_projects();
             for (n, path) in recent.iter().enumerate() {
                 let (file, there) = (std::path::Path::new(path), std::path::Path::new(path).is_file());
@@ -1818,7 +1821,7 @@ impl LoopcraftApp {
                 let mut label = egui::text::LayoutJob::default();
                 let lettering = |color| egui::TextFormat { font_id: t::font(13.0), color, ..Default::default() };
                 label.append(&name, 0.0, lettering(if there { t::TEXT() } else { t::TEXT_DIM() }));
-                label.append(if there { folder.as_ref() } else { "no longer there" }, 12.0, lettering(t::TEXT_DIM()));
+                label.append(if there { folder.as_ref() } else { i18n::tr("no longer there") }, 12.0, lettering(t::TEXT_DIM()));
                 if widgets::menu_entry(self, ui, "menu.file.recent", &n.to_string(), &name, widgets::MenuRow::new(label), true) {
                     chosen = Some((json!({"index": n}), there));
                 }
@@ -1826,12 +1829,12 @@ impl LoopcraftApp {
             if !recent.is_empty() {
                 ui.separator();
             }
-            let clear = if recent.is_empty() { "No recent projects" } else { "Clear list" };
+            let clear = if recent.is_empty() { i18n::tr("No recent projects") } else { i18n::tr("Clear list") };
             if widgets::menu_item(self, ui, "menu.file.recent", "clear", clear, !recent.is_empty()) {
                 chosen = Some((json!({"clear": true}), false));
             }
         });
-        widgets::submenu(self, ui, "menu.file.sub.recent", "Recent", &entry);
+        widgets::submenu(self, ui, "menu.file.sub.recent", recent_title, &entry);
         chosen
     }
 
@@ -1851,7 +1854,7 @@ impl LoopcraftApp {
                 if top == "Add" {
                     config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 }
-                let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
+                let button = egui::containers::menu::MenuButton::new(egui::RichText::new(i18n::tc("menu", top)).font(t::font(t::BODY))).config(config);
                 let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
@@ -1868,7 +1871,8 @@ impl LoopcraftApp {
                             }
                             Some((sub, _)) if !subs.contains(&sub) => {
                                 subs.push(sub);
-                                let entry = widgets::sub_menu(ui, sub, |ui| {
+                                let sub_label = i18n::tc("menu", sub);
+                                let entry = widgets::sub_menu(ui, sub_label, |ui| {
                                     for c in COMMANDS.iter() {
                                         if let Some(leaf) = c
                                             .menu
@@ -1885,7 +1889,7 @@ impl LoopcraftApp {
                                         scripts::menu(self, ui);
                                     }
                                 });
-                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
+                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub_label, &entry);
                             }
                             Some(_) => {}
                         }
@@ -1910,7 +1914,7 @@ impl LoopcraftApp {
                     }
                     if top == "Help" {
                         #[cfg(not(target_arch = "wasm32"))]
-                        if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
+                        if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", i18n::tr("Check for Updates…"), true) {
                             self.updates.check(ui.ctx());
                             ui.close();
                         }
@@ -2238,7 +2242,7 @@ impl LoopcraftApp {
 
         // Row two: the menus, on a panel of their own as wide as their names.
         let face = t::font(t::BODY);
-        let names: f32 = MENUS.iter().map(|menu| p.layout_no_wrap(menu.0.to_string(), face.clone(), t::TEXT()).size().x + 7.0).sum();
+        let names: f32 = MENUS.iter().map(|menu| p.layout_no_wrap(i18n::tc("menu", menu.0).to_string(), face.clone(), t::TEXT()).size().x + 7.0).sum();
         let menus = Rect::from_min_size(pos2(rect.left() + 4.0, y2 + 1.0), vec2(names + 8.0, 32.0));
         widgets::raised(&p, menus, 5.0, t::WINDOW_TITLE(), false);
         let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(menus.shrink2(vec2(4.0, 4.0))));

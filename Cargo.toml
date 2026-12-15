@@ -28,6 +28,7 @@ loopcraft-ui-egui = { path = "crates/ui-egui" }
 # deliberately in its own PR: the newest craft-libs commit still on egui 0.36 (it moved to 0.37 next).
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37" }
 craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37" }
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37" }
 craft-midi = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "48c57b5fafa170eb9c77c1d9fef0be0f09876f1f" }
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "d7464f20edfef63deabe3cb272d9e92cf57f6c80" }
 craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37", features = ["egui"] }
