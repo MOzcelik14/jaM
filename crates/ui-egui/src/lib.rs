@@ -1854,7 +1854,8 @@ impl LoopcraftApp {
                 if top == "Add" {
                     config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 }
-                let button = egui::containers::menu::MenuButton::new(egui::RichText::new(i18n::tc("menu", top)).font(t::font(t::BODY))).config(config);
+                let top_title = i18n::tc("menu", top);
+                let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top_title).font(t::font(t::BODY))).config(config);
                 let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
@@ -1919,14 +1920,14 @@ impl LoopcraftApp {
                             ui.close();
                         }
                         for (link, label, url) in LINKS {
-                            if widgets::menu_item(self, ui, "menu", link, label, true) {
+                            if widgets::menu_item(self, ui, "menu", link, i18n::tr(label), true) {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
                             }
                         }
                     }
                 });
                 self.register(id, bar.rect);
-                self.focus.entry(&bar, top, focus::Menu::Bar);
+                self.focus.entry(&bar, top_title, focus::Menu::Bar);
             }
         });
         if let Some(id) = chosen {

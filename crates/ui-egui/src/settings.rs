@@ -495,7 +495,9 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.settings.devices = None;
         return;
     };
-    if !widgets::window(app, ctx, egui::Id::new("settings"), "Settings", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| body(app, ui, tab)) {
+    if !widgets::window(app, ctx, egui::Id::new("settings"), crate::i18n::tr("Settings"), workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| {
+        body(app, ui, tab)
+    }) {
         app.session.view.settings = None;
     }
 }
@@ -573,15 +575,16 @@ fn system_toggle(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, (key, na
     }
     let follows = current[key].is_null();
     let lamp = lamp.translate(vec2(56.0, 0.0));
-    let hint = format!("{name} follows the system: as the operating system's own accessibility setting says, and whenever it changes");
+    let hint =
+        crate::i18n::trf("{name} follows the system: as the operating system's own accessibility setting says, and whenever it changes", &[("name", &name)]);
     let resp = widgets::led(app, ui, &format!("{id}.system"), lamp, follows, &hint);
     // Told whose it is: every such light is "Follow system" on screen.
-    widgets::access(app, ui, resp.id, |node| node.set_label(format!("Follow system for {}", name.to_lowercase())));
+    widgets::access(app, ui, resp.id, |node| node.set_label(crate::i18n::trf("Follow system for {name}", &[("name", &name.to_lowercase())])));
     if resp.clicked() {
         app.exec("options.set", json!({key: if follows { json!(on) } else { Value::Null }}));
     }
     // Its state in words as well as in light.
-    let (state, colour) = if follows { ("Follow system: on", t::TEXT()) } else { ("Follow system: off", t::TEXT_DIM()) };
+    let (state, colour) = if follows { (crate::i18n::tr("Follow system: on"), t::TEXT()) } else { (crate::i18n::tr("Follow system: off"), t::TEXT_DIM()) };
     widgets::label(ui.painter(), Rect::from_min_max(pos2(lamp.right() + 6.0, rect.top()), rect.max), state, 12.0, colour);
 }
 
@@ -1193,13 +1196,21 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tab: Tab) {
         ui,
         "settings.reset",
         Rect::from_min_size(foot.min, vec2(130.0, 24.0)),
-        "Reset to defaults",
+        crate::i18n::tr("Reset to defaults"),
         false,
-        "Puts every setting back as it came",
+        crate::i18n::tr("Puts every setting back as it came"),
     ) {
         app.exec("options.reset", json!({}));
     }
-    if text_button(app, ui, "settings.close", Rect::from_min_max(pos2(foot.right() - 88.0, foot.top()), foot.max), "Close", false, "Close the settings") {
+    if text_button(
+        app,
+        ui,
+        "settings.close",
+        Rect::from_min_max(pos2(foot.right() - 88.0, foot.top()), foot.max),
+        crate::i18n::tr("Close"),
+        false,
+        crate::i18n::tr("Close the settings"),
+    ) {
         app.session.view.settings = None;
     }
 }

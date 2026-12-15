@@ -108,10 +108,15 @@ mod tests {
 
     #[test]
     fn turkish_catalog_translates_menus_when_embedded() {
+        if option_env!("CRAFT_I18N_DIR").is_some() {
+            assert!(available("tr"), "CRAFT_I18N_DIR is set, expected Turkish catalog");
+        }
         if available("tr") {
             set_language("tr");
             assert_eq!(tc("menu", "File"), "Dosya");
             assert_eq!(tr("Channel rack"), "Kanal rafı");
+            assert_eq!(tr("Settings"), "Ayarlar");
+            assert_eq!(tr("Step drums, a bass, chords, a lead and an arpeggio"), "Adım davullar, bas, akorlar, solo ve arpej");
             set_language("en");
         }
     }
