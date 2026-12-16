@@ -1075,6 +1075,17 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     picked
 }
 
+/// What the pointer did this frame with the middle button held over `area`: how far it moved and the
+/// modifiers down. A drag pans; with Ctrl it zooms vertically, with Alt horizontally.
+pub(crate) fn middle_drag(ui: &Ui, area: Rect) -> Option<(egui::Vec2, egui::Modifiers)> {
+    ui.input(|i| i.pointer.middle_down().then(|| (i.pointer.delta(), i.modifiers))).filter(|_| ui.rect_contains_pointer(area))
+}
+
+/// The factor a middle-button drag of `dy` points zooms by: up (negative) zooms in, down out.
+pub(crate) fn drag_zoom(dy: f32) -> f32 {
+    (-dy * 0.01).exp()
+}
+
 /// A thin scroll bar in `rail` (lying down when it is wider than tall): the thumb is the `page` on
 /// screen, `at` into the `total`. Returns where dragging the thumb or clicking the rail puts `at`.
 pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rail: Rect, at: f32, page: f32, total: f32, hint: &str) -> Option<f32> {

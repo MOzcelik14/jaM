@@ -1915,6 +1915,26 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
         view.scroll_y = (view.scroll_y - delta.y).clamp(0.0, max_scroll_y);
     }
+    // The middle button pans the view; with Ctrl it makes the track it pressed on taller or shorter,
+    // with Alt it zooms time (up zooms in).
+    if let Some((drag, modifiers)) = widgets::middle_drag(ui, grid) {
+        if modifiers.command {
+            let track = ui.input(|i| i.pointer.press_origin().or(i.pointer.hover_pos())).map(|pos| track_of(pos.y));
+            if ui.input(|i| i.pointer.button_pressed(PointerButton::Middle)) {
+                app.gesture += 1;
+            }
+            if let Some((track, from)) = track.and_then(|track| project.tracks.get(track).map(|tr| (track, tr.height))) {
+                let params = json!({"track": track, "height": from * widgets::drag_zoom(drag.y), "drag": app.drag_key("trackHeight")});
+                app.exec("playlist.trackHeight", params);
+            }
+        } else if modifiers.alt {
+            app.playlist.px_per_tick = (app.playlist.px_per_tick * widgets::drag_zoom(drag.y)).clamp(ZOOM.0, ZOOM.1);
+        } else {
+            let view = &mut app.playlist;
+            view.scroll = (view.scroll - drag.x / ppt).max(0.0);
+            view.scroll_y = (view.scroll_y - drag.y).clamp(0.0, max_scroll_y);
+        }
+    }
     // The overview of the song (and some bars after it) across the top, the scroll bar down the tracks.
     let page = grid.width() / ppt;
     let song = (project.song_len().saturating_add(bar.saturating_mul(8)) as f32).max(scroll + page);
@@ -2120,6 +2140,43 @@ mod tests {
         rig.run("edit.undo", json!({}));
         rig.pick(on_time, "playlist.ruler.menu", "insertSilence");
         assert_eq!(spans(&rig), [(0, 0, 768), (1, 1152, 384), (0, 1152, 768)], "the sustained clip in two");
+    }
+
+    #[test]
+    fn middle_button_drag_pans_and_zooms() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        // Tracks tall enough that the lanes run past the bottom of the grid.
+        session.execute("playlist.trackHeight", &json!({"height": 280})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let grid = rig.rect("playlist.grid");
+        let from = grid.left_top() + vec2(300.0, 100.0);
+        let drag = |rig: &mut crate::rig::Rig, by: egui::Vec2, modifiers: Modifiers| {
+            let button = |pressed, pos| egui::Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers };
+            rig.h.event(egui::Event::PointerMoved(from));
+            rig.h.event_modifiers(button(true, from), modifiers);
+            rig.h.run_steps(2);
+            for step in 1..=4 {
+                rig.h.event_modifiers(egui::Event::PointerMoved(from + by * (step as f32 / 4.0)), modifiers);
+                rig.h.run_steps(1);
+            }
+            rig.h.event_modifiers(button(false, from + by), modifiers);
+            rig.h.run_steps(2);
+        };
+        let view = |rig: &crate::rig::Rig| (rig.app().playlist.scroll, rig.app().playlist.scroll_y, rig.app().playlist.px_per_tick);
+        let (scroll, scroll_y, ppt) = view(&rig);
+        drag(&mut rig, vec2(-80.0, -40.0), Modifiers::NONE);
+        let (now, now_y, _) = view(&rig);
+        assert!(now > scroll, "panned along the song");
+        assert!(now_y > scroll_y, "panned down the tracks");
+        // Up zooms in, down zooms out: Alt in time, Ctrl in the height of the track under the pointer.
+        drag(&mut rig, vec2(0.0, -40.0), Modifiers::ALT);
+        assert!(view(&rig).2 > ppt);
+        let height = |rig: &crate::rig::Rig| rig.app().session.project.tracks.iter().map(|t| t.height).collect::<Vec<_>>();
+        let before = height(&rig);
+        drag(&mut rig, vec2(0.0, 40.0), Modifiers::COMMAND);
+        let after = height(&rig);
+        assert!(after.iter().zip(&before).any(|(a, b)| a < b), "a track got shorter");
     }
 
     #[test]

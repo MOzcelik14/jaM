@@ -1787,6 +1787,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
         view.top_key = top_row(view.top_key + delta.y / key_h);
     }
+
+    // The middle button pans the view; with Ctrl it zooms the key rows, with Alt time (up zooms in).
+    if let Some((drag, modifiers)) = widgets::middle_drag(ui, rect) {
+        if modifiers.command {
+            app.session.view.piano.key_height = (key_h * widgets::drag_zoom(drag.y)).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+        } else if modifiers.alt {
+            app.piano.px_per_tick = (app.piano.px_per_tick * widgets::drag_zoom(drag.y)).clamp(0.05, 8.0);
+        } else {
+            let view = &mut app.piano;
+            view.scroll = (view.scroll - drag.x / ppt).max(0.0);
+            view.top_key = top_row(view.top_key + drag.y / key_h);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1874,6 +1887,39 @@ mod tests {
         h.event(egui::Event::PointerMoved(cell(h, 600.0, 70)));
         h.key_press_modifiers(modifiers, key);
         h.run_steps(3);
+    }
+
+    /// Drags with the middle button from `from` to `to` in a few moves, `modifiers` held.
+    fn middle_drag(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, modifiers: Modifiers) {
+        h.event(egui::Event::PointerMoved(from));
+        h.event_modifiers(egui::Event::PointerButton { pos: from, button: PointerButton::Middle, pressed: true, modifiers }, modifiers);
+        h.run_steps(2);
+        for step in 1..=4 {
+            h.event_modifiers(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 4.0)), modifiers);
+            h.run_steps(1);
+        }
+        h.event_modifiers(egui::Event::PointerButton { pos: to, button: PointerButton::Middle, pressed: false, modifiers }, modifiers);
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn middle_button_drag_pans_and_zooms() {
+        let mut h = harness();
+        let from = cell(&h, 600.0, 70);
+        let (scroll, top_key, ppt) = (h.state().piano.scroll, h.state().piano.top_key, h.state().piano.px_per_tick);
+        let key_h = h.state().session.view.piano.key_height;
+        // Dragging the view left and down brings later time and higher keys in sight.
+        middle_drag(&mut h, from, from + vec2(-80.0, 40.0), Modifiers::NONE);
+        assert!(h.state().piano.scroll > scroll, "panned along the song");
+        assert!(h.state().piano.top_key > top_key, "panned up the keys");
+        // Up zooms in, down zooms out: Alt in time, Ctrl in the height of the keys.
+        let now = h.state().piano.px_per_tick;
+        middle_drag(&mut h, from, from + vec2(0.0, -40.0), Modifiers::ALT);
+        assert!(h.state().piano.px_per_tick > now && now == ppt);
+        middle_drag(&mut h, from, from + vec2(0.0, 40.0), Modifiers::COMMAND);
+        assert!(h.state().session.view.piano.key_height < key_h);
+        middle_drag(&mut h, from, from + vec2(0.0, -80.0), Modifiers::COMMAND);
+        assert!(h.state().session.view.piano.key_height > key_h);
     }
 
     /// (start, len, key) of the selected channel's notes, in stored order.
