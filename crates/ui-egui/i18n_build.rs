@@ -24,8 +24,8 @@ pub fn collect(dir: Option<&Path>, required: bool) -> Result<String, String> {
     }
 
     let locales = dir.join("locales");
-    let entries = std::fs::read_dir(&locales).map_err(|e| format!("{}: {e}", locales.display()))?;
     println!("cargo::rerun-if-changed={}", locales.display());
+    let entries = std::fs::read_dir(&locales).map_err(|e| format!("{}: {e}", locales.display()))?;
 
     let mut paths = Vec::new();
     for entry in entries {
