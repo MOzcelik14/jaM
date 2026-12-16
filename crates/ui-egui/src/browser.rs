@@ -344,12 +344,16 @@ impl Node {
     }
 
     /// What dragging the row out of the browser carries: an audio file, a SoundFont or a MIDI
-    /// file, a plugin, a pattern or an automation clip. The other rows stay where they are.
+    /// file, a plugin, a preset, a pattern or an automation clip. The other rows stay where they are.
     fn payload(&self) -> Option<DragPayload> {
         match &self.kind {
             Kind::File(path, kind) if matches!(kind.as_str(), "audio" | "soundfont" | "midi") => Some(DragPayload::File(path.clone(), kind.clone())),
             Kind::Run { command: "channel.add" | "mixer.addEffect", params, .. } => {
                 params["kind"].as_str().and_then(PluginKind::from_id).map(DragPayload::Plugin)
+            }
+            Kind::Run { command: "preset.apply", params, .. } => {
+                let kind = params["kind"].as_str().and_then(PluginKind::from_id)?;
+                Some(DragPayload::Preset(kind, params["name"].as_str()?.to_string()))
             }
             Kind::Run { command: "pattern.select", params, .. } => params["pattern"].as_u64().map(|i| DragPayload::Pattern(i as usize)),
             Kind::Run { command: "automation.edit", params, .. } => params["automation"].as_u64().map(|i| DragPayload::Automation(i as usize)),
@@ -414,19 +418,26 @@ impl DragPayload {
     }
 
     /// Whether this is a file a channel playing a `kind` instrument can load in place of its own.
+    /// A preset of that instrument's kind counts too: it replaces the channel's sound.
     pub(crate) fn loads_into(&self, kind: PluginKind) -> bool {
-        matches!(self, DragPayload::File(_, file) if kind.plays_files() && file != "midi" && (file == "soundfont") == (kind == PluginKind::SoundFont))
+        match self {
+            DragPayload::File(_, file) => kind.plays_files() && file != "midi" && (file == "soundfont") == (kind == PluginKind::SoundFont),
+            DragPayload::Preset(preset, _) => *preset == kind,
+            _ => false,
+        }
     }
 
     /// On the channel rack: a file goes into the channel `over` (one that [`Self::loads_into`]
     /// it: a kit takes it on its first free pad), else it or an instrument becomes a new channel in
     /// row `at`. A MIDI file becomes a channel for each of its tracks, with their pattern and clip.
+    /// An instrument's preset loads into the channel `over` and goes nowhere else.
     pub(crate) fn on_rack(&self, over: Option<usize>, at: usize) -> Option<(&'static str, Value)> {
         if let Some(import) = self.midi(json!({})) {
             return Some(import);
         }
         let mut added = match (self, over) {
             (DragPayload::File(path, _), Some(channel)) => return Some(("channel.sample", json!({"channel": channel, "path": path}))),
+            (DragPayload::Preset(kind, name), Some(channel)) if kind.is_generator() => return Some(("preset.apply", json!({"channel": channel, "name": name}))),
             (DragPayload::File(path, kind), None) => channel_for(path, kind),
             (DragPayload::Plugin(kind), _) if kind.is_generator() => json!({"kind": kind.id()}),
             _ => return None,
@@ -466,9 +477,14 @@ impl DragPayload {
         }
     }
 
-    /// On a mixer track: an effect joins its chain.
-    pub(crate) fn on_mixer(&self, insert: usize) -> Option<(&'static str, Value)> {
+    /// On a mixer track: an effect joins its chain, and an effect's preset goes to the first effect
+    /// of its kind on the track (as clicking the preset does), or to nothing when the track has none.
+    pub(crate) fn on_mixer(&self, project: &Project, insert: usize) -> Option<(&'static str, Value)> {
         match self {
+            DragPayload::Preset(kind, name) if !kind.is_generator() => {
+                let slot = project.mixer.get(insert)?.effects.iter().position(|slot| slot.plugin.kind == *kind)?;
+                Some(("preset.apply", json!({"insert": insert, "slot": slot, "name": name})))
+            }
             DragPayload::Plugin(kind) if !kind.is_generator() => Some(("mixer.addEffect", json!({"insert": insert, "kind": kind.id()}))),
             _ => None,
         }
@@ -720,11 +736,11 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
                 // An instrument's preset goes to the selected channel, an effect's to the first
                 // such effect on the selected mixer track.
                 let (params, menu) = if kind.is_generator() {
-                    (json!({"name": name}), "Load into selected channel")
+                    (json!({"name": name, "kind": kind.id()}), "Load into selected channel")
                 } else {
                     let effects = project.mixer.get(app.session.insert).map(|insert| &insert.effects);
                     let slot = effects.and_then(|fx| fx.iter().position(|slot| slot.plugin.kind == kind)).unwrap_or(0);
-                    (json!({"name": name, "slot": slot}), "Load into selected mixer track")
+                    (json!({"name": name, "slot": slot, "kind": kind.id()}), "Load into selected mixer track")
                 };
                 let (icon, tint) = look(kind.is_generator());
                 let text = format!("{}: {name}{mark}", kind.label());
@@ -1419,6 +1435,21 @@ mod tests {
         let (audio, midi) = (DragPayload::File("hall.wav".into(), "audio".into()), DragPayload::File("song.mid".into(), "midi".into()));
         assert_eq!(audio.on_effect(PluginKind::Convolution, 2, 1), Some(("mixer.effect", json!({"insert": 2, "slot": 1, "sample": "hall.wav"}))));
         assert!(midi.on_effect(PluginKind::Convolution, 2, 1).is_none() && audio.on_effect(PluginKind::Reverb, 2, 1).is_none());
+    }
+
+    #[test]
+    fn a_preset_dragged_out_of_the_browser_goes_to_a_channel_or_a_mixer_track() {
+        let instrument = presets::FACTORY.iter().find(|p| p.kind.is_generator()).unwrap();
+        let effect = presets::FACTORY.iter().find(|p| !p.kind.is_generator()).unwrap();
+        let (sound, fx) = (DragPayload::Preset(instrument.kind, instrument.name.into()), DragPayload::Preset(effect.kind, effect.name.into()));
+        assert_eq!(sound.on_rack(Some(1), 0), Some(("preset.apply", json!({"channel": 1, "name": instrument.name}))));
+        assert!(sound.on_rack(None, 0).is_none() && fx.on_rack(Some(1), 0).is_none());
+        assert!(sound.loads_into(instrument.kind) && !fx.loads_into(instrument.kind));
+        let mut s = loopcraft_engine::Session::default();
+        assert!(fx.on_mixer(&s.project, 2).is_none(), "no such effect on the track yet");
+        s.execute("mixer.addEffect", &json!({"insert": 2, "kind": effect.kind.id()})).unwrap();
+        assert_eq!(fx.on_mixer(&s.project, 2), Some(("preset.apply", json!({"insert": 2, "slot": 0, "name": effect.name}))));
+        assert!(fx.on_mixer(&s.project, 3).is_none() && sound.on_mixer(&s.project, 2).is_none());
     }
 
     #[test]

@@ -573,6 +573,8 @@ pub(crate) enum DragPayload {
     /// A file on disk: its path and kind.
     File(String, String),
     Plugin(PluginKind),
+    /// A preset of a plugin kind, by name.
+    Preset(PluginKind, String),
     Pattern(usize),
     /// An automation clip of the project, by its index.
     Automation(usize),
@@ -1544,7 +1546,7 @@ impl LoopcraftApp {
                 all
             });
             if let Some((insert, rect)) = strip.into_iter().find(|(_, rect)| rect.contains(pos)) {
-                drop = drag.payload.on_mixer(insert);
+                drop = drag.payload.on_mixer(&self.session.project, insert);
                 if drop.is_some() {
                     p.rect_stroke(rect, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
                 }
