@@ -57,7 +57,7 @@ pub(crate) struct State {
     /// Audio output, audio input, MIDI input and MIDI output names, listed when a device tab opens and on Rescan.
     devices: Option<[Vec<String>; 4]>,
     /// The command or script whose shortcut cell is waiting for a key combination.
-    capture: Option<Bound>,
+    pub(crate) capture: Option<Bound>,
     /// What the Keyboard tab's list is narrowed to.
     search: String,
     /// The user's scripts as the Keyboard tab lists them, and when they were read (see [`scripts`]).
@@ -495,7 +495,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.settings.devices = None;
         return;
     };
-    if !widgets::window(app, ctx, egui::Id::new("settings"), crate::i18n::tr("Settings"), workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| {
+    if !widgets::window(app, ctx, egui::Id::unique("settings"), crate::i18n::tr("Settings"), workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| {
         body(app, ui, tab)
     }) {
         app.session.view.settings = None;
@@ -1925,7 +1925,7 @@ mod tests {
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0) / ctx.zoom_factor());
         ctx.begin_pass(egui::RawInput { screen_rect: Some(window), ..Default::default() });
         let content = ctx.content_rect();
-        let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("first pass"), egui::UiBuilder::new().max_rect(content));
+        let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("first pass"), egui::UiBuilder::new().max_rect(content));
         app.frame(&mut ui);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
@@ -1946,7 +1946,7 @@ mod tests {
             ctx.begin_pass(egui::RawInput { screen_rect: Some(window), ..Default::default() });
             *says.borrow_mut() = arriving;
             let (content, ppp) = (ctx.content_rect(), ctx.pixels_per_point());
-            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("pass"), egui::UiBuilder::new().max_rect(content));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(content));
             app.frame(&mut ui);
             let mut output = ctx.end_pass();
             output.textures_delta.clear();
@@ -1999,7 +1999,7 @@ mod tests {
             let mut input = egui::RawInput { time: Some(time), ..egui::RawInput::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
             ctx.begin_pass(input);
-            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
             app.frame(&mut ui);
             let ppp = ctx.pixels_per_point();
             let mut output = ctx.end_pass();
@@ -2083,7 +2083,7 @@ mod tests {
         app.session.view.settings = Some(Tab::General);
         let pass = |app: &mut LoopcraftApp, events: Vec<egui::Event>| {
             ctx.begin_pass(egui::RawInput { events, ..Default::default() });
-            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::new("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
+            let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
             app.frame(&mut ui);
             ctx.end_pass().textures_delta.clear();
         };

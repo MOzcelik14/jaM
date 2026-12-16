@@ -19,7 +19,7 @@ pub const MIN_HIT: f32 = 20.0;
 /// button named by the hint's leading words; [`access`] says more.
 pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
     app.register_in(ui, id, rect);
-    let resp = ui.interact(rect, egui::Id::new(id), sense);
+    let resp = ui.interact(rect, egui::Id::unique(id), sense);
     app.focus.control(ui, &resp);
     access(app, ui, resp.id, |node| focus::describe(node, id, hint, sense));
     if hint.is_empty() {
@@ -83,7 +83,7 @@ where
     V: Clone + Send + Sync + 'static,
 {
     type Kept<K, V> = std::collections::HashMap<K, (V, u64)>;
-    let (id, frame) = (egui::Id::new(name), ctx.cumulative_frame_nr());
+    let (id, frame) = (egui::Id::unique(name), ctx.cumulative_frame_nr());
     let kept = ctx.data_mut(|d| {
         let all = d.get_temp_mut_or_default::<Kept<K, V>>(id);
         all.retain(|_, (_, asked)| *asked + 1 >= frame);
@@ -284,8 +284,8 @@ pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
     let enabled = ui.is_enabled();
     let text = label.text().to_string();
     resp.widget_info(|| match row.mark {
-        Mark::Tick(on) | Mark::Radio(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, &text),
-        Mark::None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &text),
+        Mark::Tick(on) | Mark::Radio(on) => egui::WidgetInfo::selected(egui::Role::Button, enabled, on, &text),
+        Mark::None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text),
     });
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -692,7 +692,7 @@ pub fn brush(p: &egui::Painter, rect: Rect, color: Color32) {
 pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     const HALF: f32 = 12.0;
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tool-cursor")));
+    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("tool-cursor")));
     let rect = Rect::from_center_size(pos - tool_tip(tool) * HALF, egui::Vec2::splat(HALF * 2.0));
     // A shadow under it, so it reads on clips of any colour.
     icon(&p, tool_icon(tool), rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());

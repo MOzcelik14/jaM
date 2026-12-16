@@ -16,7 +16,7 @@ use crate::theme as t;
 use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, Panel, PluginTarget, mixer, workspace};
 
-const PAD: f32 = 12.0;
+pub(crate) const PAD: f32 = 12.0;
 /// A plugin's key in the plugin picker, and the space between two.
 const CELL: egui::Vec2 = vec2(150.0, 30.0);
 const GAP: f32 = 6.0;
@@ -80,7 +80,7 @@ impl Tool {
     }
 
     fn egui_id(self) -> egui::Id {
-        egui::Id::new(("tool", self.id()))
+        egui::Id::unique(("tool", self.id()))
     }
 }
 
@@ -295,14 +295,14 @@ fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
     let Some(picker) = app.session.view.tools.picker else { return };
     let full = ctx.content_rect();
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    egui::Area::new(egui::Id::new("picker")).order(egui::Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("picker")).order(egui::Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
         ui.allocate_exact_size(full.size(), Sense::hover());
         close |= widgets::hit(app, ui, "picker.backdrop", full, Sense::click(), "Click beside the picker to close it (Esc)").clicked();
         let p = ui.painter().clone();
         p.rect_filled(full, 0.0, Color32::from_black_alpha(150));
         let panel = Rect::from_center_size(full.center(), vec2((full.width() - 80.0).clamp(320.0, 980.0), (full.height() - 100.0).clamp(240.0, 560.0)));
         // The panel takes the clicks that land on it, so only the dimmed part closes.
-        ui.interact(panel, egui::Id::new("picker.panel"), Sense::CLICK);
+        ui.interact(panel, egui::Id::unique("picker.panel"), Sense::CLICK);
         for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 46)] {
             p.rect_filled(panel.expand(grow).translate(vec2(0.0, 3.0)), 5.0 + grow, Color32::from_black_alpha(alpha));
         }
@@ -466,8 +466,8 @@ use crate::plugin::window_id as editor_id;
 /// panels are part of the desk and stay.
 fn close_unfocused(app: &mut LoopcraftApp, ctx: &egui::Context) {
     let mut open: Vec<(egui::Id, Floating)> = app.plugin_windows.iter().map(|target| (editor_id(*target), Floating::Plugin(*target))).collect();
-    open.extend(Panel::ALL.into_iter().filter(|p| *app.floating(*p) && *app.panel_open(*p)).map(|p| (egui::Id::new(("float", p.id())), Floating::Panel(p))));
-    open.extend(app.session.view.settings.map(|_| (egui::Id::new("settings"), Floating::Settings)));
+    open.extend(Panel::ALL.into_iter().filter(|p| *app.floating(*p) && *app.panel_open(*p)).map(|p| (egui::Id::unique(("float", p.id())), Floating::Panel(p))));
+    open.extend(app.session.view.settings.map(|_| (egui::Id::unique("settings"), Floating::Settings)));
     open.extend(app.session.view.workspace.map(|window| (workspace::egui_id(window), Floating::Workspace)));
     open.extend(Tool::ALL.into_iter().filter(|tool| *tool.open(&mut app.session.view.tools)).map(|tool| (tool.egui_id(), Floating::Tool(tool))));
     // egui keeps its layers back to front.
@@ -567,6 +567,75 @@ pub(crate) mod tests {
         let button = h.state().last_widgets.iter().find(|(id, _)| id.starts_with("plugin.") && id.ends_with(".editor")).map(|(id, _)| id.clone()).unwrap();
         click(&mut h, &button);
         assert!(h.state().status.contains("not loaded"), "{}", h.state().status);
+    }
+
+    #[test]
+    fn an_installed_plugins_window_makes_an_automation_clip_of_a_parameter_picked_there() {
+        use loopcraft_audio::hosted::{self, Loader, Note, Param, Transport};
+        use loopcraft_project::{ClipSource, Target};
+        /// A plugin of more parameters than a menu has room for (from 100 on), the second of
+        /// which automation cannot drive.
+        struct Knobs;
+        impl hosted::Plugin for Knobs {
+            fn process(&mut self, _: &[Note], _: &Transport, _: &mut [f32], _: &mut [f32]) {}
+            fn params(&self) -> Vec<Param> {
+                let param = |id, name: &str, automatable| Param {
+                    id,
+                    name: name.into(),
+                    min: 0.0,
+                    max: 10.0,
+                    default: 2.5,
+                    normal_default: 0.25,
+                    steps: 0,
+                    automatable,
+                };
+                let more = (100..160).map(|id| param(id, "Knob", true));
+                [param(3, "Cutoff", true), param(8, "Meter", false), param(12, "Drive", true)].into_iter().chain(more).collect()
+            }
+        }
+        struct Stand;
+        impl Loader for Stand {
+            fn load(&self, _: &loopcraft_project::Hosted, _: &[u8], _: f32, _: usize) -> Result<Box<dyn hosted::Plugin>, String> {
+                Ok(Box::new(Knobs))
+            }
+        }
+        // The only test of this process that loads plugins: the others see none loaded, as before.
+        hosted::set_loader(Box::new(Stand));
+        installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = crate::rig::Rig::with(session, 0.25);
+        rig.run("plugin.addInstalled", json!({"plugin": 0}));
+        let id = rig.app().session.project.channels.last().unwrap().id;
+        rig.h.state_mut().open_plugin(PluginTarget::Channel(id));
+        // Its parameters are listed once its copy is loaded, by another thread.
+        let channel = rig.app().session.project.channels.len() - 1;
+        let automate = format!("plugin.Channel({channel}).automate");
+        for _ in 0..500 {
+            rig.frames(1);
+            if rig.has(&automate) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The second listed is Drive: Meter is left out.
+        rig.click(&automate);
+        rig.click(&format!("{automate}.1"));
+        let project = &rig.app().session.project;
+        let curve = project.automation.last().unwrap();
+        assert_eq!((curve.name.as_str(), &curve.target), ("Keys Drive", &Target::ChannelPluginParam { channel: id, id: 12 }));
+        assert!(curve.points.iter().all(|point| point.value == 0.25), "it starts at the parameter's default: {:?}", curve.points);
+        let index = project.automation.len() - 1;
+        assert!(project.clips.iter().any(|clip| clip.source == ClipSource::Automation { index }), "and lies on the playlist");
+        // The last of a list longer than the menu has room for is scrolled to, and picked.
+        rig.click(&automate);
+        let last = format!("{automate}.61");
+        assert!(rig.rect(&last).top() - rig.rect(&format!("{automate}.0")).top() > 320.0, "the list runs past the menu's room");
+        rig.click(&last);
+        let project = &rig.app().session.project;
+        assert_eq!(project.automation.last().unwrap().target, Target::ChannelPluginParam { channel: id, id: 159 });
+        let index = project.automation.len() - 1;
+        assert!(project.clips.iter().any(|clip| clip.source == ClipSource::Automation { index }), "and lies on the playlist");
     }
 
     #[test]
