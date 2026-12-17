@@ -63,8 +63,10 @@ Undo clears the selection.
 Drag along the ruler to select a stretch of time. The note tools and Select all then act on the
 notes inside it. **View ▸ Clear the time selection** removes it. A click on the ruler places the
 step-edit cursor (see [Recording](recording.md)); the flag on the ruler marks the pattern's end.
-**Tools ▸ Time selection from the selected notes** sets the selection from the earliest selected
-note's start to the latest selected note's end, keeping the notes selected and the zoom as it is.
+**Tools ▸ Time selection from the selected notes** (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) sets the selection from the
+earliest selected note's start to the latest selected note's end, keeping the notes selected and
+the zoom as it is; with no note selected it changes nothing. For automation, use
+`pianoRoll.timeOfNotes` with the note `indexes`.
 
 With a stretch selected on the ruler, open **Tools** and choose a time edit.
 

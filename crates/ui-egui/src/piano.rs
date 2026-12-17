@@ -13,7 +13,7 @@
 //! it); the tools that take numbers open the dialog in [`crate::pianotools`].
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped, time_of};
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -582,7 +582,7 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Time(command, params));
         }
     }
-    if widgets::menu_item(app, ui, "piano.menu", "timeOfNotes", "Time selection from the selected notes", !app.piano.selected.is_empty()) {
+    if widgets::menu_item(app, ui, "piano.menu", "timeOfNotes", "Time selection from the selected notes (Ctrl+Enter)", !app.piano.selected.is_empty()) {
         pick = Some(Pick::TimeOfNotes);
     }
     ui.separator();
@@ -675,11 +675,6 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         }
     }
     pick
-}
-
-/// The time `notes` take up, from the earliest start to the latest end; `None` for no notes.
-fn time_of<'a>(notes: impl Iterator<Item = &'a Note>) -> Option<(u32, u32)> {
-    notes.map(|n| (n.start, n.start.saturating_add(n.len))).reduce(|(a, b), (start, end)| (a.min(start), b.max(end)))
 }
 
 /// Opens the properties of the selection: one note's own values to set, or the amounts to change
@@ -1612,6 +1607,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             .chain([
                 (Modifiers::COMMAND, Key::A, Pick::SelectAll),
                 (Modifiers::COMMAND, Key::I, Pick::Invert),
+                (Modifiers::COMMAND, Key::Enter, Pick::TimeOfNotes),
                 (Modifiers::COMMAND, Key::Q, Pick::Run("note.quantize", on_grid())),
                 (Modifiers::COMMAND, Key::L, Pick::Run("note.legato", json!({}))),
                 (Modifiers::COMMAND, Key::U, Pick::Run("note.chop", on_grid())),
@@ -1819,11 +1815,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some(Pick::ExportMidi) => crate::export::piano_score(app),
         Some(Pick::Props) => open_props(app, notes),
         // With no note selected, the time selection stays as it is.
-        Some(Pick::TimeOfNotes) => {
-            if let Some(range) = time_of(app.piano.selected.iter().filter_map(|i| notes.get(*i))) {
-                app.session.view.piano.range = Some(range);
-            }
-        }
+        Some(Pick::TimeOfNotes) => drop(app.exec("pianoRoll.timeOfNotes", json!({"channel": channel, "indexes": app.piano.selected}))),
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
         Some(Pick::Invert) => app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect(),
@@ -2722,6 +2714,10 @@ mod tests {
         click(&mut h, "piano.menu.timeOfNotes");
         assert_eq!(h.state().session.view.piano.range, Some((24, 144)));
         assert_eq!((h.state().piano.selected.clone(), zoom(&h)), (vec![0, 1], before));
+        // Ctrl+Enter does the same.
+        h.state_mut().piano.selected = vec![1, 2];
+        press(&mut h, Modifiers::COMMAND, Key::Enter);
+        assert_eq!(h.state().session.view.piano.range, Some((72, 324)));
         // Nothing selected: the item does nothing, and the time selection stays.
         h.state_mut().piano.selected.clear();
         h.state_mut().session.view.piano.range = Some((0, 12));
