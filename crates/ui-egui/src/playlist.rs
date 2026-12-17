@@ -1788,6 +1788,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Mute and duplicate take the whole selection when the clip is part of it.
     let group = menu.map_or(Vec::new(), |(i, ..)| if app.playlist.selected.contains(&i) { app.playlist.selected.clone() } else { vec![i] });
     let playhead = app.transport.tick as u32;
+    // Chop at markers is offered only where the clip's sample has a marker inside the clip.
+    let marked = menu.is_some_and(|(.., clip)| !app.session.marker_cuts(clip).is_empty());
     let mut action: Option<(&str, Value)> = None;
     // A tool that asks for numbers first: its dialog, and what it opens on.
     let mut dialog: Option<(&str, Value)> = None;
@@ -1911,6 +1913,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
                 dialog = Some(("chopClip", json!({"clip": i})));
+            }
+            if item(ui, "chopMarkers", "Chop at markers", marked) {
+                action = Some(("playlist.chopMarkers", json!({"clip": i})));
             }
             if item(ui, "stripSilence", "Strip silence…", !audio.reversed) {
                 dialog = Some(("stripSilence", json!({"clip": i})));
@@ -2115,6 +2120,32 @@ mod tests {
         let clips = &rig.app().session.project.clips;
         assert_eq!(clips.len(), 5);
         assert_eq!(clips[0], lower);
+    }
+
+    /// Chop at markers cuts a clip of a marked sample at its markers, and does nothing on one of an unmarked sample.
+    #[test]
+    fn the_clip_menu_chops_at_the_markers_of_a_marked_sample_only() {
+        let mut session = Session::default();
+        let audio = || loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] };
+        session.add_marked_sample("marked.wav", audio(), vec![2000, 6000, 12_000]);
+        session.add_sample("plain.wav", audio());
+        for (track, sample) in [(0, "marked.wav"), (1, "plain.wav")] {
+            let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": sample})).unwrap()["channel"].clone();
+            session.execute("playlist.addClip", &json!({"audio": channel, "track": track, "start": 0, "len": 384})).unwrap();
+        }
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let tempo = f64::from(rig.app().session.project.tempo);
+        let at = |frame: f64| (frame / 8000.0 * tempo / 60.0 * 96.0).round() as u32;
+        rig.click("playlist.clip1.menu");
+        rig.click("playlist.menu.chopMarkers");
+        // Disabled: not even tried, so no refusal shows in the status bar.
+        assert!(rig.app().session.project.clips.len() == 2 && !rig.app().status.contains("marker"), "{}", rig.app().status);
+        rig.key("Escape");
+        rig.click("playlist.clip0.menu");
+        rig.click("playlist.menu.chopMarkers");
+        let starts: Vec<_> = rig.app().session.project.clips.iter().filter(|c| c.track == 0).map(|c| c.start).collect();
+        let expected: Vec<_> = [0.0, 2000.0, 6000.0, 12_000.0].into_iter().map(at).filter(|tick| *tick < 384).collect();
+        assert_eq!(starts, expected);
     }
 
     /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.

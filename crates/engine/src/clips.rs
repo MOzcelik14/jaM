@@ -27,6 +27,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.split", "Split at playhead", "", "", "clips (indexes), tick? (the playhead)", split),
     cmd("playlist.chop", "Chop at transients", "", "", "clip (an audio clip), sensitivity? (0–1: how faint a transient still cuts; 0.5)", chop),
     cmd(
+        "playlist.chopMarkers",
+        "Chop at markers",
+        "",
+        "",
+        "clip (an audio clip whose sample has markers, a WAV file's cue points, inside the clip)",
+        chop_markers,
+    ),
+    cmd(
         "playlist.stripSilence",
         "Strip silence",
         "",
@@ -68,6 +76,11 @@ impl ClipAudio<'_> {
         self.span.0 + tick * self.per_tick
     }
 
+    /// The song tick `clip` plays `frame` of the sample at.
+    pub fn song_tick(&self, clip: &Clip, frame: f64) -> f64 {
+        (frame - self.span.0) / self.per_tick - f64::from(clip.offset) + f64::from(clip.start)
+    }
+
     /// The loudest sample of `frame`, over the channels.
     fn level(&self, frame: usize) -> f32 {
         self.buf.channels.iter().filter_map(|c| c.get(frame)).fold(0.0, |top, s| top.max(s.abs()))
@@ -86,6 +99,22 @@ impl Session {
         let frames = buf.frames() as f64;
         let per_tick = f64::from(buf.sample_rate.max(1)) * ticks_to_secs(&self.project, 1) * clip.audio.speed();
         Some(ClipAudio { buf, span: (f64::from(lo) * frames, f64::from(hi) * frames), per_tick: per_tick.max(1e-9) })
+    }
+
+    /// The song ticks inside `clip` where the markers of its sample play, in order: where
+    /// `playlist.chopMarkers` cuts it. Empty for a clip that is not audio, or plays backwards.
+    pub fn marker_cuts(&self, clip: &Clip) -> Vec<Tick> {
+        let ClipSource::Audio { channel } = clip.source else { return Vec::new() };
+        let (Some(audio), false) = (self.clip_audio(clip), clip.audio.reversed) else { return Vec::new() };
+        let sample = self.project.channels.iter().find(|c| c.id == channel).map(|c| c.plugin.sample.as_str());
+        let Some(markers) = sample.and_then(|name| self.bank.markers.get(name)) else { return Vec::new() };
+        // Only markers in the part of the sample the clip can reach: past it the clip plays nothing to cut.
+        let reached = markers.iter().map(|frame| *frame as f64).filter(|frame| *frame >= audio.span.0 && *frame < audio.span.1);
+        let inside = |at: &f64| *at > f64::from(clip.start) && *at < f64::from(clip.end());
+        let mut cuts: Vec<Tick> = reached.map(|frame| audio.song_tick(clip, frame).round()).filter(inside).map(|at| at as Tick).collect();
+        // Markers closer than a tick land on one cut.
+        cuts.dedup();
+        cuts
     }
 }
 
@@ -186,11 +215,21 @@ fn chop(s: &mut Session, p: &Value) -> Result<Value> {
     let ClipSource::Audio { channel } = clip.source else { return Err(Error::BadParam(format!("clip {i} is not an audio clip"))) };
     let kept = s.project.channels.iter().find(|c| c.id == channel).and_then(|c| s.bank.onsets.get(&c.plugin.sample)).cloned();
     let onsets = kept.unwrap_or_else(|| loopcraft_dsp::onsets(audio.buf).into());
-    let at = |frame: usize| ((frame as f64 - audio.span.0) / audio.per_tick - f64::from(clip.offset)).round() + f64::from(clip.start);
+    let at = |frame: usize| audio.song_tick(&clip, frame as f64).round();
     let inside = |at: &f64| *at > f64::from(clip.start) && *at < f64::from(clip.end());
     let cuts: Vec<Tick> = onsets.iter().filter(|o| o.strength >= floor).map(|o| at(o.frame)).filter(inside).map(|at| at as Tick).collect();
     if cuts.is_empty() {
         return Err(Error::BadParam("no transient that strong lies inside the clip: raise the sensitivity".into()));
+    }
+    parts(s, i, cuts)
+}
+
+/// Cuts an audio clip at the markers of its sample: what plays before the first one stays the first part.
+fn chop_markers(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, clip, _) = forwards(s, p, "chop it")?;
+    let cuts = s.marker_cuts(&clip);
+    if cuts.is_empty() {
+        return Err(Error::BadParam(format!("no marker of clip {i}'s sample lies inside the clip: mark its sample with cue points")));
     }
     parts(s, i, cuts)
 }
@@ -205,7 +244,7 @@ fn strip_silence(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = (from.max(0.0) as usize, to.max(0.0) as usize);
     let sounds = |frame: usize| frame < audio.span.1 as usize && audio.level(frame) >= floor;
     // The song tick a frame plays at: a silence loses only the ticks that lie wholly in it.
-    let tick_of = |frame: usize| (frame as f64 - audio.span.0) / audio.per_tick - f64::from(clip.offset) + f64::from(clip.start);
+    let tick_of = |frame: usize| audio.song_tick(&clip, frame as f64);
     let (mut kept, mut at, mut quiet) = (Vec::new(), clip.start, None);
     for frame in (from..to).chain(std::iter::once(usize::MAX)) {
         match (frame != usize::MAX && !sounds(frame), quiet) {
@@ -527,6 +566,66 @@ mod tests {
         assert!(s.execute("playlist.chop", &json!({"clip": 0})).unwrap_err().to_string().contains("sensitivity"));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn clips_chop_at_the_cue_points_of_their_wav_file() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-chop-markers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two seconds at 8 kHz (384 ticks at 120 BPM: a tick is 41⅔ frames), one file marked and one not.
+        let tone = AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] };
+        let wav = loopcraft_audiofile::encode_wav(&tone, loopcraft_audiofile::WavFormat::Float32);
+        let (marked, plain) = (dir.join("marked.wav"), dir.join("plain.wav"));
+        std::fs::write(&marked, loopcraft_audiofile::mark_wav(wav.clone(), &[12_000, 2000, 6000]).unwrap()).unwrap();
+        std::fs::write(&plain, wav).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        for (path, track) in [(&marked, 0), (&plain, 1)] {
+            let channel = run(&mut s, "file.importSample", json!({"path": path}))["channel"].clone();
+            run(&mut s, "playlist.addClip", json!({"audio": channel, "track": track, "start": 384, "len": 240}));
+            run(&mut s, "playlist.setClip", json!({"clip": track, "offset": 24}));
+        }
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "fade_in": 10, "fade_out": 12, "curve_out": "sCurve"}));
+        let before = s.project.clone();
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [408, 504], "the third cue lies past the clip's end");
+
+        // What plays before the first cue stays the first part; the parts meet and keep their place in the sample.
+        let out = run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        assert_eq!(out["clips"], json!([0, 2, 3]));
+        let chopped: Vec<_> = [0, 2, 3].iter().map(|i| shapes(&s)[*i]).collect();
+        assert_eq!(chopped, [(384, 24, 24), (408, 96, 48), (504, 120, 144)]);
+        assert_eq!((fades(&s, 0).0, fades(&s, 0).2, fades(&s, 3).0, fades(&s, 3).2, fades(&s, 3).3), (10, 0, 0, 12, FadeCurve::SCurve));
+        let after = s.project.clone();
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before, "one undo step");
+        run(&mut s, "edit.redo", json!({}));
+        assert_eq!(s.project, after);
+        let path = dir.join("chopped.loopproj");
+        run(&mut s, "file.save", json!({"path": path}));
+        let mut reopened = Session::default();
+        run(&mut reopened, "file.open", json!({"path": path}));
+        assert_eq!(shapes(&reopened), shapes(&s));
+
+        // Stretched twice as long (its offset and length with it), the cues land where the stretch takes them.
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "stretch": 2}));
+        assert_eq!(shapes(&s)[0], (384, 480, 48));
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [432, 624]);
+        run(&mut s, "edit.undo", json!({}));
+
+        // The unmarked file, one played backwards and one trimmed to before the first cue have nothing to cut.
+        assert!(s.marker_cuts(&s.project.clips[1]).is_empty());
+        let refused = s.execute("playlist.chopMarkers", &json!({"clip": 1})).unwrap_err().to_string();
+        assert!(refused.contains("no marker"), "{refused}");
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        assert!(s.marker_cuts(&s.project.clips[0]).is_empty());
+        assert!(s.execute("playlist.chopMarkers", &json!({"clip": 0})).unwrap_err().to_string().contains("backwards"));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 24}));
+        assert!(s.execute("playlist.chopMarkers", &json!({"clip": 0})).is_err());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
