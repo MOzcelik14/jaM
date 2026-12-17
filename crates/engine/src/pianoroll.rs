@@ -15,7 +15,7 @@ use loopcraft_project::{Note, PPQ, STEP, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, apply_note, cmd, flag, index, missing, need, notes_mut, text};
+use crate::commands::{Command, apply_note, cmd, flag, index, missing, need, notes_mut, scoped, text};
 use crate::{Error, Result, Session};
 
 macro_rules! addressed {
@@ -23,6 +23,10 @@ macro_rules! addressed {
         concat!("channel?, pattern?, indexes? (all when omitted)", $rest)
     };
 }
+
+/// The scope of the commands whose shortcuts work while the pointer is over the piano roll, which
+/// runs them on its selected notes.
+pub const PIANO_ROLL: &str = "pianoRoll";
 
 pub const COMMANDS: &[Command] = &[
     cmd("piano.snap", "Piano roll snap", "", "", crate::arrange::SNAP_PARAMS, |s, p| crate::arrange::set_snap(&mut s.view.piano.snap, p)),
@@ -162,13 +166,16 @@ pub const COMMANDS: &[Command] = &[
         "channel?, pattern?, start?, end? (ticks; the piano roll's time selection when omitted): the channel's notes in the range go, a note across an edge loses what lies inside, and later notes move earlier to close the gap",
         delete_space,
     ),
-    cmd(
-        "pianoRoll.timeOfNotes",
-        "Time selection from notes",
-        "",
-        "",
-        "channel?, pattern?, indexes (a list of note indexes): the piano roll's time selection runs from the earliest of their starts to the latest of their ends; an empty list leaves it as it is",
-        time_of_notes,
+    scoped(
+        PIANO_ROLL,
+        cmd(
+            "pianoRoll.timeOfNotes",
+            "Time selection from notes",
+            "",
+            "Ctrl+Enter",
+            "channel?, pattern?, indexes (a list of note indexes): the piano roll's time selection runs from the earliest of their starts to the latest of their ends; an empty list leaves it as it is",
+            time_of_notes,
+        ),
     ),
     cmd("note.mute", "Mute notes", "", "", addressed!(", muted? (each note toggles when omitted)"), |s, p| switch(s, p, "muted", |n| &mut n.muted)),
     cmd("note.slide", "Slide notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.slide)),

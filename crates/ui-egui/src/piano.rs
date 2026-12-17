@@ -13,7 +13,7 @@
 //! it); the tools that take numbers open the dialog in [`crate::pianotools`].
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped, time_of};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, PIANO_ROLL, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped, time_of};
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -34,6 +34,8 @@ pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#",
 const PAINT_BURST: usize = 64;
 /// How far a press of the View menu's key-height entries goes.
 const KEY_ZOOM: f32 = 1.25;
+/// The command that fits the time selection to the selected notes.
+const TIME_OF_NOTES: &str = "pianoRoll.timeOfNotes";
 
 pub(crate) use crate::widgets::Tool;
 
@@ -582,7 +584,9 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Time(command, params));
         }
     }
-    if widgets::menu_item(app, ui, "piano.menu", "timeOfNotes", "Time selection from the selected notes (Ctrl+Enter)", !app.piano.selected.is_empty()) {
+    let keys = prefs::shortcut_of(TIME_OF_NOTES);
+    let label = if keys.is_empty() { "Time selection from the selected notes".to_string() } else { format!("Time selection from the selected notes ({keys})") };
+    if widgets::menu_item(app, ui, "piano.menu", "timeOfNotes", &label, !app.piano.selected.is_empty()) {
         pick = Some(Pick::TimeOfNotes);
     }
     ui.separator();
@@ -1607,14 +1611,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             .chain([
                 (Modifiers::COMMAND, Key::A, Pick::SelectAll),
                 (Modifiers::COMMAND, Key::I, Pick::Invert),
-                (Modifiers::COMMAND, Key::Enter, Pick::TimeOfNotes),
                 (Modifiers::COMMAND, Key::Q, Pick::Run("note.quantize", on_grid())),
                 (Modifiers::COMMAND, Key::L, Pick::Run("note.legato", json!({}))),
                 (Modifiers::COMMAND, Key::U, Pick::Run("note.chop", on_grid())),
                 (Modifiers::ALT, Key::R, Pick::Dialog("randomize")),
                 (Modifiers::ALT, Key::W, Pick::Dialog("claw")),
                 (Modifiers::ALT, Key::F, Pick::Dialog("flam")),
-            ]);
+            ])
+            // The roll's own commands, by the keys the user has bound them to.
+            .chain(
+                focus::bindings(PIANO_ROLL)
+                    .into_iter()
+                    .filter(|(_, id)| *id == TIME_OF_NOTES)
+                    .map(|(keys, _)| (keys.modifiers, keys.logical_key, Pick::TimeOfNotes)),
+            );
         for (modifiers, key, picked) in keyed {
             if pressed(modifiers, key) {
                 pick = Some(picked);
@@ -1815,7 +1825,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some(Pick::ExportMidi) => crate::export::piano_score(app),
         Some(Pick::Props) => open_props(app, notes),
         // With no note selected, the time selection stays as it is.
-        Some(Pick::TimeOfNotes) => drop(app.exec("pianoRoll.timeOfNotes", json!({"channel": channel, "indexes": app.piano.selected}))),
+        Some(Pick::TimeOfNotes) => drop(app.exec(TIME_OF_NOTES, json!({"channel": channel, "indexes": app.piano.selected}))),
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
         Some(Pick::Invert) => app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect(),
@@ -2718,6 +2728,14 @@ mod tests {
         h.state_mut().piano.selected = vec![1, 2];
         press(&mut h, Modifiers::COMMAND, Key::Enter);
         assert_eq!(h.state().session.view.piano.range, Some((72, 324)));
+        // Rebound, the new keys do it and Ctrl+Enter no longer does.
+        h.state_mut().exec("options.shortcut", json!({"command": "pianoRoll.timeOfNotes", "shortcut": "Ctrl+K"}));
+        h.state_mut().piano.selected = vec![0, 1];
+        press(&mut h, Modifiers::COMMAND, Key::Enter);
+        assert_eq!(h.state().session.view.piano.range, Some((72, 324)));
+        press(&mut h, Modifiers::COMMAND, Key::K);
+        h.state_mut().exec("options.shortcut", json!({"command": "pianoRoll.timeOfNotes"}));
+        assert_eq!(h.state().session.view.piano.range, Some((24, 144)));
         // Nothing selected: the item does nothing, and the time selection stays.
         h.state_mut().piano.selected.clear();
         h.state_mut().session.view.piano.range = Some((0, 12));
