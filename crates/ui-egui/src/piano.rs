@@ -174,6 +174,8 @@ enum Pick {
     Dialog(&'static str),
     Props,
     ExportMidi,
+    /// The ruler selection set to the time the selected notes take up.
+    TimeOfNotes,
     SelectAll,
     Invert,
 }
@@ -580,6 +582,9 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Time(command, params));
         }
     }
+    if widgets::menu_item(app, ui, "piano.menu", "timeOfNotes", "Time selection from the selected notes", !app.piano.selected.is_empty()) {
+        pick = Some(Pick::TimeOfNotes);
+    }
     ui.separator();
     if can_export {
         if menu_item(app, ui, "exportMidi", "Export score as MIDI…") {
@@ -670,6 +675,11 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         }
     }
     pick
+}
+
+/// The time `notes` take up, from the earliest start to the latest end; `None` for no notes.
+fn time_of<'a>(notes: impl Iterator<Item = &'a Note>) -> Option<(u32, u32)> {
+    notes.map(|n| (n.start, n.start.saturating_add(n.len))).reduce(|(a, b), (start, end)| (a.min(start), b.max(end)))
 }
 
 /// Opens the properties of the selection: one note's own values to set, or the amounts to change
@@ -933,13 +943,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(fit) = zoom {
         // The selection is the notes the tools act on: its span in time, and in keys.
         let picked: Vec<&Note> = app.note_targets().map_or_else(|| notes.iter().collect(), |targets| targets.iter().filter_map(|i| notes.get(*i)).collect());
-        let ticks = |of: fn(&Note) -> u32| picked.iter().map(move |n| of(n));
         let (from, to) = match (fit, set.range.filter(|_| app.piano.selected.is_empty())) {
             (true, _) => (0, project.pattern_len(pattern)),
             (false, Some(range)) => range,
-            (false, None) => {
-                (ticks(|n| n.start).min().unwrap_or(0), ticks(|n| n.start.saturating_add(n.len)).max().unwrap_or_else(|| project.pattern_len(pattern)))
-            }
+            (false, None) => time_of(picked.iter().copied()).unwrap_or_else(|| (0, project.pattern_len(pattern))),
         };
         let view = &mut app.piano;
         view.px_per_tick = ((grid.width() - 24.0) / to.saturating_sub(from).max(STEP) as f32).clamp(0.05, 8.0);
@@ -1811,6 +1818,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
         Some(Pick::ExportMidi) => crate::export::piano_score(app),
         Some(Pick::Props) => open_props(app, notes),
+        // With no note selected, the time selection stays as it is.
+        Some(Pick::TimeOfNotes) => {
+            if let Some(range) = time_of(app.piano.selected.iter().filter_map(|i| notes.get(*i))) {
+                app.session.view.piano.range = Some(range);
+            }
+        }
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
         Some(Pick::Invert) => app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect(),
@@ -2692,6 +2705,29 @@ mod tests {
         click(&mut h, "piano.tools");
         click(&mut h, "piano.menu.insertSpace");
         assert_eq!(notes(&h), [(0, 192, 60), (288, 24, 64)]);
+    }
+
+    #[test]
+    fn the_ruler_selection_fits_the_selected_notes_and_keeps_without_any() {
+        let mut h = harness();
+        for (start, len, key) in [(24, 120, 60), (72, 24, 64), (300, 24, 62)] {
+            h.state_mut().exec("note.add", json!({"start": start, "len": len, "key": key}));
+        }
+        h.state_mut().session.view.piano.range = Some((0, 12));
+        h.run_steps(2);
+        let zoom = |h: &Harness<'_, LoopcraftApp>| (h.state().piano.px_per_tick, h.state().piano.scroll);
+        let before = zoom(&h);
+        h.state_mut().piano.selected = vec![0, 1];
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.timeOfNotes");
+        assert_eq!(h.state().session.view.piano.range, Some((24, 144)));
+        assert_eq!((h.state().piano.selected.clone(), zoom(&h)), (vec![0, 1], before));
+        // Nothing selected: the item does nothing, and the time selection stays.
+        h.state_mut().piano.selected.clear();
+        h.state_mut().session.view.piano.range = Some((0, 12));
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.timeOfNotes");
+        assert_eq!(h.state().session.view.piano.range, Some((0, 12)));
     }
 
     #[test]
