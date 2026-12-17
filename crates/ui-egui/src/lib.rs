@@ -1588,7 +1588,7 @@ impl LoopcraftApp {
                 all
             });
             if let Some((insert, rect)) = strip.into_iter().find(|(_, rect)| rect.contains(pos)) {
-                drop = drag.payload.on_mixer(&self.session.project, insert);
+                drop = drag.payload.on_mixer(insert);
                 if drop.is_some() {
                     p.rect_stroke(rect, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
                 }

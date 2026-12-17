@@ -77,8 +77,8 @@ matches in the project, the plugins and your folders. <kbd>Esc</kbd> or the cros
 | An automation clip (PROJECT tab) | The playlist grid | A clip of that automation clip, as long as its curve (at least a bar) |
 | A sound, a pattern or an automation clip | A playlist track's header (its name or anywhere else on it) | The same, on that track at the playhead (in pattern mode, at the start of the song) |
 | An instrument | The rack | A new channel |
-| An instrument's preset | A row in the rack playing that instrument | Loads the preset into that channel |
-| An effect's preset | A mixer strip | Loads the preset into the first effect of that kind on the track (nothing happens on a track without one) |
+| An instrument's preset | A row in the rack playing that instrument, or between rows | Loads the preset into that channel, or adds a channel with the preset loaded |
+| An effect's preset | A mixer strip | Adds the effect to the track with the preset loaded |
 | An effect | A mixer strip | The effect in that track's next free slot |
 | A MIDI file | The rack or the playlist grid | A channel for each of its tracks, with their patterns and clips (the project keeps its tempo) |
 | A MIDI file | The piano roll's grid | Its notes for the channel shown, in the pattern shown, from the snap line at or before the pointer; a file of more than one import part asks which |

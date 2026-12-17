@@ -335,7 +335,7 @@ impl Node {
                 "edit.step" => "History: click to go back or forward to this step",
                 "channel.add" => "Instrument: click to add it as a channel, or drag it onto the channel rack",
                 "mixer.addEffect" => "Effect: click to add it to the selected mixer track, or drag it onto a track",
-                _ => "Preset: click to load it into the selected channel or mixer track; right-click for the same",
+                _ => "Preset: drag it onto the channel rack or a mixer track; right-click to load it into the selected channel or mixer track",
             },
             Kind::AddFolder => "Add a folder of yours: its audio, MIDI and project files are listed and searched here",
             // Lettering only: it says what it says.
@@ -430,14 +430,18 @@ impl DragPayload {
     /// On the channel rack: a file goes into the channel `over` (one that [`Self::loads_into`]
     /// it: a kit takes it on its first free pad), else it or an instrument becomes a new channel in
     /// row `at`. A MIDI file becomes a channel for each of its tracks, with their pattern and clip.
-    /// An instrument's preset loads into the channel `over` and goes nowhere else.
+    /// An instrument's preset loads into the channel `over`, else it becomes a new channel in row
+    /// `at` with the preset loaded.
     pub(crate) fn on_rack(&self, over: Option<usize>, at: usize) -> Option<(&'static str, Value)> {
         if let Some(import) = self.midi(json!({})) {
             return Some(import);
         }
         let mut added = match (self, over) {
             (DragPayload::File(path, _), Some(channel)) => return Some(("channel.sample", json!({"channel": channel, "path": path}))),
-            (DragPayload::Preset(kind, name), Some(channel)) if kind.is_generator() => return Some(("preset.apply", json!({"channel": channel, "name": name}))),
+            (DragPayload::Preset(kind, name), Some(channel)) if kind.is_generator() => {
+                return Some(("preset.apply", json!({"channel": channel, "name": name})));
+            }
+            (DragPayload::Preset(kind, name), None) if kind.is_generator() => json!({"kind": kind.id(), "preset": name}),
             (DragPayload::File(path, kind), None) => channel_for(path, kind),
             (DragPayload::Plugin(kind), _) if kind.is_generator() => json!({"kind": kind.id()}),
             _ => return None,
@@ -477,14 +481,10 @@ impl DragPayload {
         }
     }
 
-    /// On a mixer track: an effect joins its chain, and an effect's preset goes to the first effect
-    /// of its kind on the track (as clicking the preset does), or to nothing when the track has none.
-    pub(crate) fn on_mixer(&self, project: &Project, insert: usize) -> Option<(&'static str, Value)> {
+    /// On a mixer track: an effect joins its chain, and so does an effect's preset, with the preset loaded.
+    pub(crate) fn on_mixer(&self, insert: usize) -> Option<(&'static str, Value)> {
         match self {
-            DragPayload::Preset(kind, name) if !kind.is_generator() => {
-                let slot = project.mixer.get(insert)?.effects.iter().position(|slot| slot.plugin.kind == *kind)?;
-                Some(("preset.apply", json!({"insert": insert, "slot": slot, "name": name})))
-            }
+            DragPayload::Preset(kind, name) if !kind.is_generator() => Some(("mixer.addEffect", json!({"insert": insert, "kind": kind.id(), "preset": name}))),
             DragPayload::Plugin(kind) if !kind.is_generator() => Some(("mixer.addEffect", json!({"insert": insert, "kind": kind.id()}))),
             _ => None,
         }
@@ -984,6 +984,8 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
     }
     match (&node.kind, act) {
         (Kind::File(path, kind), _) => file(app, st, path, kind, act),
+        // A click only selects a preset: loading one over a plugin's settings is a drop or the menu.
+        (Kind::Run { command: "preset.apply", .. }, Act::Click) => {}
         (Kind::Run { command, params, .. }, Act::Click | Act::Open | Act::Menu(_)) => {
             app.exec(command, params.clone());
         }
@@ -1438,18 +1440,35 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_dragged_out_of_the_browser_goes_to_a_channel_or_a_mixer_track() {
+    fn a_preset_dragged_out_of_the_browser_is_loaded_into_a_channel_or_added_with_it() {
         let instrument = presets::FACTORY.iter().find(|p| p.kind.is_generator()).unwrap();
-        let effect = presets::FACTORY.iter().find(|p| !p.kind.is_generator()).unwrap();
+        let effect = presets::FACTORY.iter().find(|p| !p.kind.is_generator() && !p.params.is_empty()).unwrap();
         let (sound, fx) = (DragPayload::Preset(instrument.kind, instrument.name.into()), DragPayload::Preset(effect.kind, effect.name.into()));
-        assert_eq!(sound.on_rack(Some(1), 0), Some(("preset.apply", json!({"channel": 1, "name": instrument.name}))));
-        assert!(sound.on_rack(None, 0).is_none() && fx.on_rack(Some(1), 0).is_none());
-        assert!(sound.loads_into(instrument.kind) && !fx.loads_into(instrument.kind));
+        assert!(sound.loads_into(instrument.kind) && !fx.loads_into(instrument.kind) && fx.on_rack(Some(1), 0).is_none());
         let mut s = loopcraft_engine::Session::default();
-        assert!(fx.on_mixer(&s.project, 2).is_none(), "no such effect on the track yet");
-        s.execute("mixer.addEffect", &json!({"insert": 2, "kind": effect.kind.id()})).unwrap();
-        assert_eq!(fx.on_mixer(&s.project, 2), Some(("preset.apply", json!({"insert": 2, "slot": 0, "name": effect.name}))));
-        assert!(fx.on_mixer(&s.project, 3).is_none() && sound.on_mixer(&s.project, 2).is_none());
+        let with_preset = |preset: &presets::Preset| {
+            let mut plugin = loopcraft_project::Plugin::new(preset.kind);
+            for (id, value) in preset.params {
+                plugin.set_by_id(id, *value);
+            }
+            plugin
+        };
+        let offer = |s: &mut loopcraft_engine::Session, offered: Option<(&'static str, Value)>| {
+            let (command, params) = offered.unwrap();
+            s.execute(command, &params).unwrap();
+        };
+        let before = s.project.channels.len();
+        offer(&mut s, sound.on_rack(None, 0));
+        let added = &s.project.channels[0];
+        assert!(s.project.channels.len() == before + 1 && added.plugin.kind == instrument.kind);
+        assert_eq!(added.plugin, with_preset(instrument));
+        for insert in [2, 3] {
+            offer(&mut s, fx.on_mixer(insert));
+        }
+        offer(&mut s, fx.on_mixer(2));
+        assert_eq!(s.project.mixer[2].effects.len(), 2, "a second drop adds a slot and keeps the first");
+        assert_eq!(s.project.mixer[3].effects[0].plugin, with_preset(effect));
+        assert!(sound.on_mixer(2).is_none());
     }
 
     #[test]
