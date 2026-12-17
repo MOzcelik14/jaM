@@ -8,7 +8,7 @@ use std::path::Path;
 use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
 use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, OGG_BITRATES, WavFormat, dither, encode_flac, encode_mp3, encode_ogg, encode_wav, mark_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
-use loopcraft_project::{ClipSource, Plugin, Project};
+use loopcraft_project::{ClipSource, Marker, MarkerKind, Plugin, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ use crate::{Error, Result, Session};
 pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
+     insert_fx? (false bypasses the effects of every insert but the master), \
      expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), \
      markers? (WAV of the song: true writes the playlist markers as cue points), background? (true answers at once with {job}: see job.list)";
 
@@ -114,6 +115,8 @@ pub struct RenderOptions {
     pub split: Split,
     /// Off renders without the master insert's effects.
     pub master_fx: bool,
+    /// Off renders without the effects of every insert but the master.
+    pub insert_fx: bool,
     /// Include the full mix when exporting mixer tracks.
     pub include_master: bool,
     /// A MIDI file holds what is heard (arpeggios, echoes, layers, swing played out) instead of
@@ -140,6 +143,7 @@ impl Default for RenderOptions {
             normalize: None,
             split: Split::Single,
             master_fx: true,
+            insert_fx: true,
             include_master: true,
             expand: false,
             one_track: false,
@@ -171,6 +175,7 @@ impl RenderOptions {
         self.dither = flag(p, "dither").unwrap_or(self.dither);
         self.include_master = choice(p, "include_master", self.include_master)?;
         self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
+        self.insert_fx = flag(p, "insert_fx").unwrap_or(self.insert_fx);
         self.expand = flag(p, "expand").unwrap_or(self.expand);
         self.one_track = flag(p, "one_track").unwrap_or(self.one_track);
         self.markers = flag(p, "markers").unwrap_or(self.markers);
@@ -265,17 +270,71 @@ impl RenderOptions {
 
     /// The frames, from the start of the file, of the playlist markers an export of `span` writes
     /// as cue points: none unless [`RenderOptions::markers`] asks for them in a WAV file of the song.
-    // shortcut: frames follow the playlist's ticks, so markers after a skip or jump marker sit where the
-    // song would be without it; follow the render's playback position when that matters.
     fn cues(&self, s: &Session, mode: PlayMode, span: Option<(u32, u32)>) -> Vec<usize> {
         if !self.markers || self.format != Format::Wav || !matches!(mode, PlayMode::Song) {
             return Vec::new();
         }
-        let (start, end) = span.unwrap_or((0, s.project.song_len()));
+        let frame = |secs: f64| (secs * f64::from(self.sample_rate)).round() as usize;
         let secs = |tick: u32| song_secs(&s.project, f64::from(tick));
-        let frame = |tick: u32| ((secs(tick) - secs(start)) * f64::from(self.sample_rate)).round() as usize;
-        s.project.markers.iter().filter(|m| (start..=end).contains(&m.tick)).map(|m| frame(m.tick)).collect()
+        match span {
+            // The loop region renders straight through: markers do not act in it.
+            Some((start, end)) => s.project.markers.iter().filter(|m| (start..=end).contains(&m.tick)).map(|m| frame(secs(m.tick) - secs(start))).collect(),
+            None => heard_markers(&s.project).into_iter().map(frame).collect(),
+        }
     }
+}
+
+/// Where the song, played once as the export renders it, reaches each playlist marker: seconds
+/// from its start. Skip, jump and stop markers act as they do in playback that does not loop
+/// (each jump once), so a marker playback passes over has no place, one it lands on is where it
+/// lands, and one reached twice has both.
+fn heard_markers(project: &Project) -> Vec<f64> {
+    let (markers, end) = (&project.markers, f64::from(project.song_len()));
+    let (bars, secs) = (project.bars(), |tick: f64| song_secs(project, tick));
+    // (Of as many markers as the renderer keeps track of; any further jump never acts.)
+    let bit = |i: usize| u32::try_from(i).ok().and_then(|i| 1u128.checked_shl(i)).unwrap_or(0);
+    let (mut pos, mut played, mut jumped, mut waiting) = (0.0, 0.0, 0u128, None::<(f64, f64)>);
+    let mut heard = Vec::new();
+    while pos < end {
+        // The next marker after the playhead that acts, or the jump waiting for its line.
+        let first = markers.partition_point(|m| f64::from(m.tick) <= pos);
+        let acts = |(i, m): &(usize, &Marker)| match m.kind {
+            MarkerKind::Jump => bit(*i) != 0 && jumped & bit(*i) == 0,
+            MarkerKind::Stop | MarkerKind::Skip => true,
+            _ => false,
+        };
+        let marker = markers.iter().enumerate().skip(first).take_while(|(_, m)| f64::from(m.tick) <= end).find(acts);
+        let marker = marker.map(|(i, m)| (f64::from(m.tick), Some(i)));
+        let wait = waiting.map(|(line, _)| (f64::max(line, pos), None));
+        let stop = match (marker, wait) {
+            (Some(marker), Some(wait)) => Some(if wait.0 <= marker.0 { wait } else { marker }),
+            (marker, wait) => marker.or(wait),
+        };
+        let stop = stop.filter(|(at, _)| *at <= end);
+        let to = stop.map_or(end, |(at, _)| at);
+        let acting = stop.and_then(|(_, i)| i.and_then(|i| markers.get(i).map(|m| (i, m))));
+        // Where playback ends, the markers on its last tick are heard too.
+        let last = stop.is_none() || acting.is_some_and(|(_, m)| m.kind == MarkerKind::Stop);
+        for tick in markers.iter().map(|m| f64::from(m.tick)).filter(|t| *t >= pos && (*t < to || (last && *t == to))) {
+            heard.push(played + secs(tick) - secs(pos));
+        }
+        played += secs(to) - secs(pos);
+        pos = to;
+        if last {
+            break;
+        }
+        match acting {
+            None => pos = waiting.take().map_or(pos, |(_, to)| to.max(0.0)),
+            Some((i, m)) if m.kind == MarkerKind::Jump => {
+                jumped |= bit(i);
+                let line = project.jumps.next(&bars, to);
+                if line > to { waiting = Some((line, f64::from(m.to))) } else { pos = f64::from(m.to) }
+            }
+            // A skip goes on at the next marker, or the end.
+            Some(_) => pos = markers.iter().map(|m| f64::from(m.tick)).filter(|t| *t > to).fold(end, f64::min),
+        }
+    }
+    heard
 }
 
 /// Refuses a render of `secs` at `rate` that is longer than the session lets one be
@@ -314,7 +373,11 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     let cues = o.cues(s, mode, span);
     let label = format!("Export {}", Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
     let made = jobs::run(s, p, label, None, |s| {
-        let project = (*s.project).clone();
+        let mut project = (*s.project).clone();
+        if !o.insert_fx {
+            // Only the render's copy: the master's own effects are `master_fx`'s to leave out.
+            project.mixer.iter_mut().skip(1).for_each(|insert| insert.effects.clear());
+        }
         let (parts, folder) = if o.split == Split::Single {
             (vec![Part { file: path.to_string(), ..Part::default() }], None)
         } else {
@@ -500,7 +563,7 @@ mod tests {
     use loopcraft_project::{Plugin, PluginKind};
 
     use super::*;
-    use loopcraft_project::{Channel, Clip, Marker, PPQ, Pattern};
+    use loopcraft_project::{Channel, Clip, PPQ, Pattern};
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
@@ -893,6 +956,38 @@ mod tests {
     }
 
     #[test]
+    fn cue_points_sit_where_skips_jumps_and_stops_take_the_song() {
+        let (mut s, dir) = demo();
+        let mut project = (*s.project).clone();
+        project.tempo = 120.0;
+        let bar = project.bar_ticks();
+        let marker = |tick: u32, kind: MarkerKind, to: u32| Marker { tick, kind, to, ..Marker::default() };
+        let plain = |tick: u32| marker(tick, MarkerKind::Plain, 0);
+        project.markers = vec![
+            plain(PPQ),
+            // Lands on the next marker, two bars on: heard 2 s in.
+            marker(bar, MarkerKind::Skip, 0),
+            plain(3 * bar),
+            // Goes on at bar 6, over the marker at bar 5: heard 4 s in.
+            marker(4 * bar, MarkerKind::Jump, 6 * bar),
+            plain(5 * bar),
+            plain(7 * bar),
+            // The song ends 8 s in, before bar 9.
+            marker(8 * bar, MarkerKind::Stop, 0),
+            plain(9 * bar),
+        ];
+        s.replace_project(project, None);
+        let path = dir.join("song.wav");
+        export(&mut s, "file.export", &path, &[json!({"mode": "song", "markers": true, "sample_rate": 48000, "tail_mode": "cut"})]);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(loopcraft_audiofile::wav_markers(&bytes), [24000, 96000, 288_000, 384_000]);
+        let frames = read(path.to_str().unwrap()).frames();
+        // (To the end of the block the stop marker falls in.)
+        assert!((384_000..385_024).contains(&frames), "the song stops at the stop marker: {frames}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn depths_round_trip_and_normalise_hits_its_peak() {
         let (mut s, dir) = demo();
         let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
@@ -1061,6 +1156,59 @@ mod tests {
         let ((wet_frames, wet), (dry_frames, dry)) = (peak("wet.wav", true), peak("dry.wav", false));
         assert!(wet != dry && wet_frames > dry_frames, "the reverb rings on: {wet_frames} against {dry_frames}");
         assert_eq!(s.project.mixer[0].effects.len(), effects, "the project keeps its effects");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn insert_and_master_effects_are_left_out_independently() {
+        let dir = temp(&format!("insert-fx-{:?}", std::thread::current().id()));
+        let mut s = Session::default();
+        let mut click = vec![0.0f32; 64];
+        click[0] = 0.5;
+        s.add_sample("click", AudioBuffer { sample_rate: 22050, channels: vec![click] });
+        sampler(&mut s, "click", 0);
+        let channel = s.project.channels.len() - 1;
+        run(&mut s, "channel.set", json!({"channel": channel, "insert": 1}));
+        run(&mut s, "mixer.set", json!({"insert": 0, "volume": 1.0}));
+        // An echo half a second after the click on the insert, 6 dB less on the master.
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
+        for (param, value) in [("time", 0.5), ("feedback", 0.0), ("wet", 1.0), ("ping_pong", 0.0)] {
+            run(&mut s, "mixer.effect", json!({"insert": 1, "slot": 0, "param": param, "value": value}));
+        }
+        run(&mut s, "mixer.addEffect", json!({"insert": 0, "kind": "widener"}));
+        for (param, value) in [("width", 1.0), ("gain", -6.0)] {
+            run(&mut s, "mixer.effect", json!({"insert": 0, "slot": 0, "param": param, "value": value}));
+        }
+        run(&mut s, "playlist.addClip", json!({"start": 0, "pattern": 0}));
+        let live = s.project.mixer.clone();
+        let mut export = |name: &str, insert_fx: Option<bool>, master_fx: bool| {
+            let path = dir.join(name).to_str().unwrap().to_string();
+            let mut p = json!({"path": path, "mode": "song", "sample_rate": 8000, "bits": 32, "tail": 1, "master_fx": master_fx});
+            if let Some(on) = insert_fx {
+                p["insert_fx"] = json!(on);
+            }
+            run(&mut s, "file.export", p);
+            read(&path).channels.swap_remove(0)
+        };
+        let loud = |x: &[f32]| x.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let (click, echo) = (|x: &[f32]| loud(&x[..200]), |x: &[f32]| loud(&x[200..]));
+        let both = export("both.wav", None, true);
+        let inserts = export("inserts.wav", Some(true), false);
+        let master = export("master.wav", Some(false), true);
+        let neither = export("neither.wav", Some(false), false);
+        // The insert effects are on unless left out: the echo follows the click.
+        assert_eq!(export("on.wav", Some(true), true), both);
+        assert!(echo(&both) > 0.05 && echo(&inserts) > 0.05, "{} {}", echo(&both), echo(&inserts));
+        // Without them the click stays dry: nothing follows it.
+        for dry in [&master, &neither] {
+            assert!(click(dry) > 0.1 && echo(dry) < 1e-4, "{} {}", click(dry), echo(dry));
+        }
+        // The master's 6 dB come with master processing alone, whatever the inserts do.
+        let ratio = click(&master) / click(&neither);
+        assert!((ratio - 0.5).abs() < 0.02, "{ratio}");
+        let ratio = echo(&both) / echo(&inserts);
+        assert!((ratio - 0.5).abs() < 0.02, "{ratio}");
+        assert_eq!(s.project.mixer, live, "the live mix is untouched");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

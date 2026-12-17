@@ -127,7 +127,8 @@ after it, ending `_unpacked`) and opens the project unsaved: save it where you w
 ![The MIDI import dialog on a file of nine tracks, set to add them to the project in patterns of four bars](images/midi-import-dialog.png)
 
 The line at the top says what the file holds: tracks, notes, length, tempo and time signature. (A
-click on a MIDI file in the browser shows the same line in the hint bar.)
+click on a MIDI file in the browser shows the same line in the hint bar, and plays the file through
+a preview tone.)
 
 | Option | Choices | Notes |
 |---|---|---|
@@ -195,7 +196,9 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 | Tail | Cut at the end, Ring out, Wrap to the start | What happens to sound past the last bar. Wrap mixes it into the start for a seamless loop |
 | Longest tail | 1, 2, 4, 8, 16 s | A ringing tail ends at silence, or after this long |
 | Normalise | Off, 0, -0.3, -1, -3 dB | Brings the peak to that level |
+| Insert effects | on, off | On by default. Turn off to bypass effects on all mixer inserts for this audio export. Master effects and live playback keep their own settings |
 | Master effects | on, off | Off bypasses the effects on the master |
+| Markers | on, off | WAV of the full song or loop region: write the playlist markers as cue points (see below) |
 | As heard | on, off | MIDI only: write what is heard instead of what is written (see [What a MIDI file holds](#what-a-midi-file-holds)) |
 | One track | on, off | MIDI only: one track for all channels, a format 0 file |
 
@@ -203,9 +206,11 @@ The line at the bottom gives the length and an estimate of the size. Export uses
 playback, so the file is what you heard.
 
 A WAV file of the full song or the loop region can carry the playlist's markers as cue points,
-which audio editors and samplers show as markers: run `file.export` with `markers: true`. Each
-marker in the range lands on its frame counted from the start of the file; the sound is the same
-as without them, and patterns, other formats and an export without the option get none.
+which audio editors and samplers show as markers: turn on **Markers** in the dialog, or run
+`file.export` with `markers: true`. Each marker lands on the frame where playback reaches it, so
+in the full song a marker that a skip or jump marker lands on is at the frame it lands, and one
+playback passes over, or that lies after a stop marker, gets no cue. The sound is the same as
+without them, and patterns, other formats and an export without the option get none.
 
 ### What a MIDI file holds
 
