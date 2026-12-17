@@ -8,7 +8,7 @@ use std::path::Path;
 use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
 use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, OGG_BITRATES, WavFormat, dither, encode_flac, encode_mp3, encode_ogg, encode_wav, mark_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
-use loopcraft_project::{ClipSource, Marker, MarkerKind, Plugin, Project};
+use loopcraft_project::{ClipSource, Plugin, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -267,74 +267,6 @@ impl RenderOptions {
                 .map_err(|e| Error::Io(format!("the WAV file could not be made: {e}")))?,
         })
     }
-
-    /// The frames, from the start of the file, of the playlist markers an export of `span` writes
-    /// as cue points: none unless [`RenderOptions::markers`] asks for them in a WAV file of the song.
-    fn cues(&self, s: &Session, mode: PlayMode, span: Option<(u32, u32)>) -> Vec<usize> {
-        if !self.markers || self.format != Format::Wav || !matches!(mode, PlayMode::Song) {
-            return Vec::new();
-        }
-        let frame = |secs: f64| (secs * f64::from(self.sample_rate)).round() as usize;
-        let secs = |tick: u32| song_secs(&s.project, f64::from(tick));
-        match span {
-            // The loop region renders straight through: markers do not act in it.
-            Some((start, end)) => s.project.markers.iter().filter(|m| (start..=end).contains(&m.tick)).map(|m| frame(secs(m.tick) - secs(start))).collect(),
-            None => heard_markers(&s.project).into_iter().map(frame).collect(),
-        }
-    }
-}
-
-/// Where the song, played once as the export renders it, reaches each playlist marker: seconds
-/// from its start. Skip, jump and stop markers act as they do in playback that does not loop
-/// (each jump once), so a marker playback passes over has no place, one it lands on is where it
-/// lands, and one reached twice has both.
-fn heard_markers(project: &Project) -> Vec<f64> {
-    let (markers, end) = (&project.markers, f64::from(project.song_len()));
-    let (bars, secs) = (project.bars(), |tick: f64| song_secs(project, tick));
-    // (Of as many markers as the renderer keeps track of; any further jump never acts.)
-    let bit = |i: usize| u32::try_from(i).ok().and_then(|i| 1u128.checked_shl(i)).unwrap_or(0);
-    let (mut pos, mut played, mut jumped, mut waiting) = (0.0, 0.0, 0u128, None::<(f64, f64)>);
-    let mut heard = Vec::new();
-    while pos < end {
-        // The next marker after the playhead that acts, or the jump waiting for its line.
-        let first = markers.partition_point(|m| f64::from(m.tick) <= pos);
-        let acts = |(i, m): &(usize, &Marker)| match m.kind {
-            MarkerKind::Jump => bit(*i) != 0 && jumped & bit(*i) == 0,
-            MarkerKind::Stop | MarkerKind::Skip => true,
-            _ => false,
-        };
-        let marker = markers.iter().enumerate().skip(first).take_while(|(_, m)| f64::from(m.tick) <= end).find(acts);
-        let marker = marker.map(|(i, m)| (f64::from(m.tick), Some(i)));
-        let wait = waiting.map(|(line, _)| (f64::max(line, pos), None));
-        let stop = match (marker, wait) {
-            (Some(marker), Some(wait)) => Some(if wait.0 <= marker.0 { wait } else { marker }),
-            (marker, wait) => marker.or(wait),
-        };
-        let stop = stop.filter(|(at, _)| *at <= end);
-        let to = stop.map_or(end, |(at, _)| at);
-        let acting = stop.and_then(|(_, i)| i.and_then(|i| markers.get(i).map(|m| (i, m))));
-        // Where playback ends, the markers on its last tick are heard too.
-        let last = stop.is_none() || acting.is_some_and(|(_, m)| m.kind == MarkerKind::Stop);
-        for tick in markers.iter().map(|m| f64::from(m.tick)).filter(|t| *t >= pos && (*t < to || (last && *t == to))) {
-            heard.push(played + secs(tick) - secs(pos));
-        }
-        played += secs(to) - secs(pos);
-        pos = to;
-        if last {
-            break;
-        }
-        match acting {
-            None => pos = waiting.take().map_or(pos, |(_, to)| to.max(0.0)),
-            Some((i, m)) if m.kind == MarkerKind::Jump => {
-                jumped |= bit(i);
-                let line = project.jumps.next(&bars, to);
-                if line > to { waiting = Some((line, f64::from(m.to))) } else { pos = f64::from(m.to) }
-            }
-            // A skip goes on at the next marker, or the end.
-            Some(_) => pos = markers.iter().map(|m| f64::from(m.tick)).filter(|t| *t > to).fold(end, f64::min),
-        }
-    }
-    heard
 }
 
 /// Refuses a render of `secs` at `rate` that is longer than the session lets one be
@@ -370,7 +302,6 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     }
     let seconds = o.seconds(s)?;
     check_length(s, seconds, o.sample_rate)?;
-    let cues = o.cues(s, mode, span);
     let label = format!("Export {}", Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
     let made = jobs::run(s, p, label, None, |s| {
         let mut project = (*s.project).clone();
@@ -384,7 +315,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
             (stems(&project, &o, path), Some(path.to_string()))
         };
         let source = Source { project, bank: s.bank(), sample_rate: o.sample_rate, mode, span: Some(span), tail: o.tail_secs(), seconds };
-        Ok(RenderJob::export(source, o, parts, folder, cues))
+        Ok(RenderJob::export(source, o, parts, folder))
     })?;
     Ok(made.value)
 }
@@ -563,7 +494,7 @@ mod tests {
     use loopcraft_project::{Plugin, PluginKind};
 
     use super::*;
-    use loopcraft_project::{Channel, Clip, PPQ, Pattern};
+    use loopcraft_project::{Channel, Clip, Marker, MarkerKind, PPQ, Pattern};
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
@@ -930,8 +861,8 @@ mod tests {
         project.tempo = 120.0;
         let marker = |tick: u32| Marker { tick, name: format!("at {tick}"), ..Marker::default() };
         let bar = project.bar_ticks();
-        // Two beats into the song, one into the loop region (bar 2), and one past the region's end.
-        project.markers = vec![marker(PPQ), marker(2 * PPQ), marker(bar + PPQ), marker(3 * bar)];
+        // Two beats into the song, the loop region's (bar 2) start, a beat into it and end, and one past it.
+        project.markers = vec![marker(PPQ), marker(2 * PPQ), marker(bar), marker(bar + PPQ), marker(2 * bar), marker(3 * bar)];
         s.replace_project(project, None);
         run(&mut s, "transport.loop", json!({"start": bar, "end": bar * 2}));
         let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
@@ -941,13 +872,15 @@ mod tests {
             std::fs::read(at(name)).unwrap()
         };
         let marked = export("marked.wav", json!({"mode": "song", "markers": true}));
-        assert_eq!(loopcraft_audiofile::wav_markers(&marked), [24000, 48000, 120_000, 288_000]);
+        assert_eq!(loopcraft_audiofile::wav_markers(&marked), [24000, 48000, 96000, 120_000, 192_000, 288_000]);
         // Off, the default: the same audio and no cue points.
         let (plain, off) = (export("plain.wav", json!({"mode": "song"})), export("off.wav", json!({"mode": "song", "markers": false})));
         assert!(plain == off && loopcraft_audiofile::wav_markers(&plain).is_empty());
         assert!(read(&at("marked.wav")) == read(&at("plain.wav")), "the cue points change nothing that is heard");
-        // The loop region's file counts from the region's start and holds only the markers in it.
-        assert_eq!(loopcraft_audiofile::wav_markers(&export("loop.wav", json!({"mode": "loop", "markers": true}))), [24000]);
+        // The loop region's file counts from the region's start and holds only the markers in it:
+        // the one on its end is where the file has already ended.
+        assert_eq!(loopcraft_audiofile::wav_markers(&export("loop.wav", json!({"mode": "loop", "markers": true}))), [0, 24000]);
+        assert_eq!(read(&at("loop.wav")).frames(), 96000);
         // A pattern has no playlist markers, and other formats take none.
         assert!(loopcraft_audiofile::wav_markers(&export("pattern.wav", json!({"mode": "pattern", "markers": true}))).is_empty());
         let flac = export("song.flac", json!({"mode": "song", "markers": true, "format": "flac"}));
@@ -965,10 +898,10 @@ mod tests {
         let plain = |tick: u32| marker(tick, MarkerKind::Plain, 0);
         project.markers = vec![
             plain(PPQ),
-            // Lands on the next marker, two bars on: heard 2 s in.
+            // Reached 2 s in, and goes on at the next marker, two bars on, on the same frame.
             marker(bar, MarkerKind::Skip, 0),
             plain(3 * bar),
-            // Goes on at bar 6, over the marker at bar 5: heard 4 s in.
+            // Reached 4 s in, and goes on at bar 6 (no marker there), over the marker at bar 5.
             marker(4 * bar, MarkerKind::Jump, 6 * bar),
             plain(5 * bar),
             plain(7 * bar),
@@ -979,11 +912,14 @@ mod tests {
         s.replace_project(project, None);
         let path = dir.join("song.wav");
         export(&mut s, "file.export", &path, &[json!({"mode": "song", "markers": true, "sample_rate": 48000, "tail_mode": "cut"})]);
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(loopcraft_audiofile::wav_markers(&bytes), [24000, 96000, 288_000, 384_000]);
+        let cues = loopcraft_audiofile::wav_markers(&std::fs::read(&path).unwrap());
         let frames = read(path.to_str().unwrap()).frames();
         // (To the end of the block the stop marker falls in.)
         assert!((384_000..385_024).contains(&frames), "the song stops at the stop marker: {frames}");
+        // The stop marker's own cue is there only when the file goes on past it.
+        let before_stop: Vec<usize> = cues.iter().copied().filter(|f| *f < 384_000).collect();
+        assert_eq!(before_stop, [24000, 96000, 192_000, 288_000]);
+        assert!(cues.iter().all(|f| *f < frames) && cues.len() <= 5, "{cues:?} in {frames} frames");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

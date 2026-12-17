@@ -281,6 +281,22 @@ impl Offline {
         !matches!(self.phase, Phase::Done)
     }
 
+    /// Keeps where song playback reaches each playlist marker ([`Self::cues`]). Before the first step.
+    pub fn keep_cues(&mut self) {
+        self.r.cues = Some(Vec::new());
+    }
+
+    /// The frames of the audio at which song playback reached a playlist marker, in order and each
+    /// once, as far as it has rendered: the frame it plays the marker's tick on, which is where a
+    /// skip or jump lands, on the tempo it plays at. Empty unless kept ([`Self::keep_cues`]).
+    /// (What the mix is late by is cut from the audio's start, so its frames are the renderer's.)
+    pub fn cues(&self) -> Vec<usize> {
+        let mut frames: Vec<usize> = self.r.cues.iter().flatten().map(|f| f.round().max(0.0) as usize).collect();
+        frames.sort_unstable();
+        frames.dedup();
+        frames
+    }
+
     /// Frames made so far: what tells how far along the render is.
     pub fn rendered(&self) -> usize {
         self.out.frames()

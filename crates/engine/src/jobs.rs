@@ -141,7 +141,8 @@ pub struct RenderJob {
     parts: VecDeque<Part>,
     /// The folder the parts of a split export go into.
     folder: Option<String>,
-    /// Frames each written WAV file marks as cue points.
+    /// The frames of the part rendered last at which song playback reached a playlist marker: the
+    /// cue points of its WAV file ([`RenderOptions::markers`]).
     cues: Vec<usize>,
     made_folder: bool,
     /// (parts in all, parts rendered, frames a part is expected to have)
@@ -161,12 +162,9 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Error + '_ {
 }
 
 impl RenderJob {
-    /// A job that writes each of `parts` as `write` says (into `folder`, when they are the files of
-    /// a split export), with `cues` as the cue points of a WAV file.
-    pub(crate) fn export(source: Source, write: RenderOptions, parts: Vec<Part>, folder: Option<String>, cues: Vec<usize>) -> Self {
-        let mut job = Self::new(source, Some(write), parts, folder);
-        job.cues = cues;
-        job
+    /// A job that writes each of `parts` as `write` says (into `folder`, when they are the files of a split export).
+    pub(crate) fn export(source: Source, write: RenderOptions, parts: Vec<Part>, folder: Option<String>) -> Self {
+        Self::new(source, Some(write), parts, folder)
     }
 
     /// A job that hands back the audio as rendered.
@@ -221,11 +219,15 @@ impl RenderJob {
             master.effects.clear();
         }
         let (project, bank) = (Arc::new(project), bank.clone());
-        match (*span, part.insert) {
+        let mut render = match (*span, part.insert) {
             (Some(span), Some(insert)) => Offline::span_output(project, bank, *sample_rate, *mode, span, *tail, insert),
             (Some(span), None) => Offline::span(project, bank, *sample_rate, *mode, span, *tail),
             (None, _) => Offline::whole(project, bank, *sample_rate, *mode, *tail),
+        };
+        if *mode == PlayMode::Song && self.write.is_some_and(|o| o.markers && o.format == Format::Wav) {
+            render.keep_cues();
         }
+        render
     }
 
     /// The folder of a split export is there from the first file on, and when nothing sounded too.
@@ -264,12 +266,15 @@ impl RenderJob {
         }
         let Some((render, file)) = self.rendering.take() else { return Ok(None) };
         self.count.1 += 1;
+        let cues = render.cues();
         let (audio, body) = render.finish();
         let Some(o) = self.write else {
             self.out.audio = Some(audio);
             return Ok(None);
         };
         let audio = o.shape(audio, body);
+        // A marker where the file has ended (the end of a range cut there) has no place in it.
+        self.cues = cues.into_iter().filter(|frame| *frame < audio.frames()).collect();
         let (frames, peak) = (audio.frames(), audio.peak());
         if o.split == Split::Single {
             self.out.value = json!({"path": file, "frames": frames, "seconds": frames as f64 / f64::from(o.sample_rate), "peak": peak});

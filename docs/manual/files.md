@@ -207,10 +207,12 @@ playback, so the file is what you heard.
 
 A WAV file of the full song or the loop region can carry the playlist's markers as cue points,
 which audio editors and samplers show as markers: turn on **Markers** in the dialog, or run
-`file.export` with `markers: true`. Each marker lands on the frame where playback reaches it, so
-in the full song a marker that a skip or jump marker lands on is at the frame it lands, and one
-playback passes over, or that lies after a stop marker, gets no cue. The sound is the same as
-without them, and patterns, other formats and an export without the option get none.
+`file.export` with `markers: true`. Each marker lands on the frame where playback reaches it, at
+the tempo it plays at. In the full song a skip or jump marker is where playback reaches it, the
+marker it lands on is on that same frame, and a marker playback passes over, or that lies after a
+stop marker, gets no cue; neither does one on the very end of the range, where the file has ended.
+The sound is the same as without them, and patterns, other formats and an export without the
+option get none.
 
 ### What a MIDI file holds
 
