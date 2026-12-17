@@ -20,7 +20,8 @@ use crate::{Error, Result, Session};
 pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
-     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (true answers at once with {job}: see job.list)";
+     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), \
+     markers? (WAV of the song: true writes the playlist markers as cue points), background? (true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
@@ -120,6 +121,9 @@ pub struct RenderOptions {
     pub expand: bool,
     /// A MIDI file holds one track for all channels (a format 0 file); audio formats ignore it.
     pub one_track: bool,
+    /// A WAV file of the song or loop region holds the playlist markers in its range as cue
+    /// points; other formats and patterns ignore it.
+    pub markers: bool,
 }
 
 impl Default for RenderOptions {
@@ -139,6 +143,7 @@ impl Default for RenderOptions {
             include_master: true,
             expand: false,
             one_track: false,
+            markers: false,
         }
     }
 }
@@ -168,6 +173,7 @@ impl RenderOptions {
         self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
         self.expand = flag(p, "expand").unwrap_or(self.expand);
         self.one_track = flag(p, "one_track").unwrap_or(self.one_track);
+        self.markers = flag(p, "markers").unwrap_or(self.markers);
         if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
             let peak = v.as_f64().filter(|db| (-60.0..=0.0).contains(db));
             self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);
@@ -242,8 +248,9 @@ impl RenderOptions {
         audio
     }
 
-    /// `audio` as a file in the format and depth of these options.
-    pub(crate) fn encode(&self, mut audio: AudioBuffer) -> Result<Vec<u8>> {
+    /// `audio` as a file in the format and depth of these options; a WAV file holds `cues` (frames)
+    /// as cue points.
+    pub(crate) fn encode(&self, mut audio: AudioBuffer, cues: &[usize]) -> Result<Vec<u8>> {
         if self.dither && self.bits == 16 && !matches!(self.format, Format::Mp3 | Format::Ogg) {
             dither(&mut audio, 16);
         }
@@ -251,8 +258,23 @@ impl RenderOptions {
             Format::Flac => encode_flac(&audio, u64::from(self.bits)),
             Format::Mp3 => encode_mp3(&audio, self.bitrate).map_err(Error::Io)?,
             Format::Ogg => encode_ogg(&audio, self.bitrate).map_err(Error::Io)?,
-            _ => encode_wav(&audio, WavFormat::from_bits(u64::from(self.bits)).unwrap_or_default()),
+            _ => mark_wav(encode_wav(&audio, WavFormat::from_bits(u64::from(self.bits)).unwrap_or_default()), cues)
+                .map_err(|e| Error::Io(format!("the WAV file could not be made: {e}")))?,
         })
+    }
+
+    /// The frames, from the start of the file, of the playlist markers an export of `span` writes
+    /// as cue points: none unless [`RenderOptions::markers`] asks for them in a WAV file of the song.
+    // shortcut: frames follow the playlist's ticks, so markers after a skip or jump marker sit where the
+    // song would be without it; follow the render's playback position when that matters.
+    fn cues(&self, s: &Session, mode: PlayMode, span: Option<(u32, u32)>) -> Vec<usize> {
+        if !self.markers || self.format != Format::Wav || !matches!(mode, PlayMode::Song) {
+            return Vec::new();
+        }
+        let (start, end) = span.unwrap_or((0, s.project.song_len()));
+        let secs = |tick: u32| song_secs(&s.project, f64::from(tick));
+        let frame = |tick: u32| ((secs(tick) - secs(start)) * f64::from(self.sample_rate)).round() as usize;
+        s.project.markers.iter().filter(|m| (start..=end).contains(&m.tick)).map(|m| frame(m.tick)).collect()
     }
 }
 
@@ -289,6 +311,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     }
     let seconds = o.seconds(s)?;
     check_length(s, seconds, o.sample_rate)?;
+    let cues = o.cues(s, mode, span);
     let label = format!("Export {}", Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
     let made = jobs::run(s, p, label, None, |s| {
         let project = (*s.project).clone();
@@ -298,7 +321,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
             (stems(&project, &o, path), Some(path.to_string()))
         };
         let source = Source { project, bank: s.bank(), sample_rate: o.sample_rate, mode, span: Some(span), tail: o.tail_secs(), seconds };
-        Ok(RenderJob::export(source, o, parts, folder))
+        Ok(RenderJob::export(source, o, parts, folder, cues))
     })?;
     Ok(made.value)
 }
@@ -477,7 +500,7 @@ mod tests {
     use loopcraft_project::{Plugin, PluginKind};
 
     use super::*;
-    use loopcraft_project::{Channel, Clip, Pattern};
+    use loopcraft_project::{Channel, Clip, Marker, PPQ, Pattern};
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
@@ -834,6 +857,38 @@ mod tests {
         let (region, region_audio) = export("loop.wav", json!({"mode": "loop", "tail_mode": "cut"}));
         assert!(region == frames(bar) && region_audio.peak() > 0.05, "{region}");
         assert_eq!(export("pattern.wav", json!({"mode": "pattern", "tail_mode": "cut"})).0, frames(pattern));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn playlist_markers_become_cue_points_of_a_wav_file_when_asked() {
+        let (mut s, dir) = demo();
+        let mut project = (*s.project).clone();
+        project.tempo = 120.0;
+        let marker = |tick: u32| Marker { tick, name: format!("at {tick}"), ..Marker::default() };
+        let bar = project.bar_ticks();
+        // Two beats into the song, one into the loop region (bar 2), and one past the region's end.
+        project.markers = vec![marker(PPQ), marker(2 * PPQ), marker(bar + PPQ), marker(3 * bar)];
+        s.replace_project(project, None);
+        run(&mut s, "transport.loop", json!({"start": bar, "end": bar * 2}));
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let base = json!({"sample_rate": 48000, "tail_mode": "cut", "bits": 24});
+        let mut export = |name: &str, options: Value| {
+            export(&mut s, "file.export", &dir.join(name), &[base.clone(), options]);
+            std::fs::read(at(name)).unwrap()
+        };
+        let marked = export("marked.wav", json!({"mode": "song", "markers": true}));
+        assert_eq!(loopcraft_audiofile::wav_markers(&marked), [24000, 48000, 120_000, 288_000]);
+        // Off, the default: the same audio and no cue points.
+        let (plain, off) = (export("plain.wav", json!({"mode": "song"})), export("off.wav", json!({"mode": "song", "markers": false})));
+        assert!(plain == off && loopcraft_audiofile::wav_markers(&plain).is_empty());
+        assert!(read(&at("marked.wav")) == read(&at("plain.wav")), "the cue points change nothing that is heard");
+        // The loop region's file counts from the region's start and holds only the markers in it.
+        assert_eq!(loopcraft_audiofile::wav_markers(&export("loop.wav", json!({"mode": "loop", "markers": true}))), [24000]);
+        // A pattern has no playlist markers, and other formats take none.
+        assert!(loopcraft_audiofile::wav_markers(&export("pattern.wav", json!({"mode": "pattern", "markers": true}))).is_empty());
+        let flac = export("song.flac", json!({"mode": "song", "markers": true, "format": "flac"}));
+        assert!(loopcraft_audiofile::wav_markers(&flac).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

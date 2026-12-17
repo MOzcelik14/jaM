@@ -141,6 +141,8 @@ pub struct RenderJob {
     parts: VecDeque<Part>,
     /// The folder the parts of a split export go into.
     folder: Option<String>,
+    /// Frames each written WAV file marks as cue points.
+    cues: Vec<usize>,
     made_folder: bool,
     /// (parts in all, parts rendered, frames a part is expected to have)
     count: (usize, usize, usize),
@@ -159,9 +161,12 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Error + '_ {
 }
 
 impl RenderJob {
-    /// A job that writes each of `parts` as `write` says (into `folder`, when they are the files of a split export).
-    pub(crate) fn export(source: Source, write: RenderOptions, parts: Vec<Part>, folder: Option<String>) -> Self {
-        Self::new(source, Some(write), parts, folder)
+    /// A job that writes each of `parts` as `write` says (into `folder`, when they are the files of
+    /// a split export), with `cues` as the cue points of a WAV file.
+    pub(crate) fn export(source: Source, write: RenderOptions, parts: Vec<Part>, folder: Option<String>, cues: Vec<usize>) -> Self {
+        let mut job = Self::new(source, Some(write), parts, folder);
+        job.cues = cues;
+        job
     }
 
     /// A job that hands back the audio as rendered.
@@ -177,6 +182,7 @@ impl RenderJob {
             write,
             parts: parts.into(),
             folder,
+            cues: Vec::new(),
             made_folder: false,
             rendering: None,
             rendered: None,
@@ -240,7 +246,7 @@ impl RenderJob {
             static TEMPS: AtomicU64 = AtomicU64::new(0);
             let temp = format!("{file}.{}.tmp", TEMPS.fetch_add(1, Ordering::Relaxed));
             self.temps.push((temp.clone(), file.clone()));
-            let bytes = o.encode(audio)?;
+            let bytes = o.encode(audio, &self.cues)?;
             std::fs::write(&temp, bytes).map_err(io(&file))?;
             self.files.push(file);
             return Ok(None);

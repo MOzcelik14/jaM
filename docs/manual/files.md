@@ -202,6 +202,11 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 The line at the bottom gives the length and an estimate of the size. Export uses the same code as
 playback, so the file is what you heard.
 
+A WAV file of the full song or the loop region can carry the playlist's markers as cue points,
+which audio editors and samplers show as markers: run `file.export` with `markers: true`. Each
+marker in the range lands on its frame counted from the start of the file; the sound is the same
+as without them, and patterns, other formats and an export without the option get none.
+
 ### What a MIDI file holds
 
 A MIDI export takes the range (full song or pattern), **As heard** and **One track** from the
