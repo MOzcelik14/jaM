@@ -196,6 +196,11 @@ impl Entry {
 pub struct Stretched(Vec<Entry>);
 
 impl Stretched {
+    /// How many times as long the sampler plays its source at the project tempo.
+    pub fn sampler_time(plugin: &Plugin, tempo: f32) -> f64 {
+        factors(plugin, sane_tempo(tempo)).map_or(1.0, |recipe| recipe.time)
+    }
+
     /// Whether these are exactly the copies `project` plays: nothing to make and nothing to drop.
     pub fn fits(&self, project: &Project, bank: &SampleBank) -> bool {
         let wanted: Vec<_> = wanted(project, bank).collect();

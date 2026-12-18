@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_audio::ticks_to_secs;
+use loopcraft_audio::{Stretched, ticks_to_secs};
 use loopcraft_dsp::AudioBuffer;
 use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, CurveMode, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
 use serde_json::{Value, json};
@@ -105,9 +105,10 @@ impl Session {
     /// `playlist.chopMarkers` cuts it. Empty for a clip that is not audio, or plays backwards.
     pub fn marker_cuts(&self, clip: &Clip) -> Vec<Tick> {
         let ClipSource::Audio { channel } = clip.source else { return Vec::new() };
-        let (Some(audio), false) = (self.clip_audio(clip), clip.audio.reversed) else { return Vec::new() };
-        let sample = self.project.channels.iter().find(|c| c.id == channel).map(|c| c.plugin.sample.as_str());
-        let Some(markers) = sample.and_then(|name| self.bank.markers.get(name)) else { return Vec::new() };
+        let (Some(mut audio), false) = (self.clip_audio(clip), clip.audio.reversed) else { return Vec::new() };
+        let Some(ch) = self.project.channels.iter().find(|c| c.id == channel) else { return Vec::new() };
+        let Some(markers) = self.bank.markers.get(&ch.plugin.sample) else { return Vec::new() };
+        audio.per_tick /= Stretched::sampler_time(&ch.plugin, self.project.tempo);
         // Only markers in the part of the sample the clip can reach: past it the clip plays nothing to cut.
         let reached = markers.iter().map(|frame| *frame as f64).filter(|frame| *frame >= audio.span.0 && *frame < audio.span.1);
         let inside = |at: &f64| *at > f64::from(clip.start) && *at < f64::from(clip.end());
@@ -626,6 +627,18 @@ mod tests {
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project, before);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn marker_chopping_follows_the_sampler_fit_to_tempo() {
+        let mut s = Session::default();
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] }, vec![2000]);
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        let channel = run(&mut s, "channel.add", json!({"kind": "sampler", "sample": "cue.wav"}))["channel"].clone();
+        run(&mut s, "sampler.fitToTempo", json!({"channel": channel, "bars": 2}));
+        run(&mut s, "playlist.addClip", json!({"audio": channel, "track": 0, "start": 0, "len": 240}));
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        assert_eq!(shapes(&s), [(0, 96, 0), (96, 144, 96)]);
     }
 
     #[test]

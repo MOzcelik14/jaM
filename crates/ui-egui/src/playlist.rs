@@ -1788,8 +1788,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Mute and duplicate take the whole selection when the clip is part of it.
     let group = menu.map_or(Vec::new(), |(i, ..)| if app.playlist.selected.contains(&i) { app.playlist.selected.clone() } else { vec![i] });
     let playhead = app.transport.tick as u32;
-    // Chop at markers is offered only where the clip's sample has a marker inside the clip.
-    let marked = menu.is_some_and(|(.., clip)| !app.session.marker_cuts(clip).is_empty());
     let mut action: Option<(&str, Value)> = None;
     // A tool that asks for numbers first: its dialog, and what it opens on.
     let mut dialog: Option<(&str, Value)> = None;
@@ -1800,6 +1798,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             return autocurve::point_menu(app, ui, "playlist.point", automation, index);
         }
         let Some((i, tick, clip)) = menu else { return ui.close() };
+        let marked = matches!(clip.source, ClipSource::Audio { .. }) && !app.session.marker_cuts(clip).is_empty();
         // The submenus' own entries, registered once the items have let go of the app.
         let mut subs: Vec<(&str, &str, egui::Response)> = Vec::new();
         let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| widgets::menu_item(app, ui, "playlist.menu", id, label, enabled);
