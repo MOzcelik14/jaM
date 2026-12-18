@@ -1789,15 +1789,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // The middle button pans the view; with Ctrl it zooms the key rows, with Alt time (up zooms in).
-    if let Some((drag, modifiers)) = widgets::middle_drag(ui, rect) {
+    // Only a press on the grid itself starts it.
+    if let Some(widgets::MiddleDrag { delta, modifiers, .. }) = widgets::middle_drag(ui, "piano.grid", grid) {
         if modifiers.command {
-            app.session.view.piano.key_height = (key_h * widgets::drag_zoom(drag.y)).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+            app.session.view.piano.key_height = (key_h * widgets::drag_zoom(delta.y)).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
         } else if modifiers.alt {
-            app.piano.px_per_tick = (app.piano.px_per_tick * widgets::drag_zoom(drag.y)).clamp(0.05, 8.0);
+            app.piano.px_per_tick = (app.piano.px_per_tick * widgets::drag_zoom(delta.y)).clamp(0.05, 8.0);
         } else {
             let view = &mut app.piano;
-            view.scroll = (view.scroll - drag.x / ppt).max(0.0);
-            view.top_key = top_row(view.top_key + drag.y / key_h);
+            view.scroll = (view.scroll - delta.x / ppt).max(0.0);
+            view.top_key = top_row(view.top_key + delta.y / key_h);
         }
     }
 }
@@ -1920,6 +1921,14 @@ mod tests {
         assert!(h.state().session.view.piano.key_height < key_h);
         middle_drag(&mut h, from, from + vec2(0.0, -80.0), Modifiers::COMMAND);
         assert!(h.state().session.view.piano.key_height > key_h);
+        // A press on the ruler is not on the grid, so it pans nothing; one on the grid goes on past its edge.
+        let ruler = rect_of(&h, "piano.ruler");
+        let (scroll, top_key) = (h.state().piano.scroll, h.state().piano.top_key);
+        middle_drag(&mut h, ruler.center(), ruler.center() + vec2(-80.0, 40.0), Modifiers::NONE);
+        assert_eq!((h.state().piano.scroll, h.state().piano.top_key), (scroll, top_key), "the ruler does not start a pan");
+        let grid = rect_of(&h, "piano.grid");
+        middle_drag(&mut h, pos2(grid.right() - 20.0, from.y), pos2(grid.right() + 100.0, from.y), Modifiers::NONE);
+        assert!(h.state().piano.scroll < scroll, "the drag went on past the edge of the grid");
     }
 
     /// (start, len, key) of the selected channel's notes, in stored order.

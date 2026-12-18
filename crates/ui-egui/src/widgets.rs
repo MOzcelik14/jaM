@@ -1075,10 +1075,40 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     picked
 }
 
-/// What the pointer did this frame with the middle button held over `area`: how far it moved and the
-/// modifiers down. A drag pans; with Ctrl it zooms vertically, with Alt horizontally.
-pub(crate) fn middle_drag(ui: &Ui, area: Rect) -> Option<(egui::Vec2, egui::Modifiers)> {
-    ui.input(|i| i.pointer.middle_down().then(|| (i.pointer.delta(), i.modifiers))).filter(|_| ui.rect_contains_pointer(area))
+/// One frame of a middle-button drag that began over an area.
+pub(crate) struct MiddleDrag {
+    /// How far the pointer moved this frame (the frame of the release included).
+    pub delta: egui::Vec2,
+    /// How far the pointer is from where the button went down.
+    pub total: egui::Vec2,
+    /// Where the button went down.
+    pub origin: Pos2,
+    /// True in the frame the button went down.
+    pub started: bool,
+    /// Names this drag among the others, for an undo step of its own.
+    pub key: u64,
+    pub modifiers: egui::Modifiers,
+}
+
+/// The middle-button drag that began over `area` (named `id`), until the button is let go, wherever
+/// the pointer goes meanwhile. A press elsewhere starts nothing. A drag pans; with Ctrl it zooms
+/// vertically, with Alt horizontally.
+pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect) -> Option<MiddleDrag> {
+    let held = egui::Id::new(("middle_drag", id));
+    let (pressed, down, delta, modifiers, origin, latest, time) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.button_pressed(egui::PointerButton::Middle), p.middle_down(), p.delta(), i.modifiers, p.press_origin(), p.latest_pos(), i.time)
+    });
+    let started = pressed && origin.is_some_and(|at| area.contains(at));
+    if started && let Some(at) = origin {
+        ui.ctx().data_mut(|d| d.insert_temp(held, (at, time)));
+    }
+    let (origin, begun) = ui.ctx().data(|d| d.get_temp::<(Pos2, f64)>(held))?;
+    if !down {
+        ui.ctx().data_mut(|d| d.remove_temp::<(Pos2, f64)>(held));
+    }
+    let total = latest.map_or(egui::Vec2::ZERO, |at| at - origin);
+    Some(MiddleDrag { delta, total, origin, started, key: begun.to_bits(), modifiers })
 }
 
 /// The factor a middle-button drag of `dy` points zooms by: up (negative) zooms in, down out.
