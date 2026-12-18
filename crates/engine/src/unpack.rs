@@ -15,6 +15,31 @@ use std::path::{Path, PathBuf};
 /// How many names a sample, or the folder, may try before the open gives up.
 const TRIES: u32 = 1000;
 
+/// The longest name of one file or folder most file systems take, in bytes (255 UTF-16 units on
+/// NTFS, 255 bytes on ext4, APFS and UFS).
+const NAME_MAX: usize = 255;
+
+/// The longest path the system opens, in bytes with the closing NUL: a sample written past it could
+/// not be loaded again. Windows paths have no such limit for the standard library.
+#[cfg(unix)]
+const PATH_MAX: usize = if cfg!(any(target_os = "macos", target_os = "ios")) { 1024 } else { 4096 };
+
+/// `name` cut to [`NAME_MAX`] bytes from the end of its stem, keeping a short extension.
+fn fit(name: String) -> String {
+    if name.len() <= NAME_MAX {
+        return name;
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && extension.len() <= 16 => (stem, format!(".{extension}")),
+        _ => (name.as_str(), String::new()),
+    };
+    let mut end = NAME_MAX - extension.len();
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &stem[..end])
+}
+
 /// The samples one open has unpacked so far.
 pub(crate) struct Unpack {
     folder: PathBuf,
@@ -28,7 +53,15 @@ impl Unpack {
     /// Makes a new folder beside `package` for its samples.
     pub(crate) fn new(package: &Path, stem: &str) -> io::Result<Self> {
         let beside = package.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let names = (1..=TRIES).map(|n| if n == 1 { format!("{stem}_unpacked") } else { format!("{stem}_unpacked_{n}") });
+        let names = (1..=TRIES).map(|n| {
+            let suffix = if n == 1 { "_unpacked".to_string() } else { format!("_unpacked_{n}") };
+            // The suffix stays whole, so each try is a name of its own.
+            let mut end = stem.len().min(NAME_MAX - suffix.len());
+            while !stem.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}{suffix}", &stem[..end])
+        });
         let (made, name) = imp::Made::folder(beside, names)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{stem}_unpacked to {stem}_unpacked_{TRIES} all exist")))?;
         Ok(Unpack { folder: package.with_file_name(name), used: HashMap::new(), made })
@@ -44,18 +77,31 @@ impl Unpack {
     pub(crate) fn write(&mut self, name: &str, data: &[u8]) -> io::Result<PathBuf> {
         let (top, rest) = name.split_once('/').unwrap_or(("", name));
         for n in 1..=TRIES {
-            let candidate = match (n, top) {
-                (1, _) => name.to_string(),
-                (_, "") => format!("{n}_{rest}"),
-                _ => format!("{top}/{n}_{rest}"),
+            let candidate = match n {
+                1 => name.to_string(),
+                // The numbered part keeps within the name limit too.
+                _ => {
+                    let (first, below) = rest.split_once('/').map_or((rest, None), |(first, below)| (first, Some(below)));
+                    let numbered = fit(format!("{n}_{first}"));
+                    let numbered = below.map_or(numbered.clone(), |below| format!("{numbered}/{below}"));
+                    if top.is_empty() { numbered } else { format!("{top}/{numbered}") }
+                }
             };
             if !self.free(&candidate) {
                 continue;
             }
+            #[cfg(unix)]
+            if self.folder.join(&candidate).as_os_str().len() >= PATH_MAX {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the path would be longer than the {PATH_MAX} bytes the system opens")));
+            }
             let parts: Vec<&str> = candidate.split('/').collect();
-            match self.made.file(&parts, data) {
+            // Which of the folders on the way this open made, by any case: only those may be gone into.
+            let key = candidate.to_lowercase();
+            let ours: Vec<bool> = key.match_indices('/').map(|(at, _)| self.used.get(&key[..at]) == Some(&true)).collect();
+            match self.made.file(&parts, &ours, data) {
                 // Taken on disk though not by this open's names: a file system that also folds
-                // names this does not (Unicode normalisation on macOS).
+                // names this does not (Unicode normalisation on macOS), or a folder on the way that
+                // this open did not make.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     self.used.insert(candidate.to_lowercase(), false);
                 }
@@ -135,6 +181,11 @@ mod imp {
         Ok(folder)
     }
 
+    /// The error for a folder this open made but could not open, which it leaves where it is.
+    fn left_there(folder: &Path, e: io::Error) -> io::Error {
+        io::Error::new(e.kind(), format!("made {} but cannot open it, so it is left there: {e}", folder.display()))
+    }
+
     impl Made {
         /// Makes the first of `names` that is free in `beside`, and opens it.
         pub(super) fn folder(beside: &Path, names: impl Iterator<Item = String>) -> io::Result<Option<(Made, String)>> {
@@ -144,20 +195,23 @@ mod imp {
                     Err(e) if e == rustix::io::Errno::EXIST => continue,
                     made => made?,
                 }
-                let stat = statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
-                let folder = enter(&dir, &name, &stat)?;
+                let opened =
+                    statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from).and_then(|stat| Ok((enter(&dir, &name, &stat)?, stat)));
+                let (folder, stat) = opened.map_err(|e| left_there(&beside.join(&name), e))?;
                 let made = Made { beside: dir, name: name.clone().into(), stat, folders: vec![folder], paths: vec![PathBuf::new()], entries: Vec::new() };
                 return Ok(Some((made, name)));
             }
             Ok(None)
         }
 
-        /// Writes `data` as the file `parts` below the new folder, making the folders between.
-        pub(super) fn file(&mut self, parts: &[&str], data: &[u8]) -> io::Result<()> {
+        /// Writes `data` as the file `parts` below the new folder, making the folders between. A
+        /// folder already there is gone into only when `ours` says this open made one by that name,
+        /// and it is that one.
+        pub(super) fn file(&mut self, parts: &[&str], ours: &[bool], data: &[u8]) -> io::Result<()> {
             let Some((file, folders)) = parts.split_last() else { return Err(io::Error::other("an empty name")) };
             let mut at = 0;
             let mut path = PathBuf::new();
-            for part in folders {
+            for (part, ours) in folders.iter().zip(ours.iter().chain(std::iter::repeat(&false))) {
                 path.push(part);
                 if let Some(known) = self.paths.iter().position(|known| *known == path) {
                     at = known;
@@ -165,11 +219,14 @@ mod imp {
                 }
                 let made = match mkdirat(&self.folders[at], *part, Mode::from_raw_mode(0o777)) {
                     Ok(()) => true,
-                    // A folder this open made under another case of the name.
-                    Err(e) if e == rustix::io::Errno::EXIST => false,
+                    // A folder this open made under another case of the name, or not this open's.
+                    Err(e) if e == rustix::io::Errno::EXIST && *ours => false,
                     Err(e) => return Err(e.into()),
                 };
                 let stat = statat(&self.folders[at], *part, AtFlags::SYMLINK_NOFOLLOW)?;
+                if !made && !self.entries.iter().any(|entry| entry.folder && same(&entry.stat, &stat)) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is not a folder this open made", path.display())));
+                }
                 if made {
                     self.entries.push(Entry { at, name: (*part).into(), stat, folder: true, shown: path.clone() });
                 }
@@ -253,16 +310,16 @@ mod imp {
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                     made => made?,
                 }
-                let held = hold(&top)?;
+                let held = hold(&top).map_err(|e| io::Error::new(e.kind(), format!("made {} but cannot open it, so it is left there: {e}", top.display())))?;
                 return Ok(Some((Made { top, entries: Vec::new(), held: vec![held] }, name)));
             }
             Ok(None)
         }
 
-        pub(super) fn file(&mut self, parts: &[&str], data: &[u8]) -> io::Result<()> {
+        pub(super) fn file(&mut self, parts: &[&str], ours: &[bool], data: &[u8]) -> io::Result<()> {
             let Some((file, folders)) = parts.split_last() else { return Err(io::Error::other("an empty name")) };
             let mut path = PathBuf::new();
-            for part in folders {
+            for (part, ours) in folders.iter().zip(ours.iter().chain(std::iter::repeat(&false))) {
                 path.push(part);
                 let at = self.top.join(&path);
                 match std::fs::create_dir(&at) {
@@ -270,8 +327,8 @@ mod imp {
                         self.entries.push((path.clone(), true));
                         self.held.push(hold(&at)?);
                     }
-                    // A folder this open made under another case of the name.
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && at.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                    // A folder this open made (and holds) under another case of the name.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && *ours && at.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -338,6 +395,57 @@ mod tests {
         assert_eq!(written.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect::<Vec<_>>(), ["upper", "lower", "shout"]);
         // A folder whose name a file already has, by any case, is numbered too, past the numbers taken.
         assert_eq!(unpack.write("samples/KICK.wav/x.wav", b"x").unwrap(), folder.join("4_KICK.wav/x.wav"));
+        // On Windows the open holds its folders until it is dropped.
+        drop(unpack);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn numbered_names_keep_within_the_name_limit() {
+        let dir = temp("limit");
+        // Two names of the most a file system takes, which differ only by case.
+        let (upper, lower) = (format!("samples/{}.wav", "K".repeat(251)), format!("samples/{}.wav", "k".repeat(251)));
+        let stem = "s".repeat(250);
+        let mut unpack = Unpack::new(&dir.join("song.zip"), &stem).unwrap();
+        let written = [unpack.write(&upper, b"upper").unwrap(), unpack.write(&lower, b"lower").unwrap()];
+        let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(written.iter().all(|path| name(path).len() <= NAME_MAX && name(path).ends_with(".wav")), "{written:?}");
+        assert!(name(&written[1]).starts_with("2_k"));
+        assert_eq!(written.iter().map(|path| std::fs::read(path).unwrap()).collect::<Vec<_>>(), [b"upper".to_vec(), b"lower".to_vec()]);
+        // A long stem still gives each open a folder of its own.
+        let again = Unpack::new(&dir.join("song.zip"), &stem).unwrap();
+        assert_ne!(again.folder(), unpack.folder());
+        assert!([&unpack, &again].iter().all(|u| name(u.folder()).len() <= NAME_MAX));
+        drop((unpack, again));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_the_open_did_not_make_is_not_written_into() {
+        let dir = temp("not-ours");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        unpack.write("samples/a.wav", b"a").unwrap();
+        // Put there by something else while the open runs.
+        let other = dir.join("song_unpacked/samples/drums");
+        std::fs::create_dir(&other).unwrap();
+        let written = unpack.write("samples/drums/kick.wav", b"kick").unwrap();
+        assert_eq!(written, dir.join("song_unpacked/samples/2_drums/kick.wav"));
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+        drop(unpack);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A sample whose whole path the system could not open again is not written.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_too_long_to_open_again_is_an_error_and_makes_nothing() {
+        let dir = temp("long-path");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        let deep = format!("samples/{}x.wav", format!("{}/", "d".repeat(200)).repeat(PATH_MAX / 200));
+        let error = unpack.write(&deep, b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+        assert_eq!(std::fs::read_dir(unpack.folder()).unwrap().count(), 0);
+        assert_eq!(unpack.take_back(), Vec::<String>::new());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

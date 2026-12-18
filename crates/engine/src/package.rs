@@ -828,6 +828,26 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A sample whose whole path the system could not open again is not unpacked: the open fails,
+    /// takes back what it made and keeps the open project.
+    #[cfg(unix)]
+    #[test]
+    fn a_sample_too_deep_to_load_again_fails_the_open_and_keeps_the_project() {
+        let dir = temp("unpack-deep");
+        let path = dir.join("song.zip");
+        let deep = format!("samples/{}x.wav", format!("{}/", "d".repeat(200)).repeat(25));
+        package_of(&path, &[("samples/a.wav", &b"first"[..]), (deep.as_str(), &b"deep"[..])]);
+        let mut s = Session::default();
+        run(&mut s, "channel.step", json!({"step": 3}));
+        let before = s.project.clone();
+        let error = s.execute("file.openZip", &json!({"path": path})).unwrap_err().to_string();
+        assert!(error.contains("longer than"), "{error}");
+        assert!(*s.project == *before);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["song.zip"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn samples_whose_names_differ_only_by_case_each_open_with_their_own_bytes() {
         let dir = temp("unpack-case");
