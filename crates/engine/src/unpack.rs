@@ -22,7 +22,12 @@ const NAME_MAX: usize = 255;
 /// The longest path the system opens, in bytes with the closing NUL: a sample written past it could
 /// not be loaded again. Windows paths have no such limit for the standard library.
 #[cfg(unix)]
-const PATH_MAX: usize = if cfg!(any(target_os = "macos", target_os = "ios")) { 1024 } else { 4096 };
+const PATH_MAX: usize =
+    if cfg!(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd", target_os = "netbsd")) {
+        1024
+    } else {
+        4096
+    };
 
 /// `name` cut to [`NAME_MAX`] bytes from the end of its stem, keeping a short extension.
 fn fit(name: String) -> String {
@@ -446,6 +451,23 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
         assert_eq!(std::fs::read_dir(unpack.folder()).unwrap().count(), 0);
         assert_eq!(unpack.take_back(), Vec::<String>::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Between 1024 and 4096 bytes: too long on macOS and the BSDs, not on Linux.
+    #[cfg(unix)]
+    #[test]
+    fn the_path_limit_is_the_systems_own() {
+        let dir = temp("bsd-path");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        let deep = format!("samples/{}x.wav", format!("{}/", "d".repeat(200)).repeat(8));
+        let written = unpack.write(&deep, b"x");
+        if cfg!(target_os = "linux") {
+            assert!(std::fs::read(written.unwrap()).is_ok());
+        } else {
+            assert_eq!(written.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        drop(unpack);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

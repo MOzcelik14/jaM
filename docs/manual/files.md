@@ -112,7 +112,7 @@ samples go to `_unpacked_2`, then `_unpacked_3` and so on. Two samples whose nam
 by case (`Kick.wav` and `kick.wav`) are one file name on Windows and macOS, so the second is
 unpacked with a number in front (`2_kick.wav`), and each sampler still plays its own. A numbered
 name that would pass 255 characters is shortened before its extension. A sample whose full path
-would be longer than the system can open (4096 bytes on Linux, 1024 on macOS) is not unpacked, and
+would be longer than the system can open (4096 bytes on Linux, 1024 on macOS and FreeBSD) is not unpacked, and
 the open fails. If the open
 fails after some samples were unpacked, it takes them and its folder away again; anything that has
 since taken their place, or that was put into the folder meanwhile, is left, and the message names
