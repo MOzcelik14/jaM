@@ -336,8 +336,8 @@ mod tests {
         let lower: Vec<String> = written.iter().map(|path| path.to_string_lossy().to_lowercase()).collect();
         assert!(lower[0] != lower[1] && lower[1] != lower[2] && lower[0] != lower[2]);
         assert_eq!(written.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect::<Vec<_>>(), ["upper", "lower", "shout"]);
-        // A folder whose name a file already has, by any case, is numbered too.
-        assert_eq!(unpack.write("samples/KICK.wav/x.wav", b"x").unwrap(), folder.join("2_KICK.wav/x.wav"));
+        // A folder whose name a file already has, by any case, is numbered too, past the numbers taken.
+        assert_eq!(unpack.write("samples/KICK.wav/x.wav", b"x").unwrap(), folder.join("4_KICK.wav/x.wav"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
