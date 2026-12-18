@@ -1100,8 +1100,14 @@ pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect) -> Option<MiddleDrag> {
         (p.button_pressed(egui::PointerButton::Middle), p.middle_down(), p.delta(), i.modifiers, p.press_origin(), p.latest_pos(), i.time)
     });
     let started = pressed && origin.is_some_and(|at| area.contains(at));
-    if started && let Some(at) = origin {
-        ui.ctx().data_mut(|d| d.insert_temp(held, (at, time)));
+    if pressed {
+        // A press elsewhere also ends a drag whose release this area missed (it was not shown then).
+        ui.ctx().data_mut(|d| match origin.filter(|_| started) {
+            Some(at) => d.insert_temp(held, (at, time)),
+            None => {
+                d.remove_temp::<(Pos2, f64)>(held);
+            }
+        });
     }
     let (origin, begun) = ui.ctx().data(|d| d.get_temp::<(Pos2, f64)>(held))?;
     if !down {
