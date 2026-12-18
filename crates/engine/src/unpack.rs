@@ -441,7 +441,7 @@ mod tests {
     fn a_path_too_long_to_open_again_is_an_error_and_makes_nothing() {
         let dir = temp("long-path");
         let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
-        let deep = format!("samples/{}x.wav", format!("{}/", "d".repeat(200)).repeat(PATH_MAX / 200));
+        let deep = format!("samples/{}x.wav", format!("{}/", "d".repeat(200)).repeat(PATH_MAX / 200 + 1));
         let error = unpack.write(&deep, b"x").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
         assert_eq!(std::fs::read_dir(unpack.folder()).unwrap().count(), 0);
