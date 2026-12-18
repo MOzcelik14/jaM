@@ -108,8 +108,9 @@ which a long path or several files can cut short. `file.exportZip` run by a scri
 lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a new folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
 If that folder is already there, from an earlier open or your own, it is left as it is and the
-samples go to `_unpacked_2`, then `_unpacked_3` and so on. If the open fails, the folder it made
-is taken away again.
+samples go to `_unpacked_2`, then `_unpacked_3` and so on. If the open fails, the folder and files
+it made are taken away again; anything else found in that folder by then stays, and the error says
+what could not be taken away.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,
