@@ -105,8 +105,11 @@ deleted) is packed from the audio held in memory, as a WAV file. Any other file 
 when the package is written is left out, and that includes a SoundFont, even one that still plays:
 its `.sf2` is needed. The export still finishes; the hint bar names what it left out on one line,
 which a long path or several files can cut short. `file.exportZip` run by a script or an agent
-lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
+lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a new folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
+If that folder is already there, from an earlier open or your own, it is left as it is and the
+samples go to `_unpacked_2`, then `_unpacked_3` and so on. If the open fails, the folder it made
+is taken away again.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,

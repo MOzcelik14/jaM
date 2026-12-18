@@ -499,6 +499,20 @@ fn read_package(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A folder this open makes for its samples, beside the package: `<stem>_unpacked`, or
+/// `<stem>_unpacked_2`, `_3`… when that name is taken. An open never writes into a folder it did
+/// not make, so it overwrites no file and follows no link that was already there.
+fn fresh_folder(package: &Path, stem: &str) -> std::io::Result<std::path::PathBuf> {
+    for n in 1..=1000u32 {
+        let folder = package.with_file_name(if n == 1 { format!("{stem}_unpacked") } else { format!("{stem}_unpacked_{n}") });
+        match std::fs::create_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| folder),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{stem}_unpacked to {stem}_unpacked_1000 all exist")))
+}
+
 fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
     let path = path_of(p)?;
     let io = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
@@ -508,24 +522,38 @@ fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
     let mut project: Project = serde_json::from_slice(&json).map_err(|e| io(&format_args!("the packaged project is damaged: {e}")))?;
     drop(json);
     let stem = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("package");
-    let folder = Path::new(path).with_file_name(format!("{stem}_unpacked"));
+    let mut folder = Path::new(path).with_file_name(format!("{stem}_unpacked"));
+    let mut made = false;
     let mut unpacked = 0;
     let names: Vec<String> = archive.names().iter().filter(|name| name.starts_with(SAMPLES)).cloned().collect();
-    for name in names {
+    let written = names.iter().try_for_each(|name| -> Result<()> {
         // Only unpack samples the project uses.
-        let target = folder.join(&name);
-        let mut users = samplers(&mut project).filter(|sample| **sample == name).peekable();
+        let mut users = samplers(&mut project).filter(|sample| **sample == *name).peekable();
         if users.peek().is_none() {
-            continue;
+            return Ok(());
         }
-        let data = archive.read(&name).map_err(|e| io(&e))?.unwrap_or_default();
+        let data = archive.read(name).map_err(|e| io(&e))?.unwrap_or_default();
+        if !made {
+            folder = fresh_folder(Path::new(path), stem).map_err(|e| io(&format_args!("cannot make a folder to unpack into: {e}")))?;
+            made = true;
+        }
+        let target = folder.join(name);
         target
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&target, data))
+            .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&target))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &data))
             .map_err(|e| io(&format_args!("cannot unpack {name}: {e}")))?;
         users.for_each(|sample| *sample = target.to_string_lossy().into_owned());
         unpacked += 1;
+        Ok(())
+    });
+    if let Err(e) = written {
+        if made {
+            // The folder is this open's own: nothing in it was there before.
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        return Err(e);
     }
     drop(archive);
     drop(bytes);
@@ -751,6 +779,45 @@ mod tests {
             assert!(Session::default().execute("file.openZip", &json!({"path": path})).is_err());
             assert_eq!(std::fs::read(folder.join("first.wav")).unwrap(), b"previous unpack");
             assert!(!folder.join("last.wav").exists());
+            assert!(!dir.join("song_unpacked_2").exists(), "a failed open takes away the folder it made");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_open_unpacks_into_a_new_folder_and_leaves_what_was_there() {
+        let dir = temp("unpack-fresh");
+        let path = dir.join("song.zip");
+        let mut project = Project::default();
+        project.add_channel(Channel { plugin: Plugin { sample: "samples/a.wav".into(), ..Plugin::new(PluginKind::Sampler) }, ..Channel::default() }).unwrap();
+        let wav = encode_wav(&tone(220.0), WavFormat::Pcm16);
+        std::fs::write(&path, zip::write(&[(PROJECT_ENTRY, serde_json::to_vec(&project).unwrap().as_slice()), ("samples/a.wav", wav.as_slice())]).unwrap())
+            .unwrap();
+        // A folder by that name, with a file the user keeps and a link to one outside it.
+        let samples = dir.join("song_unpacked/samples");
+        std::fs::create_dir_all(&samples).unwrap();
+        std::fs::write(samples.join("a.wav"), b"the user's own").unwrap();
+        let outside = dir.join("outside.wav");
+        std::fs::write(&outside, b"outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, samples.join("b.wav")).unwrap();
+        let open = || run(&mut Session::default(), "file.openZip", json!({"path": path}));
+        for n in [2, 3] {
+            let opened = open();
+            let folder = dir.join(format!("song_unpacked_{n}"));
+            assert!(opened["folder"] == folder.to_str().unwrap() && opened["samples"] == 1, "{opened}");
+            assert_eq!(std::fs::read(folder.join("samples/a.wav")).unwrap(), wav);
+        }
+        assert_eq!(std::fs::read(samples.join("a.wav")).unwrap(), b"the user's own");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+        // A link in the folder's place is a name taken too: nothing is written through it.
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.join("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join("song_unpacked_4")).unwrap();
+            assert_eq!(open()["folder"], dir.join("song_unpacked_5").to_str().unwrap());
+            assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
