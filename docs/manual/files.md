@@ -108,8 +108,12 @@ which a long path or several files can cut short. `file.exportZip` run by a scri
 lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a new folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
 If that folder is already there, from an earlier open or your own, it is left as it is and the
-samples go to `_unpacked_2`, then `_unpacked_3` and so on. If the open fails after some samples
-were unpacked, they stay in that new folder and the message says where; nothing else was changed.
+samples go to `_unpacked_2`, then `_unpacked_3` and so on. Two samples whose names differ only
+by case (`Kick.wav` and `kick.wav`) are one file name on Windows and macOS, so the second is
+unpacked with a number in front (`2_kick.wav`), and each sampler still plays its own. If the open
+fails after some samples were unpacked, it takes them and its folder away again; anything that has
+since taken their place, or that was put into the folder meanwhile, is left, and the message names
+what was left and why.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,

@@ -1,0 +1,387 @@
+//! Unpacking a package's samples into a folder of their own, and taking them back when the open
+//! fails.
+//!
+//! The folder is new (`<stem>_unpacked`, or `_2`, `_3`… when that name is taken), so an open
+//! overwrites no file and follows no link that was already there. On Unix every folder and file is
+//! made relative to the open folder above it, and taken back the same way, only while the entry
+//! there is still the one this open made: whatever has taken a path since is left alone, even if
+//! the folder itself was moved or replaced. Elsewhere the folders this open made are held open
+//! without delete sharing (Windows) until it is done, so they cannot be moved or replaced meanwhile.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// How many names a sample, or the folder, may try before the open gives up.
+const TRIES: u32 = 1000;
+
+/// The samples one open has unpacked so far.
+pub(crate) struct Unpack {
+    folder: PathBuf,
+    /// Every name used so far, lowercased, and whether it is a folder: two names that differ only
+    /// by case are one file on Windows and macOS.
+    used: HashMap<String, bool>,
+    made: imp::Made,
+}
+
+impl Unpack {
+    /// Makes a new folder beside `package` for its samples.
+    pub(crate) fn new(package: &Path, stem: &str) -> io::Result<Self> {
+        let beside = package.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let names = (1..=TRIES).map(|n| if n == 1 { format!("{stem}_unpacked") } else { format!("{stem}_unpacked_{n}") });
+        let (made, name) = imp::Made::folder(beside, names)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{stem}_unpacked to {stem}_unpacked_{TRIES} all exist")))?;
+        Ok(Unpack { folder: package.with_file_name(name), used: HashMap::new(), made })
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Writes `data` as `name`, a relative path with `/` between its parts. When that name, or one
+    /// that differs from it only by case, is taken, the first part after the top one gets a number
+    /// in front (`samples/2_Kick.wav`), as the exporter numbers names. Returns the path written.
+    pub(crate) fn write(&mut self, name: &str, data: &[u8]) -> io::Result<PathBuf> {
+        let (top, rest) = name.split_once('/').unwrap_or(("", name));
+        for n in 1..=TRIES {
+            let candidate = match (n, top) {
+                (1, _) => name.to_string(),
+                (_, "") => format!("{n}_{rest}"),
+                _ => format!("{top}/{n}_{rest}"),
+            };
+            if !self.free(&candidate) {
+                continue;
+            }
+            let parts: Vec<&str> = candidate.split('/').collect();
+            match self.made.file(&parts, data) {
+                // Taken on disk though not by this open's names: a file system that also folds
+                // names this does not (Unicode normalisation on macOS).
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    self.used.insert(candidate.to_lowercase(), false);
+                }
+                Err(e) => return Err(e),
+                Ok(()) => {
+                    let key = candidate.to_lowercase();
+                    let mut at = 0;
+                    while let Some(slash) = key[at..].find('/') {
+                        at += slash;
+                        self.used.insert(key[..at].to_string(), true);
+                        at += 1;
+                    }
+                    self.used.insert(key, false);
+                    return Ok(parts.iter().fold(self.folder.clone(), |path, part| path.join(part)));
+                }
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{name} and {TRIES} numbered names for it are all taken")))
+    }
+
+    /// Whether `candidate` names no file this open wrote, and goes through no file it wrote, by any case.
+    fn free(&self, candidate: &str) -> bool {
+        let key = candidate.to_lowercase();
+        let folders_free = key.match_indices('/').all(|(at, _)| self.used.get(&key[..at]).is_none_or(|folder| *folder));
+        folders_free && !self.used.contains_key(&key)
+    }
+
+    /// Takes away the files and folders this open made, newest first, and then its folder. Returns
+    /// what it left and why: an entry that is no longer the one this open made, or that could not
+    /// be removed, such as a folder something else was put into.
+    pub(crate) fn take_back(self) -> Vec<String> {
+        self.made.take_back(&self.folder)
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use std::ffi::OsString;
+    use std::io::{self, Write};
+    use std::os::fd::OwnedFd;
+    use std::path::{Path, PathBuf};
+
+    use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, mkdirat, open, openat, statat, unlinkat};
+
+    const FOLDER: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+
+    fn same(a: &Stat, b: &Stat) -> bool {
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino
+    }
+
+    /// One entry an open made: `name` in the folder `folders[at]`.
+    struct Entry {
+        at: usize,
+        name: OsString,
+        stat: Stat,
+        folder: bool,
+        shown: PathBuf,
+    }
+
+    pub(super) struct Made {
+        /// The folder the package is in, the new folder's own name and what it is.
+        beside: OwnedFd,
+        name: OsString,
+        stat: Stat,
+        /// The new folder first, then every folder below it this open has gone into, by path.
+        folders: Vec<OwnedFd>,
+        paths: Vec<PathBuf>,
+        entries: Vec<Entry>,
+    }
+
+    /// Opens the folder `name` in `dir`, if it is one and not a link, and checks it is `stat`.
+    fn enter(dir: &OwnedFd, name: &str, stat: &Stat) -> io::Result<OwnedFd> {
+        let folder = openat(dir, name, FOLDER, Mode::empty())?;
+        if !same(&fstat(&folder)?, stat) {
+            return Err(io::Error::other(format!("{name} changed while it was being opened")));
+        }
+        Ok(folder)
+    }
+
+    impl Made {
+        /// Makes the first of `names` that is free in `beside`, and opens it.
+        pub(super) fn folder(beside: &Path, names: impl Iterator<Item = String>) -> io::Result<Option<(Made, String)>> {
+            let dir = open(beside, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+            for name in names {
+                match mkdirat(&dir, name.as_str(), Mode::from_raw_mode(0o777)) {
+                    Err(e) if e == rustix::io::Errno::EXIST => continue,
+                    made => made?,
+                }
+                let stat = statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+                let folder = enter(&dir, &name, &stat)?;
+                let made = Made { beside: dir, name: name.clone().into(), stat, folders: vec![folder], paths: vec![PathBuf::new()], entries: Vec::new() };
+                return Ok(Some((made, name)));
+            }
+            Ok(None)
+        }
+
+        /// Writes `data` as the file `parts` below the new folder, making the folders between.
+        pub(super) fn file(&mut self, parts: &[&str], data: &[u8]) -> io::Result<()> {
+            let Some((file, folders)) = parts.split_last() else { return Err(io::Error::other("an empty name")) };
+            let mut at = 0;
+            let mut path = PathBuf::new();
+            for part in folders {
+                path.push(part);
+                if let Some(known) = self.paths.iter().position(|known| *known == path) {
+                    at = known;
+                    continue;
+                }
+                let made = match mkdirat(&self.folders[at], *part, Mode::from_raw_mode(0o777)) {
+                    Ok(()) => true,
+                    // A folder this open made under another case of the name.
+                    Err(e) if e == rustix::io::Errno::EXIST => false,
+                    Err(e) => return Err(e.into()),
+                };
+                let stat = statat(&self.folders[at], *part, AtFlags::SYMLINK_NOFOLLOW)?;
+                if made {
+                    self.entries.push(Entry { at, name: (*part).into(), stat, folder: true, shown: path.clone() });
+                }
+                let folder = enter(&self.folders[at], part, &stat)?;
+                self.folders.push(folder);
+                self.paths.push(path.clone());
+                at = self.folders.len() - 1;
+            }
+            path.push(file);
+            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let fd = openat(&self.folders[at], *file, flags, Mode::from_raw_mode(0o666))?;
+            // Kept before the bytes go in, so a write that fails halfway is taken back too.
+            self.entries.push(Entry { at, name: (*file).into(), stat: fstat(&fd)?, folder: false, shown: path });
+            std::fs::File::from(fd).write_all(data)
+        }
+
+        pub(super) fn take_back(self, folder: &Path) -> Vec<String> {
+            let mut left = Vec::new();
+            let mut remove =
+                |dir: &OwnedFd, name: &OsString, stat: &Stat, is_folder: bool, shown: &Path| match statat(dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(now) if same(&now, stat) => {
+                        let flags = if is_folder { AtFlags::REMOVEDIR } else { AtFlags::empty() };
+                        if let Err(e) = unlinkat(dir, name.as_os_str(), flags) {
+                            left.push(format!("{} was left: {e}", shown.display()));
+                        }
+                    }
+                    Ok(_) => left.push(format!("{} was left: something else is there now", shown.display())),
+                    Err(e) if e == rustix::io::Errno::NOENT => {}
+                    Err(e) => left.push(format!("{} was left: {e}", shown.display())),
+                };
+            for entry in self.entries.iter().rev() {
+                remove(&self.folders[entry.at], &entry.name, &entry.stat, entry.folder, &folder.join(&entry.shown));
+            }
+            remove(&self.beside, &self.name, &self.stat, true, folder);
+            left
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod imp {
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::path::{Path, PathBuf};
+
+    pub(super) struct Made {
+        top: PathBuf,
+        /// What this open made below its folder, in order, and whether each is a folder.
+        entries: Vec<(PathBuf, bool)>,
+        /// The folders this open made, held open so they cannot be moved or replaced meanwhile.
+        held: Vec<File>,
+    }
+
+    /// Holds `folder` open, refusing a link or anything but a folder.
+    #[cfg(windows)]
+    fn hold(folder: &Path) -> io::Result<File> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        // Read and write sharing, not delete: no one can move, rename or remove it while it is held.
+        const SHARE: u32 = 0x1 | 0x2;
+        // FILE_FLAG_BACKUP_SEMANTICS opens a folder; FILE_FLAG_OPEN_REPARSE_POINT opens a link itself.
+        const FLAGS: u32 = 0x0200_0000 | 0x0020_0000;
+        const REPARSE_POINT: u32 = 0x400;
+        let held = std::fs::OpenOptions::new().read(true).share_mode(SHARE).custom_flags(FLAGS).open(folder)?;
+        let meta = held.metadata()?;
+        if !meta.is_dir() || meta.file_attributes() & REPARSE_POINT != 0 {
+            return Err(io::Error::other(format!("{} is not a folder", folder.display())));
+        }
+        Ok(held)
+    }
+
+    #[cfg(not(windows))]
+    fn hold(folder: &Path) -> io::Result<File> {
+        File::open(folder)
+    }
+
+    impl Made {
+        pub(super) fn folder(beside: &Path, names: impl Iterator<Item = String>) -> io::Result<Option<(Made, String)>> {
+            for name in names {
+                let top = beside.join(&name);
+                match std::fs::create_dir(&top) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    made => made?,
+                }
+                let held = hold(&top)?;
+                return Ok(Some((Made { top, entries: Vec::new(), held: vec![held] }, name)));
+            }
+            Ok(None)
+        }
+
+        pub(super) fn file(&mut self, parts: &[&str], data: &[u8]) -> io::Result<()> {
+            let Some((file, folders)) = parts.split_last() else { return Err(io::Error::other("an empty name")) };
+            let mut path = PathBuf::new();
+            for part in folders {
+                path.push(part);
+                let at = self.top.join(&path);
+                match std::fs::create_dir(&at) {
+                    Ok(()) => {
+                        self.entries.push((path.clone(), true));
+                        self.held.push(hold(&at)?);
+                    }
+                    // A folder this open made under another case of the name.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && at.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            path.push(file);
+            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(self.top.join(&path))?;
+            self.entries.push((path, false));
+            out.write_all(data)
+        }
+
+        pub(super) fn take_back(mut self, folder: &Path) -> Vec<String> {
+            let mut left = Vec::new();
+            let mut remove = |path: &Path, is_folder: bool, shown: &Path| {
+                let removed = if is_folder { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
+                match removed {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => left.push(format!("{} was left: {e}", shown.display())),
+                    _ => {}
+                }
+            };
+            // Files first, while the folders above them are still held; a folder cannot be
+            // removed while it is held, so they are let go just before.
+            for (path, _) in self.entries.iter().rev().filter(|(_, is_folder)| !is_folder) {
+                remove(&self.top.join(path), false, &folder.join(path));
+            }
+            self.held.clear();
+            for (path, _) in self.entries.iter().rev().filter(|(_, is_folder)| *is_folder) {
+                remove(&self.top.join(path), true, &folder.join(path));
+            }
+            remove(&self.top, true, folder);
+            left
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("loopcraft-unpack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn names_that_differ_only_by_case_get_files_of_their_own() {
+        let dir = temp("case");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        let written: Vec<PathBuf> = [("samples/Kick.wav", "upper"), ("samples/kick.wav", "lower"), ("samples/KICK.wav", "shout")]
+            .into_iter()
+            .map(|(name, data)| unpack.write(name, data.as_bytes()).unwrap())
+            .collect();
+        let folder = dir.join("song_unpacked/samples");
+        assert_eq!(written, [folder.join("Kick.wav"), folder.join("2_kick.wav"), folder.join("3_KICK.wav")]);
+        // Each name is its own file on any file system, with its own bytes.
+        let lower: Vec<String> = written.iter().map(|path| path.to_string_lossy().to_lowercase()).collect();
+        assert!(lower[0] != lower[1] && lower[1] != lower[2] && lower[0] != lower[2]);
+        assert_eq!(written.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect::<Vec<_>>(), ["upper", "lower", "shout"]);
+        // A folder whose name a file already has, by any case, is numbered too.
+        assert_eq!(unpack.write("samples/KICK.wav/x.wav", b"x").unwrap(), folder.join("2_KICK.wav/x.wav"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn taking_back_removes_what_the_open_made_and_its_folder() {
+        let dir = temp("take-back");
+        std::fs::write(dir.join("song.zip"), b"zip").unwrap();
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        unpack.write("samples/a.wav", b"a").unwrap();
+        unpack.write("samples/deep/b.wav", b"b").unwrap();
+        assert_eq!(unpack.take_back(), Vec::<String>::new());
+        assert_eq!(names(&dir), ["song.zip"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On Unix a folder can be moved while an open is writing into it, and a new one put in its place.
+    #[cfg(unix)]
+    #[test]
+    fn taking_back_leaves_what_has_taken_the_folders_place_and_says_so() {
+        let dir = temp("replaced");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        unpack.write("samples/a.wav", b"a").unwrap();
+        let folder = dir.join("song_unpacked");
+        std::fs::rename(&folder, dir.join("moved")).unwrap();
+        std::fs::create_dir_all(folder.join("samples")).unwrap();
+        std::fs::write(folder.join("samples/a.wav"), b"someone else's").unwrap();
+        let left = unpack.take_back();
+        // The replacement keeps everything; the moved folder, which is the open's own, is emptied.
+        assert_eq!(std::fs::read(folder.join("samples/a.wav")).unwrap(), b"someone else's");
+        assert_eq!(names(&dir.join("moved")), Vec::<String>::new());
+        assert!(left.len() == 1 && left[0].contains("song_unpacked was left: something else is there now"), "{left:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn taking_back_leaves_a_folder_something_else_was_put_into_and_says_so() {
+        let dir = temp("filled");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        unpack.write("samples/a.wav", b"a").unwrap();
+        let samples = dir.join("song_unpacked/samples");
+        std::fs::write(samples.join("mine.wav"), b"mine").unwrap();
+        let left = unpack.take_back();
+        assert_eq!(names(&samples), ["mine.wav"]);
+        assert!(left.len() == 2 && left.iter().all(|left| left.contains("was left")), "{left:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
