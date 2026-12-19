@@ -372,6 +372,8 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics)
         Some(0.8)
     } else if let Some(nudge) = app.focus.nudge(ui, &resp) {
         Some(nudge.of(pos, 0.8))
+    } else if let Some(next) = widgets::wheel_tweak(app, ui, &resp, pos) {
+        Some(next)
     } else if ui.input(|input| input.modifiers.alt) {
         // A tenth of the travel for the same way of the pointer, from where the cap is.
         widgets::drag_amount(ui, &resp, span * 10.0).map(|by| pos + by)
