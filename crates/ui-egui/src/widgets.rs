@@ -18,6 +18,7 @@ pub const MIN_HIT: f32 = 20.0;
 /// The control can take the keyboard ([`focus`]), and assistive technology is told of it as a
 /// button named by the hint's leading words; [`access`] says more.
 pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
+    let hint = crate::i18n::tr(hint);
     app.register_in(ui, id, rect);
     let resp = ui.interact(rect, egui::Id::unique(id), sense);
     app.focus.control(ui, &resp);
@@ -169,12 +170,14 @@ pub fn shortcut_hint(label: &str, id: &str) -> String {
 /// An entry of an open menu that agents can click as `<menu>.<item>`; choosing it closes the
 /// menu. Greyed out unless `enabled`.
 pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
+    let label = crate::i18n::tr(label);
     menu_entry(app, ui, menu, item, label, MenuRow::new(label), enabled)
 }
 
 /// [`menu_item`] for an entry that is more than its label (a shortcut, a tick, lettering of its
 /// own): `row` is drawn as it comes, and `label` is what the keyboard finds it by.
 pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, row: MenuRow<'_>, enabled: bool) -> bool {
+    let label = crate::i18n::tr(label);
     let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
@@ -209,6 +212,7 @@ pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 /// The entry `entry` of an open menu opens a submenu (it is what [`sub_menu`] gave back there):
 /// registers it as `id`, and tells the keyboard of it.
 pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
+    let label = crate::i18n::tr(label);
     app.register_in(ui, id, entry.rect);
     app.focus.entry(entry, label, focus::Menu::Sub);
 }
@@ -216,6 +220,7 @@ pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &R
 /// An entry of an open menu that opens the submenu `content` while the pointer is on it (or it is
 /// clicked); register it with [`submenu`].
 pub fn sub_menu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) -> Response {
+    let label = crate::i18n::tr(label);
     let entry = menu_row(ui, MenuRow::new(label).sub(), Sense::click());
     egui::containers::menu::SubMenu::new().show(ui, &entry, content);
     entry
@@ -1388,6 +1393,7 @@ pub fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str
 
 /// A push button with a caption, lit when `active`. Returns whether it was clicked.
 pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, caption: &str, active: bool, hint: &str) -> bool {
+    let caption = crate::i18n::tr(caption);
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), active);
@@ -1406,6 +1412,7 @@ pub fn caret(p: &egui::Painter, centre: Pos2, color: Color32) {
 /// A drop-down showing `shown`: a click lists `options` with the `current` one marked, and the
 /// one picked is returned. Each entry registers as `<id>.<n>`.
 pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, options: &[&str], current: Option<usize>, hint: &str) -> Option<usize> {
+    let shown = crate::i18n::tr(shown);
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     access(app, ui, resp.id, |node| {
@@ -1421,7 +1428,8 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
         for (n, name) in options.iter().enumerate() {
-            let item = menu_row(ui, MenuRow::new(*name).mark(Mark::Radio(current == Some(n))), Sense::click());
+            let name = crate::i18n::tr(name);
+            let item = menu_row(ui, MenuRow::new(name).mark(Mark::Radio(current == Some(n))), Sense::click());
             app.register_in(ui, &format!("{id}.{n}"), item.rect);
             app.focus.entry(&item, name, focus::Menu::Item);
             if item.clicked() {

@@ -1,0 +1,326 @@
+# Türkçe (tr) interface catalog for LoopCraft.
+# Columns, separated by a TAB:  context <TAB> English source text <TAB> translation
+#   context  usually empty. `@plural`, `@id` and `@msg` mean something to the apps; any other
+#            word is a label that tells apart two meanings of the same English.
+#   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns (in any
+#            order), and a trailing "…" in one needs one in the other.
+#   @plural  English `one|other`; the translation lists this language's plural forms, `|`-separated.
+#   Lines starting with # and blank lines are ignored. A missing entry shows in English.
+#
+# Clean room: every entry was written from the plain meaning of the English text in ordinary
+# computing vocabulary. No other product's localisation, string table or translated UI was
+# consulted or copied; add entries the same way.
+
+
+# Main menus and submenus
+menu	File	Dosya
+menu	Edit	Düzen
+menu	Add	Ekle
+menu	Patterns	Desenler
+menu	View	Görünüm
+menu	Options	Seçenekler
+menu	Tools	Araçlar
+menu	Help	Yardım
+menu	Recent	Son kullanılanlar
+menu	New from template	Şablondan yeni
+menu	Demo songs	Demo şarkılar
+menu	Import	İçe aktar
+menu	Export	Dışa aktar
+menu	Layout	Yerleşim
+menu	Background	Arka plan
+menu	Toolbars	Araç çubukları
+menu	Scripts	Betikler
+menu	Macros	Makrolar
+
+# Menu items and commands
+	Open zipped loop package…	Sıkıştırılmış döngü paketini aç…
+	Save as…	Farklı kaydet…
+	Save new version	Yeni sürüm kaydet
+	Save as template…	Şablon olarak kaydet…
+	Revert to saved	Kaydedilene dön
+	No recent projects	Son kullanılan proje yok
+	Clear list	Listeyi temizle
+	no longer there	artık burada değil
+	Empty	Boş
+	Drum machine + bass	Davul makinesi + bas
+	Empty with master chain	Ana zincirli boş
+	Four-track beat	Dört kanallı ritim
+	Mixing	Miksaj
+	Recording session	Kayıt oturumu
+	Synth sketch	Sentezleyici taslağı
+	Audio file…	Ses dosyası…
+	MIDI file…	MIDI dosyası…
+	WAV file…	WAV dosyası…
+	FLAC file…	FLAC dosyası…
+	MP3 file…	MP3 dosyası…
+	OGG file…	OGG dosyası…
+	All channels as WAV files…	Tüm kanallar WAV dosyası olarak…
+	Zipped loop package…	Sıkıştırılmış döngü paketi…
+	Project data files…	Proje veri dosyaları…
+	Automation for last tweaked parameter	Son ayarlanan parametre için otomasyon
+	Browse presets	Hazır ayarlara göz at
+	Plugin picker	Eklenti seçici
+	New pattern	Yeni desen
+	Insert one	Bir tane ekle
+	Delete unused	Kullanılmayanları sil
+	Move up	Yukarı taşı
+	Move down	Aşağı taşı
+	Find first empty	İlk boş olanı bul
+	Merge with next	Sonrakiyle birleştir
+	Split by channel	Kanala göre böl
+	Render as audio clip	Ses klibi olarak işle
+	Quick render as audio clip	Ses klibi olarak hızlı işle
+	Render and replace	İşle ve değiştir
+	Select in playlist	Oynatma listesinde seç
+	Open in project browser	Proje tarayıcısında aç
+	Random color	Rastgele renk
+	Set time signature	Ölçü birimini ayarla
+	Playlist	Oynatma listesi
+	Piano roll	Piyano rulosu
+	Channel rack	Kanal rafı
+	Mixer	Mikser
+	Browser	Tarayıcı
+	Plugin database	Eklenti veritabanı
+	Project picker	Proje seçici
+	Generators in use	Kullanılan üreteçler
+	Effects in use	Kullanılan efektler
+	Undo history	Geri alma geçmişi
+	Plugin performance monitor	Eklenti performans izleyicisi
+	Remote control	Uzaktan kumanda
+	Touch controller	Dokunmatik denetleyici
+	Script output	Betik çıktısı
+	Tap tempo	Tempo vur
+	Tiled	Döşeli
+	Dock all windows	Tüm pencereleri yerleştir
+	Align all channel editors	Tüm kanal düzenleyicilerini hizala
+	Close all windows	Tüm pencereleri kapat
+	Close all unfocused windows	Odaklanmayan tüm pencereleri kapat
+	Close all plugin windows	Tüm eklenti pencerelerini kapat
+	Audio settings	Ses ayarları
+	MIDI settings	MIDI ayarları
+	General settings	Genel ayarlar
+	Theme settings	Tema ayarları
+	File settings	Dosya ayarları
+	Keyboard shortcuts	Klavye kısayolları
+	Next theme	Sonraki tema
+	Manage plugins	Eklentileri yönet
+	Metronome	Metronom
+	Typing keyboard to piano	Bilgisayar klavyesinden piyanoya
+	Auto scrolling	Otomatik kaydırma
+	Start on input	Girişte başlat
+	Recording precount	Kayıt ön sayımı
+	Blend recorded notes	Kaydedilen notaları harmanla
+	Loop record	Döngü kaydı
+	Step edit	Adım düzenleme
+	Punch in and out	Giriş ve çıkış kaydı
+	Record audio input	Ses girişini kaydet
+	Record automation	Otomasyonu kaydet
+	Monitor input	Girişi izle
+	Enable groups	Grupları etkinleştir
+	Enable MIDI remote control	MIDI uzaktan kumandasını etkinleştir
+	Enable MIDI output	MIDI çıkışını etkinleştir
+	Enable MIDI master sync	MIDI ana eşzamanlamasını etkinleştir
+	Follow external MIDI clock	Harici MIDI saatini izle
+	Send MIDI time code	MIDI zaman kodu gönder
+	Multilink to controllers	Denetleyicilere çoklu bağlantı
+	Debugging log	Hata ayıklama günlüğü
+	Select unused channels	Kullanılmayan kanalları seç
+	Collect channels into a kit	Kanalları bir kite topla
+	Performance mode	Performans modu
+	Last tweaked	Son ayarlanan
+	Control creator	Denetim oluşturucu
+	Chord progression tool	Akor dizilimi aracı
+	Riff machine	Riff makinesi
+	Dump score log to selected pattern	Nota günlüğünü seçili desene aktar
+	Clear log	Günlüğü temizle
+	One-click audio recording	Tek tıkla ses kaydı
+	Purge unused audio clips	Kullanılmayan ses kliplerini temizle
+	Reset empty playlist tracks	Boş oynatma listesi parçalarını sıfırla
+	Browser find	Tarayıcıda bul
+	Record macro	Makro kaydet
+	Stop recording	Kaydı durdur
+	Lock all playlist tracks to content	Tüm oynatma listesi parçalarını içeriğe kilitle
+	Unlock all playlist tracks from content	Tüm oynatma listesi parçalarının içeriğe kilidini aç
+	Prepare for performance mode	Performans moduna hazırla
+	Prepare for MIDI export	MIDI dışa aktarımına hazırla
+	Switch smart disable for all plugins	Tüm eklentiler için akıllı devre dışı bırakmayı aç/kapat
+	Cancel recording	Kaydı iptal et
+	Stop sound	Sesi durdur
+	Welcome	Hoş geldiniz
+	Diagnostics	Tanılama
+	About LoopCraft	LoopCraft Hakkında
+	Check for Updates…	Güncellemeleri Denetle…
+
+# Settings
+	Reset to defaults	Varsayılanlara sıfırla
+	Puts every setting back as it came	Her ayarı ilk haline döndürür
+	Close the settings	Ayarları kapat
+	Follow system: on	Sistemi izle: açık
+	Follow system: off	Sistemi izle: kapalı
+	Follow system for {name}	{name} için sistemi izle
+	{name} follows the system: as the operating system's own accessibility setting says, and whenever it changes	{name} sistemi izler: işletim sisteminin kendi erişilebilirlik ayarına göre ve değiştikçe güncellenir
+	MIDI	MIDI
+	Keyboard	Klavye
+	{caption} settings	{caption} ayarları
+	System language	Sistem dili
+	Interface language: System language follows the operating system	Arayüz dili: Sistem dili işletim sistemini izler
+	Interface scale	Arayüz ölçeği
+	Follow system ({pct}%)	Sistemi izle (%{pct})
+	Interface scale: the size of everything on screen; Follow system takes the operating system's text size	Arayüz ölçeği: ekrandaki her şeyin boyutu; Sistemi izle işletim sisteminin metin boyutunu alır
+	Recovery copy	Kurtarma kopyası
+	Every {s} seconds	Her {s} saniyede bir
+	Every {m} min	Her {m} dakikada bir
+	How often unsaved work is copied for recovery	Kaydedilmemiş çalışmanın kurtarma için ne sıklıkla kopyalanacağı
+	Tempo of new projects	Yeni projelerin temposu
+	Tempo of new projects: drag up or down	Yeni projelerin temposu: yukarı veya aşağı sürükleyin
+	Typing keyboard	Yazı klavyesi
+	The computer keyboard plays the selected channel	Bilgisayar klavyesi seçili kanalı çalar
+	A click on every beat while playing	Çalarken her vuruşta tıklama sesi
+	Reopen last project	Son projeyi yeniden aç
+	When LoopCraft starts: open the project you last opened or saved, instead of a new one	LoopCraft başladığında: yeni bir proje yerine son açtığınız veya kaydettiğiniz projeyi açar
+	Welcome on start	Başlangıçta hoş geldiniz penceresi
+	When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)	LoopCraft projesiz başladığında: hoş geldiniz penceresini gösterir (Yardım ▸ Hoş geldiniz)
+	Always open piano roll	Her zaman piyano rulosunu aç
+	A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)	Bir desene çift tıklamak, desen yalnızca adımlardan oluşsa bile piyano rulosunu açar (kapalıyken kanal rafında açılır)
+	High contrast	Yüksek kontrast
+	High contrast: stronger lettering and outlines around every control, in the theme you use	Yüksek kontrast: kullandığınız temada her denetimin etrafında daha belirgin yazılar ve dış hatlar
+	Reduce motion	Hareketi azalt
+	Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly	Hareketi azalt: hiçbir şey soluklaşmaz veya yumuşak geçiş yapmaz, listeler akıcı kaymaz ve göstergeler yavaş düşmez
+
+# Welcome window
+	START	BAŞLA
+	RECENT	SON KULLANILANLAR
+	LEARN	ÖĞREN
+	New empty project	Yeni boş proje
+	Nothing opened or saved yet	Henüz açılan veya kaydedilen bir şey yok
+	Show this window when LoopCraft starts without a project	LoopCraft projesiz başladığında bu pencereyi göster
+	Show welcome on start	Başlangıçta hoş geldiniz ekranını göster
+	Step drums, a bass, chords, a lead and an arpeggio	Adım davullar, bas, akorlar, solo ve arpej
+	House in C minor: a sidechained bass line and a pumping pad	Do minörde house: sidechain bas hattı ve pompalayan pad
+	A swung lo-fi beat: worn keys, strings and vinyl hiss	Swing lo-fi ritim: yıpranmış tuşlar, yaylılar ve plak hışırtısı
+	Ambient in 6/8: wavetable pads, arpeggiated mallets, a hall	6/8 ambiyans: wavetable padler, arpejli tokmaklar, yankı salonu
+	LoopCraft website	LoopCraft web sitesi
+	All Crafting Apps	Tüm Crafting Uygulamaları
+	LoopCraft on GitHub	GitHub'da LoopCraft
+	Help index	Yardım dizini
+	What's new	Yenilikler
+	Tutorials	Eğitimler
+	Find next empty	Sonraki boşu bul
+	Find next empty (no naming)	Sonraki boşu bul (adsız)
+	Play cut-off notes in clips	Kliplerde kesilen notaları çal
+	Record as steps	Adım olarak kaydet
+	Record starts playback	Kayıt oynatmayı başlatsın
+	Remember start position	Başlangıç konumunu hatırla
+	Smooth scrolling	Akıcı kaydırma
+	Stop disarms Record	Durdurma kaydı kapatsın
+	Step	Adım
+	1/2 beat	1/2 vuruş
+	Beat	Vuruş
+	1/6 step	1/6 adım
+	1/4 step	1/4 adım
+	1/3 step	1/3 adım
+	1/2 step	1/2 adım
+	1/6 beat	1/6 vuruş
+	1/4 beat	1/4 vuruş
+	1/3 beat	1/3 vuruş
+	Velocity	Hız (Velocity)
+	Pan	Pan
+	Pitch	Perde
+	This project has changes that are not saved.	Bu projede kaydedilmemiş değişiklikler var.
+	Don't save	Kaydetme
+	Replace preset?	Hazır ayar değiştirilsin mi?
+	You already have a preset called "{name}".	"{name}" adlı bir hazır ayarınız zaten var.
+	Still rendering	Hâlâ işleniyor
+	A render is still running in the background.	Arka planda bir dışa aktarım hâlâ çalışıyor.
+	Wait	Bekle
+	Cancel job	İşi iptal et
+	Keep working	Çalışmaya devam et
+	Recover your work?	Çalışmanız kurtarılsın mı?
+	jaM. did not close cleanly last time. The work that was not saved has been kept.	jaM. geçen sefer düzgün kapanmadı. Kaydedilmemiş çalışma saklandı.
+	About jaM.	jaM. Hakkında
+	Beats, patterns and songs. Free and open source,	Ritimler, desenler ve şarkılar. Özgür ve açık kaynak,
+	based on LoopCraft (MIT OR Apache-2.0) for prisM. Suite.	prisM. Suite için LoopCraft (MIT OR Apache-2.0) temel alınarak geliştirildi.
+	MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).	MIT OR Apache-2.0. Yazı tipi: Roboto Condensed (SIL OFL 1.1).
+	Copy diagnostics	Tanılama bilgisini kopyala
+	Copies the version, the system and the state of the audio engine, for a bug report	Hata bildirimi için sürüm, sistem ve ses motoru durumunu kopyalar
+	Diagnostics copied	Tanılama bilgisi kopyalandı
+	PAT	DES
+	SONG	ŞARKI
+	Pattern / song mode (L)	Desen / şarkı kipi (L)
+	Stop: right-click to remember the start position	Durdur: başlangıç konumunu hatırlamak için sağ tıklayın
+	Record: typing-keyboard and MIDI notes go into the playing pattern; with Options > Record audio input, the input is recorded into the playlist in song mode	Kayıt: klavye ve MIDI notaları çalan desene kaydedilir; Seçenekler > Ses girişini kaydet açıksa şarkı kipinde oynatma listesine kaydedilir
+	Tempo: drag or scroll wheel to change (Shift: fine), right-click for presets, tap tempo or automation	Tempo: değiştirmek için sürükleyin veya tekerleği çevirin (Shift: hassas); hazır ayarlar, vuruşla tempo veya otomasyon için sağ tıklayın
+	Halve tempo	Tempoyu yarıya indir
+	Double tempo	Tempoyu ikiye katla
+	Start on input: Play waits for the first note (or, recording, a sound)	Girişle başlat: oynatma ilk notayı (kayıtta ilk sesi) bekler
+	Recording precount: bars are counted in before recording; right-click to choose how many	Kayıt ön sayımı: kayıttan önce ölçüler sayılır; sayısını seçmek için sağ tıklayın
+	Blend recorded notes: a new take adds to the notes already there	Kayıtlı notaları birleştir: yeni kayıt mevcut notaların üzerine eklenir
+	Loop record: the pattern keeps looping while recording	Döngü kaydı: kayıt sırasında desen döngüde kalır
+	Position: where the playhead is, as bar, step and tick	Konum: oynatma imlecinin ölçü, adım ve tik cinsinden yeri
+	Cut the selected notes	Seçili notaları kes
+	Record audio input: recording takes the audio input into the playlist	Ses girişini kaydet: kayıt sırasında ses girişi oynatma listesine alınır
+	Help: the manual	Yardım: kılavuz
+	Save the project	Projeyi kaydet
+	Export the song as a WAV file	Şarkıyı WAV dosyası olarak dışa aktar
+	Project info and file settings	Proje bilgileri ve dosya ayarları
+	Master volume	Ana ses
+	Song position: drag or click to move the playhead	Şarkı konumu: oynatma imlecini taşımak için sürükleyin veya tıklayın
+	Step edit: notes played while recording is armed go in at the cursor, which steps on	Adım düzenleme: kayıt açıkken çalınan notalar imlece eklenir ve imleç ilerler
+	Snap: what edits align to. Click for the next setting	Hizalama: düzenlemelerin yapışacağı aralık. Sonraki ayar için tıklayın
+	Previous pattern	Önceki desen
+	Next pattern	Sonraki desen
+	Pattern selector: click to pick. In the list, drag a pattern to another place, right-click it for more	Desen seçici: seçmek için tıklayın. Listede taşımak için sürükleyin, daha fazlası için sağ tıklayın
+	View playlist	Oynatma listesini göster
+	View piano roll	Piyano rulosunu göster
+	View channel rack	Kanal rafını göster
+	View mixer	Mikseri göster
+	View browser	Tarayıcıyı göster
+	0 cents	0 sent
+	{cents} cents	{cents} sent
+	Master pitch: {reading}. Drag to tune every instrument (audio clips keep theirs), double-click to reset	Ana perde: {reading}. Tüm enstrümanları akort etmek için sürükleyin (ses klipleri korunur), sıfırlamak için çift tıklayın
+	Engine load: the share of its time the audio thread takes and its last 15 seconds, the memory the app holds, the dropouts heard. Click for the voices and the frame rate	Motor yükü: ses iş parçacığının kullandığı süre, son 15 saniye, bellek kullanımı ve duyulan kesilmeler. Ses sayısı ve FPS için tıklayın
+	Load {load}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps	Yük %{load}, bellek {memory}, kesilme {dropouts}, ses {voices}, {rate} Hz, {fps} fps
+	{voices} voices	{voices} ses
+	{count} dropout	{count} kesilme
+	{count} dropouts	{count} kesilme
+	Add signature change here…	Buraya ölçü değişimi ekle…
+	Add tempo change here	Buraya tempo değişimi ekle
+	Change…	Değiştir…
+	Chord	Akor
+	Copy pad	Padi kopyala
+	Copy state to	Durumu şuraya kopyala
+	Copy value	Değeri kopyala
+	Edit sample…	Örneği düzenle…
+	Edit tempo curve…	Tempo eğrisini düzenle…
+	Fade curve	Solma eğrisi
+	Gain	Kazanç
+	LFO…	LFO…
+	Load	Yükle
+	Load…	Yükle…
+	Make a drum kit of the selected	Seçililerden davul seti oluştur
+	Marker	İşaretçi
+	Mixer track	Mikser kanalı
+	Move to group	Gruba taşı
+	New group…	Yeni grup…
+	New tag…	Yeni etiket…
+	Open scripts folder	Betik klasörünü aç
+	Paste pad	Padi yapıştır
+	Paste value	Değeri yapıştır
+	Process	İşle
+	Quantise jumps	Sıçramaları nicele
+	Replace with	Şununla değiştir
+	Reset tension	Gerginliği sıfırla
+	Run	Çalıştır
+	Save as script	Betik olarak kaydet
+	Save preset…	Hazır ayarı kaydet…
+	Split kit into channels	Seti kanallara ayır
+	Steps	Adımlar
+	Stereo width	Stereo genişlik
+	Stop all	Tümünü durdur
+	Swap with	Şununla değiştir
+	Tags	Etiketler
+	Throw dice	Rastgele oluştur
+	Transpose	Transpoze et
+	Type in value…	Değer gir…
+	Unlink	Bağlantıyı kes
+	Use as stretch tempo	Esnetme temposu olarak kullan

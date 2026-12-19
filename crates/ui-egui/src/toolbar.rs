@@ -10,6 +10,7 @@ use egui::{Align2, Color32, Painter, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_project::MASTER_PITCH;
 use serde_json::json;
 
+use crate::i18n::{tr, trf};
 use crate::theme as t;
 use crate::{LoopcraftApp, widgets};
 
@@ -69,7 +70,7 @@ pub fn colour(load: f32) -> Color32 {
 
 /// A master pitch as it reads: `+35 cents`, `-700 cents`, `0 cents`.
 fn cents(cents: f32) -> String {
-    if cents == 0.0 { "0 cents".into() } else { format!("{cents:+.0} cents") }
+    if cents == 0.0 { tr("0 cents").into() } else { trf("{cents} cents", &[("cents", &format!("{cents:+.0}"))]) }
 }
 
 impl LoopcraftApp {
@@ -79,7 +80,7 @@ impl LoopcraftApp {
         const ID: &str = "transport.masterPitch";
         let pitch = self.session.project.master_pitch;
         let reading = cents(pitch);
-        let hint = format!("Master pitch: {reading}. Drag to tune every instrument (audio clips keep theirs), double-click to reset");
+        let hint = trf("Master pitch: {reading}. Drag to tune every instrument (audio clips keep theirs), double-click to reset", &[("reading", &reading)]);
         let knob = Rect::from_center_size(slot.center(), vec2(30.0, 30.0));
         widgets::ticks(ui.painter(), knob.center(), 17.5, 20);
         if let Some(to) = widgets::knob(self, ui, ID, knob, (pitch / MASTER_PITCH + 1.0) / 2.0, 0.5, &hint) {
@@ -98,11 +99,17 @@ impl LoopcraftApp {
         let fps = (1.0 / dt.max(1e-3)).round();
         let memory = self.load_meter.memory.map_or_else(|| "\u{2014} MB".to_string(), |mb| format!("{mb:.0} MB"));
         let dropouts = load.dropouts();
-        let hint = "Engine load: the share of its time the audio thread takes and its last 15 seconds, the memory the app holds, the dropouts heard. Click for the voices and the frame rate";
+        let hint = tr(
+            "Engine load: the share of its time the audio thread takes and its last 15 seconds, the memory the app holds, the dropouts heard. Click for the voices and the frame rate",
+        );
         let resp = widgets::hit(self, ui, "monitor.load", well, Sense::click(), hint);
         widgets::sunken(p, well, 5.0, widgets::mix(t::INSET_DARK(), t::HAIRLINE(), 0.25 * widgets::hover(p, &resp)));
+        let pct = format!("{:.0}", used * 100.0);
         widgets::access(self, ui, resp.id, |node| {
-            node.set_value(format!("Load {:.0}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps", used * 100.0));
+            node.set_value(trf(
+                "Load {load}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps",
+                &[("load", &pct), ("memory", &memory), ("dropouts", &dropouts), ("voices", &voices), ("rate", &rate), ("fps", &fps)],
+            ));
         });
         if resp.clicked() {
             self.load_meter.details = !self.load_meter.details;
@@ -117,7 +124,7 @@ impl LoopcraftApp {
         let (left, right, top, bottom) = (well.left() + 17.0, well.right() - 8.0, well.top() + 4.0, well.bottom() - 4.0);
         let small = |text: String, at: egui::Pos2, align: Align2, color: Color32| p.text(at, align, text, t::font(11.0), color);
         if self.load_meter.details {
-            small(format!("{voices} voices"), pos2(left, top), Align2::LEFT_TOP, t::TEXT());
+            small(trf("{voices} voices", &[("voices", &voices)]), pos2(left, top), Align2::LEFT_TOP, t::TEXT());
             small(format!("{rate} Hz"), pos2(left, bottom), Align2::LEFT_BOTTOM, t::TEXT_DIM());
             small(format!("{fps} fps"), pos2(right, top), Align2::RIGHT_TOP, t::TEXT());
         } else {
@@ -135,7 +142,8 @@ impl LoopcraftApp {
             }
         }
         if dropouts > 0 {
-            small(format!("{dropouts} dropout{}", if dropouts == 1 { "" } else { "s" }), pos2(right, bottom), Align2::RIGHT_BOTTOM, t::RECORD());
+            let text = if dropouts == 1 { trf("{count} dropout", &[("count", &dropouts)]) } else { trf("{count} dropouts", &[("count", &dropouts)]) };
+            small(text, pos2(right, bottom), Align2::RIGHT_BOTTOM, t::RECORD());
         }
     }
 }
@@ -151,6 +159,7 @@ mod tests {
     #[test]
     fn the_load_well_keeps_the_newest_readings_and_warns_above_eighty_percent() {
         let mut rig = Rig::with(Session::default(), 0.25);
+        rig.run("options.set", json!({"language": "en"}));
         // The quick actions give way, so that the monitor has the room at the harness's width.
         rig.run("view.toolbars", json!({"group": "actions", "shown": false}));
         let meter = &mut rig.h.state_mut().load_meter;

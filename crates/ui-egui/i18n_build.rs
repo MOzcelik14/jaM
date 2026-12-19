@@ -13,6 +13,12 @@ pub fn collect(dir: Option<&Path>, required: bool) -> Result<String, String> {
     };
 
     let Some(dir) = dir else {
+        let bundled = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from);
+        if let Some(manifest) = bundled {
+            if manifest.join("locales").is_dir() {
+                return collect(Some(&manifest), required);
+            }
+        }
         if required {
             return Err("CRAFT_I18N_REQUIRED=1 requires CRAFT_I18N_DIR".into());
         }
@@ -63,8 +69,15 @@ pub fn collect(dir: Option<&Path>, required: bool) -> Result<String, String> {
         count += 1;
     }
 
-    if required && count == 0 {
-        return Err("no LoopCraft translation catalogs found".into());
+    if count == 0 {
+        if let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from) {
+            if manifest != dir && manifest.join("locales").is_dir() {
+                return collect(Some(&manifest), required);
+            }
+        }
+        if required {
+            return Err("no LoopCraft translation catalogs found".into());
+        }
     }
 
     let (runtime, mut problems) = craft_i18n::I18n::new(Box::leak(catalogs.into_boxed_slice()), &[]);
