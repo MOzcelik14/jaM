@@ -310,9 +310,20 @@ pub mod drum_pads {
     /// The level of the whole kit, and how much of its velocity a hit's level takes.
     pub const MASTER: usize = PADS * STRIDE;
     pub const VELOCITY: usize = MASTER + 1;
-    pub const COUNT: usize = VELOCITY + 1;
+    /// Per-pad mixer track override (0 = channel's own insert, 1.. = mixer track index).
+    pub const OUT: usize = VELOCITY + 1;
+    pub const COUNT: usize = OUT + PADS;
     /// The decay at which a pad rings out.
     pub const RINGS: f32 = 10.0;
+
+    /// The mixer track override for `pad`, or `None` when it follows the channel's insert.
+    pub fn output(p: &super::Plugin, pad: usize) -> Option<usize> {
+        if pad >= PADS {
+            return None;
+        }
+        let v = p.get(OUT + pad).round() as usize;
+        (v > 0).then_some(v)
+    }
 
     /// The pad `key` plays.
     pub fn pad_of(key: u8) -> Option<usize> {
@@ -738,6 +749,25 @@ macro_rules! pad_rows {
 const CHOKE_GROUPS: &[&str] = &["None", "1", "2", "3", "4", "5", "6", "7", "8"];
 const PAD_ROWS: [[ParamDesc; drum_pads::STRIDE]; drum_pads::PADS] = pad_rows!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);
 /// The sixteen pads' rows one after the other, then what the kit has as a whole.
+const PAD_OUT_ROWS: [ParamDesc; drum_pads::PADS] = [
+    p("pad1_out", "Pad 1 mixer", 0.0, 125.0, 0.0),
+    p("pad2_out", "Pad 2 mixer", 0.0, 125.0, 0.0),
+    p("pad3_out", "Pad 3 mixer", 0.0, 125.0, 0.0),
+    p("pad4_out", "Pad 4 mixer", 0.0, 125.0, 0.0),
+    p("pad5_out", "Pad 5 mixer", 0.0, 125.0, 0.0),
+    p("pad6_out", "Pad 6 mixer", 0.0, 125.0, 0.0),
+    p("pad7_out", "Pad 7 mixer", 0.0, 125.0, 0.0),
+    p("pad8_out", "Pad 8 mixer", 0.0, 125.0, 0.0),
+    p("pad9_out", "Pad 9 mixer", 0.0, 125.0, 0.0),
+    p("pad10_out", "Pad 10 mixer", 0.0, 125.0, 0.0),
+    p("pad11_out", "Pad 11 mixer", 0.0, 125.0, 0.0),
+    p("pad12_out", "Pad 12 mixer", 0.0, 125.0, 0.0),
+    p("pad13_out", "Pad 13 mixer", 0.0, 125.0, 0.0),
+    p("pad14_out", "Pad 14 mixer", 0.0, 125.0, 0.0),
+    p("pad15_out", "Pad 15 mixer", 0.0, 125.0, 0.0),
+    p("pad16_out", "Pad 16 mixer", 0.0, 125.0, 0.0),
+];
+
 const DRUM_PADS_TABLE: [ParamDesc; drum_pads::COUNT] = {
     use drum_pads::*;
     let mut table = [p("level", "Kit level", 0.0, 2.0, 1.0); COUNT];
@@ -747,6 +777,11 @@ const DRUM_PADS_TABLE: [ParamDesc; drum_pads::COUNT] = {
         i += 1;
     }
     table[VELOCITY] = p("velocity", "Velocity", 0.0, 1.0, 1.0);
+    let mut pad = 0;
+    while pad < PADS {
+        table[OUT + pad] = PAD_OUT_ROWS[pad];
+        pad += 1;
+    }
     table
 };
 const DRUM_PADS: &[ParamDesc] = &DRUM_PADS_TABLE;
