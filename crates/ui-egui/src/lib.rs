@@ -3312,7 +3312,21 @@ impl eframe::App for LoopcraftApp {
 
 /// The settings an editor's own snap picker offers after Main. Their place is their automation id
 /// (`<picker>.<n>`), so a new one goes at the end.
-const SNAPS: [Snap; 6] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None, Snap::HalfBeat];
+const SNAPS: [Snap; 13] = [
+    Snap::Auto,
+    Snap::Step,
+    Snap::Beat,
+    Snap::Bar,
+    Snap::None,
+    Snap::HalfBeat,
+    Snap::SixthStep,
+    Snap::QuarterStep,
+    Snap::ThirdStep,
+    Snap::HalfStep,
+    Snap::SixthBeat,
+    Snap::QuarterBeat,
+    Snap::ThirdBeat,
+];
 
 /// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
 /// (Main). The picker and its command share an id.

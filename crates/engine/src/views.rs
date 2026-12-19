@@ -91,7 +91,14 @@ pub enum Snap {
     /// Each editor's own grid: steps in the piano roll, beats in the playlist.
     #[default]
     Auto,
+    SixthStep,
+    QuarterStep,
+    ThirdStep,
+    HalfStep,
     Step,
+    SixthBeat,
+    QuarterBeat,
+    ThirdBeat,
     HalfBeat,
     Beat,
     Bar,
@@ -102,7 +109,14 @@ impl Snap {
     pub fn label(self) -> &'static str {
         match self {
             Snap::Auto => "Line",
+            Snap::SixthStep => "1/6 step",
+            Snap::QuarterStep => "1/4 step",
+            Snap::ThirdStep => "1/3 step",
+            Snap::HalfStep => "1/2 step",
             Snap::Step => "Step",
+            Snap::SixthBeat => "1/6 beat",
+            Snap::QuarterBeat => "1/4 beat",
+            Snap::ThirdBeat => "1/3 beat",
             Snap::HalfBeat => "Half beat",
             Snap::Beat => "Beat",
             Snap::Bar => "Bar",
@@ -113,9 +127,17 @@ impl Snap {
     /// The ticks between its lines, where `auto` is the editor's own grid and `beat` and `bar` the
     /// signature's in force.
     pub fn cell(self, auto: u32, beat: u32, bar: u32) -> u32 {
+        let step = loopcraft_project::STEP;
         match self {
             Snap::Auto => auto,
-            Snap::Step => loopcraft_project::STEP,
+            Snap::SixthStep => (step / 6).max(1),
+            Snap::QuarterStep => (step / 4).max(1),
+            Snap::ThirdStep => (step / 3).max(1),
+            Snap::HalfStep => (step / 2).max(1),
+            Snap::Step => step,
+            Snap::SixthBeat => (beat / 6).max(1),
+            Snap::QuarterBeat => (beat / 4).max(1),
+            Snap::ThirdBeat => (beat / 3).max(1),
             Snap::HalfBeat => (beat / 2).max(1),
             Snap::Beat => beat,
             Snap::Bar => bar.max(1),
@@ -130,7 +152,14 @@ impl Snap {
             Snap::HalfBeat => Snap::Beat,
             Snap::Beat => Snap::Bar,
             Snap::Bar => Snap::None,
-            Snap::None => Snap::Auto,
+            Snap::None => Snap::SixthStep,
+            Snap::SixthStep => Snap::QuarterStep,
+            Snap::QuarterStep => Snap::ThirdStep,
+            Snap::ThirdStep => Snap::HalfStep,
+            Snap::HalfStep => Snap::SixthBeat,
+            Snap::SixthBeat => Snap::QuarterBeat,
+            Snap::QuarterBeat => Snap::ThirdBeat,
+            Snap::ThirdBeat => Snap::Auto,
         }
     }
 }
