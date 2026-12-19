@@ -95,5 +95,3 @@ Install **jaM.** directly through [prisM. Suite](https://github.com/MOzcelik14/p
 **jaM.** is based on [LoopCraft](https://github.com/storytold/loopcraft) and is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 Copyright (c) 2026 ArtCraft Team and the LoopCraft contributors, and `jaM.` / `prisM. Suite` contributors. Required notices are preserved in [NOTICE](NOTICE) and asset/translation credits in [ATTRIBUTION.md](ATTRIBUTION.md).
-
-Upstream ArtCraft trademarked brand assets (`docs/brand/`) have been removed from this fork in accordance with their trademark license terms.
