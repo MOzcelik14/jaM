@@ -379,3 +379,84 @@ menu	Macros	Makrolar
 	Noise & Tone	Gürültü ve Ton
 	Equalizer	Ekolayzır
 	Compressor	Kompresör
+	ARR	DÜZ
+	Add a channel	Kanal ekle
+	Add a channel to edit its notes	Notalarını düzenlemek için bir kanal ekleyin
+	Add folder…	Klasör ekle…
+	Also look in	Şurada da ara
+	Answer	Yanıt
+	Audio load	Ses yükü
+	Automate a parameter…	Parametre otomasyonu oluştur…
+	Automation clip: click to select it, then click the grid to place it; right-click to delete	Otomasyon klibi: seçmek için tıklayın, yerleştirmek için ızgaraya tıklayın; silmek için sağ tıklayın
+	Backups, newest first	Yedekler, en yeniden eskiye
+	Browser options: which tab shows, collapse all, back, add a folder	Tarayıcı seçenekleri: sekme seçimi, tümünü daralt, geri, klasör ekle
+	Built-in	Yerleşik
+	Built-in (★ listed first)	Yerleşik (★ en üstte)
+	CHANNEL	KANAL
+	Channel: click to choose the channel whose notes start the envelope (with Trigger set to Channel), right-click to automate or link a controller	Kanal: zarfı başlatacak notaların kanalını seçmek için tıklayın; otomasyon veya denetleyici bağlamak için sağ tıklayın
+	Clear the search (Esc)	Aramayı temizle (Esc)
+	Click beside the picker to close it (Esc)	Kapatmak için seçicinin dışına tıklayın (Esc)
+	Click for the next choice, right-click for the previous	Sonraki seçenek için sol tık, önceki için sağ tık
+	Click for the next: every part of the file merged, or one track or channel of it	Sonraki için tıklayın: dosyanın tüm bölümleri birleşik veya tek bir iz/kanal
+	Click to edit these notes in the piano roll	Bu notaları piyano rulosunda düzenlemek için tıklayın
+	Click to put the cursor there, drag to scrub; right-click a marker to remove it	İmleci koymak için tıklayın, kaydırmak için sürükleyin; işaretçiyi silmek için sağ tıklayın
+	Clip menu: mute, duplicate, slice, make unique, group, consolidate to audio, select alike; an audio clip's gain, fades, pitch and stretch, crossfade, chop and strip silence	Klip menüsü: sessize al, çoğalt, kes, benzersiz yap, grupla, sese dönüştür, benzerlerini seç; ses klibi kazanç, solma, perde/esnetme ve sessizlik temizleme
+	Collapse all: close every open folder	Tümünü daralt: açık klasörlerin hepsini kapat
+	Editor shown	Düzenleyici açık
+	Empty slot: click to add an effect, or to paste the one copied	Boş yuva: efekt eklemek veya kopyalananı yapıştırmak için tıklayın
+	Every audio file of	Tüm ses dosyaları:
+	Export score as MIDI…	Partisyonu MIDI olarak dışa aktar…
+	Finding the sweep in what was heard…	Duyulan seste tarama aranıyor…
+	Graph: click or drag across the bars to set each step's value	Grafik: her adımın değerini ayarlamak için çubuklara tıklayın veya sürükleyin
+	How hard a key is struck at the selected point: its neighbours hold it there	Seçili noktada tuşa basılma şiddeti
+	Input channels	Giriş kanalları
+	Installed	Yüklü
+	Installed (CLAP and VST3)	Yüklü (CLAP ve VST3)
+	Keyboard: press to hear a note	Klavye: bir nota duymak için basın
+	LINK TO…	BAĞLA…
+	List this plugin first	Bu eklentiyi en üstte göster
+	Listening for the sweep…	Tarama dinleniyor…
+	Lit once the input has clipped: turn the input down. Click to put it out	Giriş tepeyi aştığında yanar: giriş seviyesini düşürün. Söndürmek için tıklayın
+	Make an automation clip of one of the plugin's parameters	Eklentinin parametrelerinden biri için otomasyon klibi oluştur
+	Markers	İşaretçiler
+	No installed plugins were found yet.	Henüz yüklü eklenti bulunamadı.
+	No instrument or effect has that in its name.	Adında bu ifade geçen enstrüman veya efekt yok.
+	No parameters to automate	Otomasyon yapılabilecek parametre yok
+	Open instrument	Enstrümanı aç
+	PRESETS	HAZIR AYARLAR
+	Play the selection, or from the cursor on	Seçimi veya imleçten sonrasını çal
+	Plays	Çalınan
+	Presets: click to choose one, or to save these settings as your own	Hazır ayarlar: seçmek veya ayarlarınızı kaydetmek için tıklayın
+	Press the keys…	Tuşlara basın…
+	Rate	Hız
+	Recording	Kayıt
+	Redo: nothing undone	Yinele: geri alınan işlem yok
+	Rename pattern	Deseni yeniden adlandır
+	Rendering	İşleniyor
+	Rescan	Yeniden tara
+	Sample	Örnek
+	Selected	Seçili
+	Selected file	Seçili dosya
+	Show the plugin's own editor, where its controls are	Eklentinin kendi kontrol penceresini göster
+	Slide	Kaydır
+	Snap	Hizala
+	Step: click or drag across to switch on, with the right button to switch off	Adım: açmak için sol tık/sürükle, kapatmak için sağ tık/sürükle
+	Stop looking in this folder	Bu klasörde aramayı durdur
+	Stop playing	Oynatmayı durdur
+	Stretch mode: drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)	Esnetme kipi: ses klibinin kenarını kırpmak yerine esnetmek için sürükleyin (veya Shift basılı tutun)
+	Struck	Vuruş
+	Sync	Eşzamanla
+	Tempo and time signature: right-click to add a signature or a tempo change here, or to edit the tempo curve	Tempo ve ölçü: buraya ölçü/tempo değişimi eklemek veya tempo eğrisini düzenlemek için sağ tıklayın
+	The pad's sample: drag its start (S) or its end (E); click to load an audio file	Padin örneği: başlangıç (S) veya bitişi (E) sürükleyin; ses dosyası yüklemek için tıklayın
+	The pencil: zoomed in until the samples show, drag over the waveform to draw them; Repair smooths a short selection	Kalem: örnekler görünene kadar yaklaştırıldığında dalga formunu çizmek için sürükleyin; Onar kısa seçimi yumuşatır
+	The playlist has no clips to launch yet	Oynatma listesinde henüz başlatılacak klip yok
+	Track group: double-click to rename, right-click for its menu	İz grubu: yeniden adlandırmak için çift tıklayın, menü için sağ tıklayın
+	Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move	İz menüsü: adlandır, renk, sessiz, solo, kilitle, dondur, yükseklik, mikser kanalı, ekle, sil, taşı
+	Track: double-click (or Enter) to rename, right-click for its menu	İz: yeniden adlandırmak için çift tıklayın (veya Enter), menü için sağ tıklayın
+	Unmute	Sesi aç
+	What the browser lists and searches	Tarayıcının listelediği ve aradığı öğeler
+	What the lane's stems edit, and the tools that shape it: an LFO, scaling	Şeridin düzenlediği parametre ve şekillendirme araçları: LFO, ölçekleme
+	Zoom to pattern	Desene yakınlaştır
+	Contributor credits unavailable	Katkıda bulunanlar bilgisi kullanılamıyor
+	Save your work and stop running tasks before installing an update.	Güncellemeyi kurmadan önce çalışmanızı kaydedin ve çalışan görevleri durdurun.
+	Use Releases or your package manager to update this installation.	Bu kurulumu güncellemek için Releases sayfasını veya paket yöneticinizi kullanın.

@@ -329,6 +329,7 @@ pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
 
 /// A section's header in a menu: 12 px lettering, dim, lined up with the labels.
 pub fn menu_header(ui: &mut Ui, text: &str) {
+    let text = crate::i18n::tr(text);
     let (rect, _) = ui.allocate_at_least(vec2(MENU_LABEL_X + 60.0, 18.0), Sense::hover());
     ui.painter().text(rect.left_center() + vec2(MENU_LABEL_X, 1.0), Align2::LEFT_CENTER, text, font(12.0), t::TEXT_DIM());
 }
