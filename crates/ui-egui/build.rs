@@ -5,6 +5,8 @@
 //! never a Cargo dependency (craftrules standards/fonts.md); release builds set
 //! `CRAFT_FONTS_REQUIRED=1`. The web build embeds none: it has a size budget.
 
+mod i18n_build;
+
 /// The faces for names in other scripts, in fallback order: Japanese before Chinese, so shared Han
 /// characters take Japanese forms.
 const FAMILIES: &[&str] = &[
@@ -22,6 +24,7 @@ const FAMILIES: &[&str] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    i18n_build::embed();
     if craft_fonts_build::target_is_wasm() {
         // The web build embeds none (size budget), even when CRAFT_FONTS_REQUIRED=1 is set for desktop CI.
         let Some(out_dir) = std::env::var_os("OUT_DIR") else {

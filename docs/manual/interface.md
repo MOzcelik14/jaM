@@ -188,7 +188,7 @@ The Options menu opens the settings window on one of five tabs.
 |---|---|
 | Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
 | MIDI | Input ports to listen to, the output port, **Rescan devices** |
-| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** (interface scale, high contrast and reduce motion can each follow the system: see [Seeing](#seeing)) |
+| General | **Language** (**System language** follows the operating system; falls back to English when a build has no `craft-i18n` catalogs or a string is not yet translated), interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** (interface scale, high contrast and reduce motion can each follow the system: see [Seeing](#seeing)) |
 | Keyboard | Every command with its shortcut |
 | Theme | Charcoal, Dark, Light |
 
@@ -403,4 +403,4 @@ move further. …". Moving the cursor on lets that go.
   joined: the interface does not lay out right-to-left text yet.
 - The web version has no fonts for other scripts: names in them show as boxes there.
 - Device changes were not tested on hardware for this manual.
-- No localisation: the interface is in English.
+- Partial localisation: Turkish (`tr`) is available for the main menus, settings, panel titles and welcome window (missing strings and builds without `craft-i18n` catalogs fall back to English); the rest of the interface is in English.

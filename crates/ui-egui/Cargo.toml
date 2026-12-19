@@ -29,9 +29,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 craft-quit = { workspace = true }
 craft-window = { workspace = true }
 craft-fonts-build = { workspace = true }
+craft-i18n = { workspace = true }
 
 [build-dependencies]
 craft-fonts-build = { workspace = true }
+craft-i18n = { workspace = true }
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
