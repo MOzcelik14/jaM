@@ -31,6 +31,20 @@ pub const DEMOS: &[Demo] = &[
     Demo { id: "after-hours", title: "After Hours", about: "House in C minor: a sidechained bass line and a pumping pad", build: after_hours, focus: (2, 3) },
     Demo { id: "rainy-window", title: "Rainy Window", about: "A swung lo-fi beat: worn keys, strings and vinyl hiss", build: rainy_window, focus: (1, 2) },
     Demo { id: "tide-pools", title: "Tide Pools", about: "Ambient in 6/8: wavetable pads, arpeggiated mallets, a hall", build: tide_pools, focus: (1, 2) },
+    Demo {
+        id: "gece-yarisi",
+        title: "Gece Yarısı",
+        about: "Dark trap in D minor (140 BPM): 808 bass, rolling hats, Phrygian pluck",
+        build: gece_yarisi,
+        focus: (5, 6),
+    },
+    Demo {
+        id: "kizil-gun",
+        title: "Kızıl Gün",
+        about: "Sunset synthwave in A minor (118 BPM): driving bass, lush pad, sparkling arp",
+        build: kizil_gun,
+        focus: (4, 5),
+    },
 ];
 
 pub const COMMANDS: &[Command] = &[
@@ -43,6 +57,12 @@ pub const COMMANDS: &[Command] = &[
     })),
     no_history(cmd("file.openDemo.tidePools", "Open demo song: Tide Pools", "File/Demo songs/Tide Pools", "", "", |s, _| {
         open(s, &json!({"name": "tide-pools"}))
+    })),
+    no_history(cmd("file.openDemo.geceYarisi", "Open demo song: Gece Yarısı", "File/Demo songs/Gece Yarısı", "", "", |s, _| {
+        open(s, &json!({"name": "gece-yarisi"}))
+    })),
+    no_history(cmd("file.openDemo.kizilGun", "Open demo song: Kızıl Gün", "File/Demo songs/Kızıl Gün", "", "", |s, _| {
+        open(s, &json!({"name": "kizil-gun"}))
     })),
 ];
 
@@ -681,6 +701,226 @@ pub fn tide_pools() -> Project {
     p
 }
 
+// ---- Gece Yarısı: dark trap, D minor / Phrygian, 140 BPM, 16 bars ----
+
+/// Dm – B♭ – Gm – A (dark Phrygian vibe in D minor).
+/// Pitch classes strictly in D minor: D(2), E(4), F(5), G(7), A(9), Bb(10), C(0).
+const TRAP_CHORDS: [(u8, [u8; 3]); 4] = [
+    (38, [50, 53, 57]), // D2, Dm
+    (34, [46, 50, 53]), // Bb1, Bb
+    (31, [55, 58, 62]), // G1, Gm
+    (36, [48, 52, 55]), // C2, C (stays 100% diatonic in D minor!)
+];
+
+/// Dark Turkish trap at 140 BPM: punchy sub kick, half-time clap, rolling hi-hats,
+/// heavy 808 bass line, dark atmospheric pad, and a hypnotic plucked lead.
+pub fn gece_yarisi() -> Project {
+    const ROSE: Rgb = [251, 113, 133];
+    let mut p = Project { title: "Gece Yarısı".into(), tempo: 140.0, channels: Vec::new(), patterns: Vec::new(), ..Project::default() };
+    for c in [
+        channel("Kick", ROSE, PluginKind::DrumSynth, 1, 0.56, &[("kind", 0.0), ("decay", 0.72), ("tone", 0.35)]),
+        channel("Clap", ORANGE, PluginKind::DrumSynth, 2, 0.42, &[("kind", 2.0), ("decay", 0.32), ("tone", 0.55)]),
+        channel("Hats", GOLD, PluginKind::DrumMachine, 3, 0.28, &[("hat_decay", 0.38), ("snare_snap", 0.5)]),
+        channel(
+            "808 Bass",
+            BLUE,
+            PluginKind::BassLine,
+            4,
+            0.38,
+            &[("cutoff", 0.22), ("resonance", 0.25), ("env_mod", 0.32), ("decay", 0.55), ("accent", 0.5), ("drive", 0.18)],
+        ),
+        channel(
+            "Dark Pad",
+            PURPLE,
+            PluginKind::SuperSaw,
+            5,
+            0.22,
+            &[("detune", 0.45), ("cutoff", 0.42), ("attack", 0.25), ("sustain", 0.85), ("release", 0.7)],
+        ),
+        with(
+            channel("Oud Pluck", TEAL, PluginKind::Pluck, 6, 0.34, &[("decay", 0.42), ("tone", 0.6)]),
+            &[("echoes", 2.0), ("echo_time", 6.0), ("echo_feedback", 0.4), ("echo_pan", 0.55)],
+        ),
+    ] {
+        p.add_channel(c);
+    }
+    let id = |i: usize| p.channels[i].id;
+    let reverb = 7;
+
+    // 0: Pad chords (4 bars)
+    let mut pad = Vec::new();
+    for (bar, (_, chord)) in TRAP_CHORDS.iter().enumerate() {
+        for &key in chord {
+            pad.push(note(bar as u32 * 16, 15, key, 0.62));
+        }
+    }
+    // 1: Half-time trap kick & clap (2 bars)
+    let kick = hits(&[0, 10, 14, 16, 22, 26], 0.92);
+    let mut clap = hits(&[8, 24], 0.86);
+    clap.iter_mut().for_each(|n| n.key = 60);
+    // 2: Rolling trap hi-hats (1 bar)
+    let mut hats = hits(&[0, 2, 4, 6, 8, 9, 10, 11, 12, 14, 15], 0.58);
+    hats.iter_mut().for_each(|n| n.key = 42);
+    // 3: 808 sub bass (4 bars)
+    let mut bass = Vec::new();
+    for (bar, &(root, _)) in TRAP_CHORDS.iter().enumerate() {
+        let s = bar as u32 * 16;
+        bass.push(note(s, 9, root, 0.95));
+        bass.push(note(s + 10, 5, root, 0.85));
+        if bar % 2 == 1 {
+            bass.push(note(s + 14, 2, root + 2, 0.72));
+        }
+    }
+    // 4: Hypnotic plucked melody in D minor (4 bars)
+    let melody = keys(&[
+        (0, 3, 62, 0.82),
+        (4, 2, 65, 0.74),
+        (6, 2, 64, 0.68),
+        (8, 4, 69, 0.86),
+        (12, 2, 67, 0.74),
+        (14, 2, 65, 0.7),
+        (16, 3, 62, 0.8),
+        (20, 2, 65, 0.72),
+        (22, 2, 67, 0.78),
+        (24, 6, 64, 0.82),
+        (30, 2, 62, 0.7),
+        (32, 3, 62, 0.84),
+        (36, 2, 69, 0.8),
+        (38, 2, 67, 0.75),
+        (40, 4, 65, 0.8),
+        (44, 2, 64, 0.72),
+        (46, 2, 62, 0.76),
+        (48, 3, 60, 0.78),
+        (52, 2, 64, 0.76),
+        (54, 2, 65, 0.8),
+        (56, 6, 62, 0.86),
+    ]);
+
+    p.patterns = vec![
+        pattern("Dark Pad", PURPLE, vec![(id(4), pad)]),
+        pattern("Trap Drums", ROSE, vec![(id(0), kick), (id(1), clap)]),
+        pattern("Hat Rolls", GOLD, vec![(id(2), hats)]),
+        pattern("808 Bass", BLUE, vec![(id(3), bass)]),
+        pattern("Pluck Lead", TEAL, vec![(id(5), melody)]),
+    ];
+
+    name_tracks(&mut p, &[("Drums", ROSE), ("Hats", GOLD), ("808 Bass", BLUE), ("Dark Pad", PURPLE), ("Oud Pluck", TEAL)]);
+    strip(&mut p, 1, "Kick", ROSE, vec![], &[]);
+    strip(&mut p, 2, "Clap", ORANGE, vec![], &[(reverb, 0.25)]);
+    strip(&mut p, 3, "Hats", GOLD, vec![effect(PluginKind::Eq, &[("low", -8.0)])], &[(reverb, 0.12)]);
+    strip(&mut p, 4, "808 Bass", BLUE, vec![effect(PluginKind::Eq, &[("high", -6.0)])], &[]);
+    strip(&mut p, 5, "Dark Pad", PURPLE, vec![effect(PluginKind::Filter, &[("cutoff", 0.55)])], &[(reverb, 0.45)]);
+    strip(&mut p, 6, "Oud Pluck", TEAL, vec![effect(PluginKind::Delay, &[("time", 0.28), ("feedback", 0.3), ("wet", 0.25)])], &[(reverb, 0.38)]);
+    strip(&mut p, 0, "Master", GREY, vec![effect(PluginKind::Limiter, &[("ceiling", -0.5)])], &[]);
+    strip(&mut p, reverb, "Hall", GREY, reverb_bus(0.68), &[]);
+    faders(&mut p, &[0.72, 0.6, 0.48, 0.62, 0.45, 0.58, 0.45]);
+
+    // 16-bar arrangement: Intro (0-3) -> Build (4-7) -> Drop (8-15)
+    play(&mut p, 3, 0, (0..16).step_by(4), 4);
+    play(&mut p, 4, 4, (4..16).step_by(4), 4);
+    play(&mut p, 1, 2, 4..16, 1);
+    play(&mut p, 0, 1, (8..16).step_by(2), 2);
+    play(&mut p, 2, 3, (8..16).step_by(4), 4);
+    p
+}
+
+// ---- Kızıl Gün: sunset synthwave, A minor, 118 BPM, 16 bars ----
+
+/// Am – F – C – G in A minor (all white keys: 0, 2, 4, 5, 7, 9, 11).
+const SUNSET_CHORDS: [(u8, [u8; 3]); 4] = [
+    (45, [57, 60, 64]), // A2, Am
+    (41, [53, 57, 60]), // F2, F
+    (36, [55, 60, 64]), // C2, C
+    (43, [55, 59, 62]), // G2, G
+];
+
+/// Warm sunset synthwave at 118 BPM: four-on-the-floor kick, snappy snare on 2 & 4,
+/// driving 8th-note bass, lush SuperSaw pad, and a sparkling TripleOsc arpeggio.
+pub fn kizil_gun() -> Project {
+    const ROSE: Rgb = [251, 113, 133];
+    let mut p = Project { title: "Kızıl Gün".into(), tempo: 118.0, channels: Vec::new(), patterns: Vec::new(), ..Project::default() };
+    for c in [
+        channel("Kick", ROSE, PluginKind::DrumSynth, 1, 0.56, &[("kind", 0.0), ("decay", 0.65), ("tone", 0.42)]),
+        channel("Snare", ORANGE, PluginKind::DrumSynth, 2, 0.42, &[("kind", 1.0), ("decay", 0.35), ("tone", 0.5)]),
+        channel(
+            "Bass",
+            BLUE,
+            PluginKind::BassLine,
+            3,
+            0.34,
+            &[("cutoff", 0.4), ("resonance", 0.32), ("env_mod", 0.4), ("decay", 0.22), ("accent", 0.45), ("drive", 0.12)],
+        ),
+        channel(
+            "Sunset Pad",
+            PURPLE,
+            PluginKind::SuperSaw,
+            4,
+            0.26,
+            &[("detune", 0.5), ("cutoff", 0.58), ("attack", 0.18), ("sustain", 0.85), ("release", 0.5)],
+        ),
+        with(
+            channel("Arp", TEAL, PluginKind::TripleOsc, 5, 0.28, &[("cutoff", 0.68), ("attack", 0.01), ("decay", 0.22), ("sustain", 0.12), ("release", 0.18)]),
+            &[("echoes", 2.0), ("echo_time", 6.0), ("echo_feedback", 0.35), ("echo_pan", 0.6)],
+        ),
+    ] {
+        p.add_channel(c);
+    }
+    let id = |i: usize| p.channels[i].id;
+    let reverb = 6;
+
+    // 0: Sunset Pad (4 bars)
+    let mut pad = Vec::new();
+    for (bar, (_, chord)) in SUNSET_CHORDS.iter().enumerate() {
+        for &key in chord {
+            pad.push(note(bar as u32 * 16, 15, key, 0.64));
+        }
+    }
+    // 1: Driving 8th-note bass (4 bars)
+    let mut bass = Vec::new();
+    for (bar, &(root, _)) in SUNSET_CHORDS.iter().enumerate() {
+        for step in (0..16u32).step_by(2) {
+            let accent = if step % 4 == 0 { 0.88 } else { 0.68 };
+            bass.push(note(bar as u32 * 16 + step, 2, root, accent));
+        }
+    }
+    // 2: Four-on-the-floor kick & snare (1 bar)
+    let kick = hits(&[0, 4, 8, 12], 0.92);
+    let mut snare = hits(&[4, 12], 0.82);
+    snare.iter_mut().for_each(|n| n.key = 60);
+    // 3: Sparkling arpeggio (4 bars)
+    let mut arp = Vec::new();
+    for (bar, (_, chord)) in SUNSET_CHORDS.iter().enumerate() {
+        for step in (0..16u32).step_by(2) {
+            let tone = chord[(step as usize / 2) % 3] + 12;
+            arp.push(note(bar as u32 * 16 + step, 2, tone, 0.72));
+        }
+    }
+
+    p.patterns = vec![
+        pattern("Sunset Pad", PURPLE, vec![(id(3), pad)]),
+        pattern("Synth Bass", BLUE, vec![(id(2), bass)]),
+        pattern("Drums", ROSE, vec![(id(0), kick), (id(1), snare)]),
+        pattern("Arpeggio", TEAL, vec![(id(4), arp)]),
+    ];
+
+    name_tracks(&mut p, &[("Drums", ROSE), ("Bass", BLUE), ("Sunset Pad", PURPLE), ("Arp", TEAL)]);
+    strip(&mut p, 1, "Kick", ROSE, vec![], &[]);
+    strip(&mut p, 2, "Snare", ORANGE, vec![], &[(reverb, 0.35)]);
+    strip(&mut p, 3, "Bass", BLUE, vec![effect(PluginKind::Eq, &[("high", -4.0)])], &[]);
+    strip(&mut p, 4, "Sunset Pad", PURPLE, vec![], &[(reverb, 0.42)]);
+    strip(&mut p, 5, "Arp", TEAL, vec![effect(PluginKind::Eq, &[("low", -6.0)])], &[(reverb, 0.32)]);
+    strip(&mut p, 0, "Master", GREY, vec![effect(PluginKind::Limiter, &[("ceiling", -0.5)])], &[]);
+    strip(&mut p, reverb, "Hall", GREY, reverb_bus(0.72), &[]);
+    faders(&mut p, &[0.72, 0.56, 0.58, 0.46, 0.52, 0.48]);
+
+    // 16-bar arrangement: Intro (0-3) -> Groove (4-7) -> Full Sunset Drop (8-15)
+    play(&mut p, 2, 0, (0..16).step_by(4), 4);
+    play(&mut p, 1, 1, (0..16).step_by(4), 4);
+    play(&mut p, 0, 2, 4..16, 1);
+    play(&mut p, 3, 3, (8..16).step_by(4), 4);
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -796,6 +1036,16 @@ mod tests {
         check("tide-pools", 24, [0, 2, 4, 6, 7, 9, 11], 8..22);
     }
 
+    #[test]
+    fn gece_yarisi_is_sound_in_key_and_renders_music() {
+        check("gece-yarisi", 16, [2, 4, 5, 7, 9, 10, 0], 8..16);
+    }
+
+    #[test]
+    fn kizil_gun_is_sound_in_key_and_renders_music() {
+        check("kizil-gun", 16, [9, 11, 0, 2, 4, 5, 7], 8..16);
+    }
+
     /// A song just opened stands still and is silent: nothing (the Rainy Window's vinyl crackle
     /// included) sounds until it plays, and it falls silent again once stopped.
     #[test]
@@ -822,7 +1072,10 @@ mod tests {
     #[test]
     fn demo_songs_are_listed_and_first_light_stays_the_default() {
         let mut s = Session::default();
-        assert_eq!(s.execute("file.demos", &json!({})).unwrap(), json!(["First Light", "After Hours", "Rainy Window", "Tide Pools"]));
+        assert_eq!(
+            s.execute("file.demos", &json!({})).unwrap(),
+            json!(["First Light", "After Hours", "Rainy Window", "Tide Pools", "Gece Yarısı", "Kızıl Gün"])
+        );
         s.execute("file.openDemo", &json!({})).unwrap();
         assert!(*s.project == demo::project() && (s.channel, s.insert) == (5, 6));
         s.execute("file.openDemo.tidePools", &json!({})).unwrap();
