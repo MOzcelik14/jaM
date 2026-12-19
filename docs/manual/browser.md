@@ -31,9 +31,18 @@ folders and removes them. The browser shows audio files, SoundFonts and MIDI fil
 
 ![The Files tab with one folder open and the right-click menu of a sound](images/browser-files.png)
 
-- Click a sound to hear it.
+- Click a sound to hear it. Click a MIDI file to hear its notes, at the file's timing, played by a
+  plain preview tone: nothing is added to the project until you open it (right-click ▸ **Import**,
+  or a double-click), which offers the [import choices](files.md#import). Clicking another file
+  stops the one playing. The hint bar flags a partial MIDI preview when the five-minute window,
+  20,000-note limit or one-second limit on held notes affects playback. Hover over the hint bar
+  to read the full warning.
 - Right-click it for **Preview**, **Load into selected channel**, **Add as new channel**,
-  **Add to favourites** and **Show in file manager**.
+  **Add to favourites** and **Show in file manager**. A file found by a search, a tag or in the
+  favourites also has **Open containing folder**: the search and the tags are cleared, its folder
+  opens in the tree with the file selected and in view, and the sounds beside it are a click away.
+  If a tagged or favourite file is more than eight folders below your nearest added folder, add its
+  containing folder with **Add a folder…** on the FILES tab and try again.
 - Right-click a folder to **Rescan** it, or to **Process…** its audio files: trim, mix to mono,
   convert or normalise every one into another folder ([audio editor](audio-editor.md#processing-a-folder)).
 
@@ -73,6 +82,8 @@ matches in the project, the plugins and your folders. <kbd>Esc</kbd> or the cros
 | A sound, a pattern or an automation clip | A playlist track's header (its name or anywhere else on it) | The same, on that track at the playhead (in pattern mode, at the start of the song) |
 | An instrument | The rack | A new channel |
 | An effect | A mixer strip | The effect in that track's next free slot |
+| An effect | A linked playlist track's header | The effect in the linked mixer insert's next free slot |
+| An effect | An unlinked track header or the playlist grid | The project stays unchanged |
 | A MIDI file | The rack or the playlist grid | A channel for each of its tracks, with their patterns and clips (the project keeps its tempo) |
 | A MIDI file | The piano roll's grid | Its notes for the channel shown, in the pattern shown, from the snap line at or before the pointer; a file of more than one import part asks which |
 | A pattern (PROJECT tab) | The piano roll's grid | Its notes for the channel shown, pasted into the pattern shown with its start on the snap line at or before the pointer (a pattern with none for that channel cannot be dropped) |
