@@ -289,3 +289,15 @@ fn no_setting_makes_a_pad_anything_but_finite_and_bounded() {
         }
     }
 }
+
+#[test]
+fn a_pad_with_a_mixer_override_routes_to_its_own_insert() {
+    let bank = levels(100);
+    let mut ch = kit(2, &[]);
+    ch.insert = 1;
+    assert!(ch.plugin.set(dp::OUT + 1, 2.0));
+    let pad0 = Voice::new(0, &ch, &bank, None, SR as f32, dp::key_of(0), 1.0, 0.0, 0, 1.0, 0.0).unwrap();
+    let pad1 = Voice::new(0, &ch, &bank, None, SR as f32, dp::key_of(1), 1.0, 0.0, 0, 1.0, 0.0).unwrap();
+    assert_eq!(pad0.insert, None);
+    assert_eq!(pad1.insert, Some(2));
+}
