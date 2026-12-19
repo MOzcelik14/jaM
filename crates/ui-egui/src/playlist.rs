@@ -2204,6 +2204,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // right-button drag holds the delete tool for as long as it lasts.
     if let Some(pos) = app.playlist.sweep.at() {
         widgets::tool_cursor(ui, pos, Tool::Delete);
+    } else if matches!(app.playlist.drag, Some(Drag::Resize { .. } | Drag::Stretch { .. })) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     } else if let Some(pos) = resp.hover_pos() {
         match clip_at(pos).filter(|_| matches!(tool, Tool::Draw | Tool::Select)) {
             Some((_, cr, _)) => {
