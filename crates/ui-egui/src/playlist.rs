@@ -1919,7 +1919,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         let Some(i) = now_at(i) else { continue };
-        let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged_by(PointerButton::Primary) || resp.double_clicked()) else { continue };
+        let held = resp.dragged_by(PointerButton::Primary);
+        let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || held || resp.double_clicked()) else { continue };
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         // The level it is at, over the handle.
         let said = g.layout_no_wrap(format!("{gain:+.1} dB"), font(9.5), t::TEXT());
@@ -1929,11 +1930,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.drag_started_by(PointerButton::Primary) {
             app.playlist.gain_grab = gain;
         }
-        let dragged = resp
-            .interact_pointer_pos()
-            .filter(|_| resp.dragged_by(PointerButton::Primary))
-            .zip(ui.input(|i| i.pointer.press_origin()))
-            .map(|(at, from)| at.y - from.y);
+        let dragged = resp.interact_pointer_pos().filter(|_| held).zip(ui.input(|i| i.pointer.press_origin())).map(|(at, from)| at.y - from.y);
         let to = match dragged {
             _ if resp.double_clicked() => 0.0,
             Some(dy) => ((app.playlist.gain_grab - dy * GAIN_PER_PX) * 10.0).round() / 10.0,
@@ -2670,18 +2667,20 @@ mod tests {
         let from = grid.left_top() + vec2(300.0, 100.0);
         let button = |pressed, pos, modifiers| egui::Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers };
         let heights = |rig: &crate::rig::Rig| rig.app().session.project.tracks.iter().map(|t| t.height).collect::<Vec<_>>();
-        // Moving onto the grid and pressing in one frame pans nothing.
-        rig.h.event(egui::Event::PointerMoved(from));
-        rig.h.event(button(true, from, Modifiers::NONE));
+        // Moving up and left and pressing in one frame pans nothing. (The harness gives each queued
+        // event a frame of its own, so events that share one go straight into its input.)
+        rig.h.event(egui::Event::PointerMoved(from + vec2(60.0, 40.0)));
         rig.h.run_steps(1);
-        assert_eq!(rig.app().playlist.scroll_y, 0.0, "the move before the press is not part of the drag");
+        let view = (rig.app().playlist.scroll, rig.app().playlist.scroll_y);
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(from), button(true, from, Modifiers::NONE)]);
+        rig.h.run_steps(1);
+        assert_eq!((rig.app().playlist.scroll, rig.app().playlist.scroll_y), view, "the move before the press is not part of the drag");
         // Press, move and release arriving in one frame still pan by the move.
         rig.h.event(button(false, from, Modifiers::NONE));
         rig.h.run_steps(2);
         let scroll = rig.app().playlist.scroll;
-        rig.h.event(button(true, from, Modifiers::NONE));
-        rig.h.event(egui::Event::PointerMoved(from - vec2(80.0, 0.0)));
-        rig.h.event(button(false, from - vec2(80.0, 0.0), Modifiers::NONE));
+        let to = from - vec2(80.0, 0.0);
+        rig.h.input_mut().events.extend([button(true, from, Modifiers::NONE), egui::Event::PointerMoved(to), button(false, to, Modifiers::NONE)]);
         rig.h.run_steps(2);
         assert!(rig.app().playlist.scroll > scroll, "a press, move and release in one frame still pans");
         // Ctrl pressed part way through a drag resizes by what moved after it, not by what panned before.
@@ -2693,7 +2692,11 @@ mod tests {
         rig.h.event_modifiers(egui::Event::PointerMoved(from + vec2(0.0, 40.0)), Modifiers::COMMAND);
         rig.h.run_steps(2);
         assert_eq!(heights(&rig), before, "no resize for movement made before Ctrl");
-        rig.h.event_modifiers(button(false, from + vec2(0.0, 40.0), Modifiers::COMMAND), Modifiers::COMMAND);
+        rig.h.event_modifiers(egui::Event::PointerMoved(from + vec2(0.0, 50.0)), Modifiers::COMMAND);
+        rig.h.run_steps(1);
+        let shrunk = before[0] * widgets::drag_zoom(10.0);
+        assert!((heights(&rig)[0] - shrunk).abs() <= 1.0, "resized by the ten points moved with Ctrl held");
+        rig.h.event_modifiers(button(false, from + vec2(0.0, 50.0), Modifiers::COMMAND), Modifiers::COMMAND);
         rig.h.run_steps(2);
     }
 

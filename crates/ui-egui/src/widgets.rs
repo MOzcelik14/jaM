@@ -1460,8 +1460,10 @@ pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect) -> Option<MiddleDrag> {
             _ => {}
         }
     }
-    // A release this window never saw (the button was let go elsewhere) also ends the drag.
-    ended |= !down;
+    // A release this area missed (it was not shown then) ended the drag before this frame.
+    if !down && !ended {
+        state = None;
+    }
     let Some((origin, last, begun)) = state else {
         ui.ctx().data_mut(|d| d.remove_temp::<(Pos2, Pos2, f64)>(held));
         return None;
