@@ -19,7 +19,7 @@ use crate::theme as t;
 use crate::widgets::{self, Icon, LINE, list, text_button};
 use crate::{AudioSettingsHost, Bound, LoopcraftApp, SystemSettingsHost, SystemSight, control};
 
-const SIZE: egui::Vec2 = vec2(480.0, 450.0);
+const SIZE: egui::Vec2 = vec2(480.0, 510.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 124.0;
@@ -1381,6 +1381,26 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let hint = "Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly";
     let setting = ("reduce_motion", "Reduce motion");
     system_toggle(app, ui, "settings.general.reduceMotion", rows.next(ui, setting.1), setting, current, reduce_motion, hint);
+    toggle(
+        app,
+        ui,
+        "settings.general.wheelTweaks",
+        rows.next(ui, "Mouse wheel tweaks"),
+        "wheel_tweaks",
+        current,
+        "Scroll the mouse wheel over a knob or fader to adjust it (Shift: fine)",
+    );
+    let sensitivities: Vec<(String, Value)> = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0].iter().map(|v| (format!("{v}x"), json!(v))).collect();
+    choice(
+        app,
+        ui,
+        "settings.general.wheelSensitivity",
+        rows.next(ui, "Wheel sensitivity"),
+        "wheel_sensitivity",
+        current,
+        &sensitivities,
+        "How fast the mouse wheel adjusts hovered knobs and faders",
+    );
 }
 
 fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {

@@ -511,6 +511,24 @@ pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
 /// A rotary knob over a normalised value: its travel as a dark ring with the value lit along it
 /// (from the middle when its default is the middle, as a pan's is), round a disc with a pointer.
 /// Returns the new value while dragged; double-click resets.
+/// Mouse-wheel delta for tweaking a normalised parameter (`0..=1`), respecting user preferences.
+pub(crate) fn wheel_tweak(app: &LoopcraftApp, ui: &Ui, resp: &Response, value: f32) -> Option<f32> {
+    if !resp.hovered() || resp.dragged() {
+        return None;
+    }
+    let prefs = app.session.prefs();
+    if !prefs.wheel_tweaks {
+        return None;
+    }
+    let (wheel, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift));
+    if wheel == 0.0 {
+        return None;
+    }
+    let fine = if shift { 0.25 } else { 1.0 };
+    let step = (wheel / 120.0) * 0.04 * (prefs.wheel_sensitivity as f32) * fine;
+    Some((value + step).clamp(0.0, 1.0))
+}
+
 pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
     knob_with_direction::<true>(app, ui, id, rect, value, default, hint)
 }
@@ -537,6 +555,9 @@ pub fn knob_with_direction<const CLOCKWISE_INCREASES: bool>(
     }
     if let Some(nudge) = app.focus.nudge(ui, &resp) {
         return Some(nudge.of(value, default));
+    }
+    if let Some(next) = wheel_tweak(app, ui, &resp, value) {
+        return Some(next);
     }
     drag_amount(ui, &resp, 140.0).map(|d| (if CLOCKWISE_INCREASES { value + d } else { value - d }).clamp(0.0, 1.0))
 }
