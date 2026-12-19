@@ -36,13 +36,13 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           mkdir -p dist/stage
-          cp target/release/loopcraft dist/stage/loopcraft
-          chmod +x dist/stage/loopcraft
-          tar -czf "dist/loopcraft-${VER}-linux-x86_64.tar.gz" -C dist/stage loopcraft
+          cp target/release/loopcraft dist/stage/jam
+          chmod +x dist/stage/jam
+          tar -czf "dist/jam-${VER}-linux-x86_64.tar.gz" -C dist/stage jam
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
-          path: dist/loopcraft-*.tar.gz
+          path: dist/jam-*.tar.gz
 
   build-windows:
     name: Build Windows x86_64
@@ -60,12 +60,12 @@ jobs:
         run: |
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
-          Copy-Item target/release/loopcraft.exe dist/stage/loopcraft.exe
-          Compress-Archive -Path dist/stage/loopcraft.exe -DestinationPath "dist/loopcraft-${ver}-windows-x86_64.zip" -Force
+          Copy-Item target/release/loopcraft.exe dist/stage/jam.exe
+          Compress-Archive -Path dist/stage/jam.exe -DestinationPath "dist/jam-${ver}-windows-x86_64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
-          path: dist/loopcraft-*.zip
+          path: dist/jam-*.zip
 
   release:
     name: Publish GitHub Release
@@ -80,12 +80,12 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
-          sha256sum loopcraft-* > SHA256SUMS.txt
+          sha256sum jam-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/loopcraft-*
+            dist/jam-*
             dist/SHA256SUMS.txt
           generate_release_notes: true
