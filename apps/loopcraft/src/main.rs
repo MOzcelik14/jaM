@@ -44,9 +44,9 @@ fn custom_chrome() -> bool {
 fn pick_file(dialog: FileDialog) -> Option<String> {
     let audio = loopcraft_audiofile::EXTENSIONS;
     let picked = match dialog {
-        FileDialog::Open => rfd::FileDialog::new().add_filter("LoopCraft project", &[PROJECT_EXTENSION]).pick_file(),
+        FileDialog::Open => rfd::FileDialog::new().add_filter("jaM. project", &[PROJECT_EXTENSION]).pick_file(),
         FileDialog::Save => {
-            rfd::FileDialog::new().add_filter("LoopCraft project", &[PROJECT_EXTENSION]).set_file_name(format!("untitled.{PROJECT_EXTENSION}")).save_file()
+            rfd::FileDialog::new().add_filter("jaM. project", &[PROJECT_EXTENSION]).set_file_name(format!("untitled.{PROJECT_EXTENSION}")).save_file()
         }
         FileDialog::ExportWav => rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name("song.wav").save_file(),
         FileDialog::ImportAudio => rfd::FileDialog::new().add_filter("Audio", audio).add_filter("SoundFont", &["sf2"]).pick_file(),
@@ -157,7 +157,7 @@ fn main() -> eframe::Result {
             if interactive {
                 rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
-                    .set_title("LoopCraft cannot start")
+                    .set_title("jaM. cannot start")
                     .set_description(launch_profile::failure_message(&error))
                     .set_buttons(rfd::MessageButtons::Ok)
                     .show();
@@ -221,7 +221,7 @@ fn main() -> eframe::Result {
     let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone()).with_clock(clock.clone());
 
     let chrome = custom_chrome();
-    let app_title = if nightly { "LoopCraft Nightly" } else { "LoopCraft" };
+    let app_title = if nightly { "jaM. Nightly" } else { "jaM." };
     let app_id = if nightly { build_flavor::NIGHTLY_APP_ID } else { build_flavor::APP_ID };
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

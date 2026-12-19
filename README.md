@@ -1,41 +1,18 @@
-<p align="center">
-  <a href="https://getartcraft.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.png">
-      <img alt="ArtCraft" src="docs/brand/artcraft-logo.png" width="200">
-    </picture>
-  </a>
-</p>
-
+<h1 align="center">jaM.</h1>
 
 <p align="center">
-  <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.loopcraft.png" width="128" height="128" alt="LoopCraft icon: an engraved woodpecker on a purple tile">
-</p>
-
-<h1 align="center">LoopCraft</h1>
-
-<p align="center">
-  <b>Beats, patterns and songs; an open-source, pattern-based music workstation, built in pure Rust.</b>
+  <b>Beats, patterns and songs — the pattern-based music studio in the prisM. Suite, built in pure Rust.</b>
 </p>
 
 <p align="center">
-  A fast, open-source way to write, arrange and mix music. It runs natively on
-  macOS, Windows, Linux and FreeBSD, and in the browser via WebAssembly. Built by the ArtCraft team.
+  A fast, open-source way to write, arrange and mix music alongside <b>triM.</b>, <b>steM.</b>, <b>beaM.</b> and <b>draM.</b>.
+  Based on <a href="https://github.com/storytold/loopcraft">LoopCraft</a> (MIT OR Apache-2.0); see <code>LICENSE-MIT</code>, <code>LICENSE-APACHE</code>, <code>NOTICE</code> and <code>ATTRIBUTION.md</code>.
 </p>
 
 <p align="center">
-  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-8b5cf6?style=flat-square">
   <img alt="Written in pure Rust" src="https://img.shields.io/badge/pure-Rust-b83a24?style=flat-square&logo=rust&logoColor=white">
   <img alt="Runs on macOS, Windows, Linux, FreeBSD and the web" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20FreeBSD%20%C2%B7%20Web-555555?style=flat-square">
-  <img alt="MCP server for agents" src="https://img.shields.io/badge/agents-MCP%20server-555555?style=flat-square">
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square">
-  <br>
-  <a href="https://sonarcloud.io/project/overview?id=storytold_loopcraft"><img alt="Scanned by SonarCloud" src="https://img.shields.io/badge/Scanned_by-SonarCloud-4b9fd5?style=flat-square&logo=sonarqubecloud&logoColor=white"></a>
-  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/storytold/loopcraft?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
-</p>
-
-<p align="center">
-  <a href="https://discord.gg/artcraft"><img alt="Join the ArtCraft community on Discord" src="https://img.shields.io/badge/Join%20us%20on%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" height="40"></a>
 </p>
 
 <p align="center">

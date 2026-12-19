@@ -149,7 +149,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 fn body(app: &mut LoopcraftApp, ui: &mut Ui, columns: &[Vec<Entry>; 3], at: (usize, usize)) -> Option<(usize, usize)> {
     let area = pickers::well(ui, SIZE);
     let p = ui.painter().clone();
-    p.text(area.left_top(), Align2::LEFT_TOP, "LoopCraft", t::display(26.0), t::ACCENT());
+    p.text(area.left_top(), Align2::LEFT_TOP, "jaM.", t::display(26.0), t::ACCENT());
     let version = crate::i18n::trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))]);
     p.text(pos2(area.right(), area.top() + 10.0), Align2::RIGHT_TOP, version, t::font(12.0), t::TEXT_DIM());
 
