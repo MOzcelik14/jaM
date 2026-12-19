@@ -2448,8 +2448,14 @@ impl LoopcraftApp {
         }
         if row.group(&p, "tempo") {
             let tempo = row.slot(tempo_width(&ctx), 0.0).shrink2(vec2(0.0, 2.0));
-            let resp =
-                widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
+            let resp = widgets::hit(
+                self,
+                ui,
+                "transport.tempo",
+                tempo,
+                Sense::click_and_drag(),
+                "Tempo: drag or scroll wheel to change (Shift: fine), right-click for presets, tap tempo or automation",
+            );
             widgets::sunken(&p, tempo, 5.0, t::INSET_DARK());
             // Whole beats large, the thousandths small, and a mark that it turns up and down.
             let (whole, fraction) = tempo_lettering(&ctx, project.tempo);
@@ -2462,17 +2468,51 @@ impl LoopcraftApp {
                 let x = tempo.right() - 5.0;
                 p.add(egui::Shape::convex_polygon(vec![pos2(x - 2.5, y - tip), pos2(x + 2.5, y - tip), pos2(x, y + tip)], t::TEXT_DIM(), egui::Stroke::NONE));
             }
-            let tools = || {
-                let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
-                [("Tap tempo", "view.tempoTapper", json!({})), automate, link]
-            };
-            match mixer::menu(self, &resp, "transport.tempo", tools) {
+            let mut tempo_cmd: Option<(&'static str, Value)> = None;
+            resp.context_menu(|ui| {
+                let menu = "transport.tempo.menu";
+                if widgets::menu_item(self, ui, menu, "tapTempo", "Tap tempo", true) {
+                    tempo_cmd = Some(("view.tempoTapper", json!({})));
+                }
+                for (label, command, params) in mixer::target_items(json!({"type": "tempo"})) {
+                    if widgets::menu_item(self, ui, menu, &widgets::menu_id(label), label, true) {
+                        tempo_cmd = Some((command, params));
+                    }
+                }
+                ui.separator();
+                let presets = widgets::sub_menu(ui, "Presets", |ui| {
+                    for bpm in [70, 80, 90, 100, 110, 120, 128, 130, 140, 150, 160, 170, 174, 180, 190, 200, 210, 220] {
+                        let label = format!("{bpm} BPM");
+                        if widgets::menu_item(self, ui, menu, &format!("preset.{bpm}"), &label, true) {
+                            tempo_cmd = Some(("transport.tempo", json!({"bpm": bpm})));
+                        }
+                    }
+                });
+                widgets::submenu(self, ui, "transport.tempo.menu.sub.presets", "Presets", &presets);
+                if widgets::menu_item(self, ui, menu, "halve", "Halve tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 0.5).clamp(10.0, 522.0)})));
+                }
+                if widgets::menu_item(self, ui, menu, "double", "Double tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 2.0).clamp(10.0, 522.0)})));
+                }
+            });
+            match tempo_cmd {
                 // The tap is timed by `invoke`.
                 Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
                 Some((command, params)) => drop(self.exec(command, params)),
                 None => {}
             }
             widgets::access(self, ui, resp.id, |node| focus::slider(node, (project.tempo - 10.0) / 512.0, Some(format!("{:.3} BPM", project.tempo))));
+            // Mouse wheel adjusts BPM by 1 (0.1 with Shift).
+            if resp.hovered() {
+                let (wheel, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift));
+                if wheel.abs() > 0.0 {
+                    let step = if shift { 0.1 } else { 1.0 };
+                    let bpm = (project.tempo + wheel.signum() * step).clamp(10.0, 522.0);
+                    let key = self.drag_key("tempo.wheel");
+                    self.exec("transport.tempo", json!({"bpm": bpm, "drag": key}));
+                }
+            }
             // An arrow key is a beat a minute.
             let nudged = self.focus.nudge(ui, &resp).and_then(focus::Nudge::pixels);
             if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {

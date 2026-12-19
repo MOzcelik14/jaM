@@ -109,7 +109,7 @@ fn stretching(p: &Plugin) -> Option<(f64, f64, Quality)> {
 /// How a clip with a stretch of its own plays the plugin's sample at `tempo`: what the sampler
 /// makes of it, as many times as long again and at the clip's pitch. `None` for a clip without one.
 fn own(p: &Plugin, audio: &AudioProps, tempo: f32) -> Option<Recipe> {
-    if p.kind != PluginKind::Sampler || !audio.stretched() {
+    if p.kind != PluginKind::Sampler || !audio.stretched() || audio.resample {
         return None;
     }
     let (time, pitch) = factors(p, tempo).map_or((1.0, 1.0), |whole| (whole.time, whole.pitch));

@@ -249,6 +249,9 @@ pub struct AudioProps {
     pub curve_out: FadeCurve,
     /// How many times as long the clip plays its sample, at the pitch it has (1 = as it is).
     pub stretch: f32,
+    /// When stretched, change speed and pitch together (tape-style resampling) instead of
+    /// preserving pitch.
+    pub resample: bool,
     /// The clip's own pitch, in semitones and cents. An unstretched clip is repitched by playing
     /// its sample faster or slower, so what it plays gets shorter or longer; a stretched one, or
     /// one that keeps its length, keeps its length.
@@ -277,6 +280,7 @@ impl Default for AudioProps {
             curve_in,
             curve_out,
             stretch: 1.0,
+            resample: false,
             transpose: 0.0,
             fine: 0.0,
             keep_length: false,

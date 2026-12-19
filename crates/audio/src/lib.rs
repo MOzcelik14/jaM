@@ -1789,12 +1789,15 @@ impl Renderer {
                     // a performance, past the song's end, does not play).
                     let own = if self.performing() { None } else { self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs)) };
                     // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
-                    let stretched = project.channels.get(ch).filter(|_| props.stretched());
+                    let stretched = project.channels.get(ch).filter(|_| props.stretched() && !props.resample);
                     let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
-                    // One that is only repitched runs through its sample that much faster.
+                    // A resampled stretched clip changes speed and pitch together; one that is only repitched runs through its sample faster.
+                    let resampled = props.stretched() && props.resample;
                     let repitched = !props.stretched() && props.pitch() != 1.0;
                     let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
-                    if repitched {
+                    if resampled {
+                        into *= props.speed();
+                    } else if repitched {
                         into *= props.pitch();
                     }
                     self.spare.clip = true;
@@ -1802,7 +1805,9 @@ impl Renderer {
                     if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                         v.play_copy(copy, secs);
                     }
-                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
+                    if let Some(v) = voice.as_deref_mut().filter(|_| resampled) {
+                        v.tune((props.speed().log2() * 12.0) as f32);
+                    } else if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
                         v.tune(props.transpose + props.fine / 100.0);
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {

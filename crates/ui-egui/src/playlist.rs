@@ -81,8 +81,8 @@ enum Drag {
     Unique { clip: usize, grab: f32, to: Option<(u32, usize)> },
     /// Resizing from the start (`left`: what the clip plays stays where it is) or from the end.
     Resize { clip: usize, left: bool },
-    /// Stretching an audio clip by its end: what it plays stays, and takes longer or shorter.
-    Stretch { clip: usize },
+    /// Stretching an audio clip by its start or end: what it plays stays, and takes longer or shorter.
+    Stretch { clip: usize, left: bool },
     /// Sliding what an audio or automation clip plays under it: the tick the pointer took hold at,
     /// and where the clip started in its sample or curve then.
     Slip { clip: usize, grab: f32, offset: u32 },
@@ -139,6 +139,8 @@ pub(crate) struct View {
     pub(crate) overview: overview::State,
     /// When the wheel last turned a track's height, and the part of a notch it has turned since.
     wheel: (f64, f32),
+    /// Stretch mode: dragging an audio clip's edge stretches it instead of trimming.
+    pub stretch_mode: bool,
 }
 
 impl Default for View {
@@ -165,6 +167,7 @@ impl Default for View {
             markers: markerlane::State::default(),
             overview: overview::State::default(),
             wheel: (f64::NEG_INFINITY, 0.0),
+            stretch_mode: false,
         }
     }
 }
@@ -788,7 +791,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Some(step_draw),
         ),
     ];
-    let keys = captioned.len() as f32;
+    let keys = captioned.len() as f32 + 1.0;
     for (n, (id, caption, label, command, switch)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
         let key = place(key);
@@ -801,6 +804,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
         }
+    }
+    let stretch_on = app.playlist.stretch_mode;
+    let str_key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * captioned.len() as f32, 0.0), vec2(31.0, 21.0));
+    let str_key = place(str_key);
+    let str_resp = widgets::strip_button(
+        app,
+        ui,
+        &p,
+        "playlist.stretch",
+        str_key,
+        None,
+        stretch_on,
+        "Stretch mode: drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)",
+    );
+    p.text(str_key.center(), Align2::CENTER_CENTER, "STR", font(10.5), if stretch_on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+    if str_resp.clicked() {
+        app.playlist.stretch_mode = !app.playlist.stretch_mode;
     }
     let arrangement = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
     let key = Rect::from_min_size(arrangement.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
@@ -1627,8 +1647,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let audio = matches!(c.source, ClipSource::Audio { .. });
                 let slips = audio || matches!(c.source, ClipSource::Automation { .. });
                 Some(match edge_at(origin.x, cr) {
-                    // Shift on the end of an audio clip stretches what it plays, where a plain drag uncovers more of it.
-                    Some(false) if shift && audio => Drag::Stretch { clip: i },
+                    // Shift or Stretch mode on either edge of an audio clip stretches what it plays, where a plain drag trims or uncovers it.
+                    Some(left) if (shift || app.playlist.stretch_mode) && audio => Drag::Stretch { clip: i, left },
                     Some(left) => Drag::Resize { clip: i, left },
                     // Ctrl+Alt slides what an audio or automation clip plays under it.
                     None if ctrl && alt && slips => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
@@ -1731,10 +1751,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             // shortcut: each step of the drag rounds the clip's offset and fades to a tick; stretch
             // from where the gesture began if a long drag is seen to creep.
-            Drag::Stretch { clip } => {
-                let stretched = project.clips.get(clip).map(|c| (c.len, nearest(pos.x).saturating_sub(c.start).max(snap_to)));
+            Drag::Stretch { clip, left } => {
+                let stretched = project.clips.get(clip).map(|c| {
+                    let target = if left { c.end().saturating_sub(nearest(pos.x)) } else { nearest(pos.x).saturating_sub(c.start) };
+                    (c.len, target.max(snap_to))
+                });
                 if let Some((_, len)) = stretched.filter(|(was, len)| was != len) {
-                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "drag": key}));
+                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "anchor_end": left, "drag": key}));
                 }
             }
             Drag::Slip { clip, grab, offset } => {
@@ -2076,6 +2099,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             if item(ui, "resetStretch", "Reset stretch", audio.stretch != 1.0) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1})));
+            }
+            let resample_label = if audio.resample { "Stretch mode: Resample (change pitch) ✓" } else { "Stretch mode: Resample (change pitch)" };
+            if item(ui, "resample", resample_label, true) {
+                action = Some(("playlist.clipProps", json!({"clip": i, "resample": !audio.resample})));
             }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
                 dialog = Some(("chopClip", json!({"clip": i})));
