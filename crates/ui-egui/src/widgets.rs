@@ -1468,7 +1468,13 @@ pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect) -> Option<MiddleDrag> {
         ui.ctx().data_mut(|d| d.remove_temp::<(Pos2, Pos2, f64)>(held));
         return None;
     };
-    ui.ctx().data_mut(|d| if ended { d.remove_temp::<(Pos2, Pos2, f64)>(held) } else { d.insert_temp(held, (origin, last, begun)) });
+    ui.ctx().data_mut(|d| {
+        if ended {
+            d.remove_temp::<(Pos2, Pos2, f64)>(held);
+        } else {
+            d.insert_temp(held, (origin, last, begun));
+        }
+    });
     Some(MiddleDrag { delta, origin, started, key: begun.to_bits(), modifiers })
 }
 
