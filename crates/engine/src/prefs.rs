@@ -1453,7 +1453,7 @@ pub(crate) mod tests {
         let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
         let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, sync, installed, json!({"always_piano_roll": true, "wheel_tweaks": false, "wheel_sensitivity": 2.0})] {
+        for more in [recording, sync, installed, json!({"always_piano_roll": true, "wheel_tweaks": false, "wheel_sensitivity": 2.0, "language": ""})] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
