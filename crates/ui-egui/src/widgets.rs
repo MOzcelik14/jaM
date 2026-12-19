@@ -1416,8 +1416,6 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
 pub(crate) struct MiddleDrag {
     /// How far the pointer moved this frame (the frame of the release included).
     pub delta: egui::Vec2,
-    /// How far the pointer is from where the button went down.
-    pub total: egui::Vec2,
     /// Where the button went down.
     pub origin: Pos2,
     /// True in the frame the button went down.
@@ -1428,30 +1426,48 @@ pub(crate) struct MiddleDrag {
 }
 
 /// The middle-button drag that began over `area` (named `id`), until the button is let go, wherever
-/// the pointer goes meanwhile. A press elsewhere starts nothing. A drag pans; with Ctrl it zooms
-/// vertically, with Alt horizontally.
+/// the pointer goes meanwhile. A press elsewhere, or under another window, starts nothing. A drag
+/// pans; with Ctrl it zooms vertically, with Alt horizontally. Only movement between the press and
+/// the release counts, even when they arrive in the same frame.
 pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect) -> Option<MiddleDrag> {
-    let held = egui::Id::new(("middle_drag", id));
-    let (pressed, down, delta, modifiers, origin, latest, time) = ui.input(|i| {
-        let p = &i.pointer;
-        (p.button_pressed(egui::PointerButton::Middle), p.middle_down(), p.delta(), i.modifiers, p.press_origin(), p.latest_pos(), i.time)
-    });
-    let started = pressed && origin.is_some_and(|at| area.contains(at));
-    if pressed {
-        // A press elsewhere also ends a drag whose release this area missed (it was not shown then).
-        ui.ctx().data_mut(|d| match origin.filter(|_| started) {
-            Some(at) => d.insert_temp(held, (at, time)),
-            None => {
-                d.remove_temp::<(Pos2, f64)>(held);
+    use egui::{Event, PointerButton};
+    let held = egui::Id::unique(("middle_drag", id));
+    let (events, modifiers, time, down) = ui.input(|i| (i.events.clone(), i.modifiers, i.time, i.pointer.middle_down()));
+    // Where the button went down, where the pointer was last seen, and when the button went down.
+    let mut state = ui.ctx().data(|d| d.get_temp::<(Pos2, Pos2, f64)>(held));
+    let (mut delta, mut started, mut ended) = (egui::Vec2::ZERO, false, false);
+    for event in events {
+        match event {
+            Event::PointerMoved(to) => {
+                if let Some((_, last, _)) = state.as_mut() {
+                    delta += to - *last;
+                    *last = to;
+                }
             }
-        });
+            Event::PointerButton { pos, button: PointerButton::Middle, pressed: true, .. } => {
+                started = area.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+                state = started.then_some((pos, pos, time));
+                delta = egui::Vec2::ZERO;
+            }
+            Event::PointerButton { pos, button: PointerButton::Middle, pressed: false, .. } => {
+                if let Some((_, last, _)) = state.as_mut() {
+                    delta += pos - *last;
+                    *last = pos;
+                    ended = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
     }
-    let (origin, begun) = ui.ctx().data(|d| d.get_temp::<(Pos2, f64)>(held))?;
-    if !down {
-        ui.ctx().data_mut(|d| d.remove_temp::<(Pos2, f64)>(held));
-    }
-    let total = latest.map_or(egui::Vec2::ZERO, |at| at - origin);
-    Some(MiddleDrag { delta, total, origin, started, key: begun.to_bits(), modifiers })
+    // A release this window never saw (the button was let go elsewhere) also ends the drag.
+    ended |= !down;
+    let Some((origin, last, begun)) = state else {
+        ui.ctx().data_mut(|d| d.remove_temp::<(Pos2, Pos2, f64)>(held));
+        return None;
+    };
+    ui.ctx().data_mut(|d| if ended { d.remove_temp::<(Pos2, Pos2, f64)>(held) } else { d.insert_temp(held, (origin, last, begun)) });
+    Some(MiddleDrag { delta, origin, started, key: begun.to_bits(), modifiers })
 }
 
 /// The factor a middle-button drag of `dy` points zooms by: up (negative) zooms in, down out.

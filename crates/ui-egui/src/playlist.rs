@@ -2193,17 +2193,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The middle button pans the view; with Ctrl it makes the track it pressed on taller or shorter,
     // with Alt it zooms time (up zooms in). Only a press on the grid itself starts it.
-    if let Some(MiddleDrag { delta, total, origin, started, key, modifiers }) = widgets::middle_drag(ui, "playlist.grid", grid) {
-        let grabbed = egui::Id::new("playlist.middle.track");
+    if let Some(MiddleDrag { delta, origin, started, key, modifiers, .. }) = widgets::middle_drag(ui, "playlist.grid", grid) {
+        let grabbed = egui::Id::unique("playlist.middle.track");
         if started {
-            // The track and its height where the press landed, kept for the whole drag.
+            // The track and its height where the press landed, and how far it was dragged with Ctrl held.
             let track = track_of(origin.y);
-            let start = project.tracks.get(track).map(|tr| (track, tr.height));
+            let start = project.tracks.get(track).map(|tr| (track, tr.height, 0.0_f32));
             ui.ctx().data_mut(|d| d.insert_temp(grabbed, start));
         }
         if modifiers.command {
-            if let Some((track, from)) = ui.ctx().data(|d| d.get_temp::<Option<(usize, f32)>>(grabbed)).flatten() {
-                let params = json!({"track": track, "height": from * widgets::drag_zoom(total.y), "drag": format!("trackHeight.middle#{key}")});
+            if let Some((track, from, dragged)) = ui.ctx().data(|d| d.get_temp::<Option<(usize, f32, f32)>>(grabbed)).flatten() {
+                // Only movement made while Ctrl is held resizes; what already panned the view does not.
+                let dragged = dragged + delta.y;
+                ui.ctx().data_mut(|d| d.insert_temp(grabbed, Some((track, from, dragged))));
+                let params = json!({"track": track, "height": from * widgets::drag_zoom(dragged), "drag": format!("trackHeight.middle#{key}")});
                 app.exec("playlist.trackHeight", params);
             }
         } else if modifiers.alt {
@@ -2655,6 +2658,43 @@ mod tests {
         let (scroll, scroll_y) = (rig.app().playlist.scroll, rig.app().playlist.scroll_y);
         drag(&mut rig, grid.left_top() - vec2(-300.0, 20.0), vec2(0.0, 80.0), Modifiers::NONE);
         assert_eq!((rig.app().playlist.scroll, rig.app().playlist.scroll_y), (scroll, scroll_y), "a press outside the grid pans nothing");
+    }
+
+    #[test]
+    fn a_middle_drag_counts_only_the_movement_between_press_and_release() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.execute("playlist.trackHeight", &json!({"height": 280})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let grid = rig.rect("playlist.grid");
+        let from = grid.left_top() + vec2(300.0, 100.0);
+        let button = |pressed, pos, modifiers| egui::Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers };
+        let heights = |rig: &crate::rig::Rig| rig.app().session.project.tracks.iter().map(|t| t.height).collect::<Vec<_>>();
+        // Moving onto the grid and pressing in one frame pans nothing.
+        rig.h.event(egui::Event::PointerMoved(from));
+        rig.h.event(button(true, from, Modifiers::NONE));
+        rig.h.run_steps(1);
+        assert_eq!(rig.app().playlist.scroll_y, 0.0, "the move before the press is not part of the drag");
+        // Press, move and release arriving in one frame still pan by the move.
+        rig.h.event(button(false, from, Modifiers::NONE));
+        rig.h.run_steps(2);
+        let scroll = rig.app().playlist.scroll;
+        rig.h.event(button(true, from, Modifiers::NONE));
+        rig.h.event(egui::Event::PointerMoved(from - vec2(80.0, 0.0)));
+        rig.h.event(button(false, from - vec2(80.0, 0.0), Modifiers::NONE));
+        rig.h.run_steps(2);
+        assert!(rig.app().playlist.scroll > scroll, "a press, move and release in one frame still pans");
+        // Ctrl pressed part way through a drag resizes by what moved after it, not by what panned before.
+        let before = heights(&rig);
+        rig.h.event(button(true, from, Modifiers::NONE));
+        rig.h.run_steps(2);
+        rig.h.event_modifiers(egui::Event::PointerMoved(from + vec2(0.0, 40.0)), Modifiers::NONE);
+        rig.h.run_steps(1);
+        rig.h.event_modifiers(egui::Event::PointerMoved(from + vec2(0.0, 40.0)), Modifiers::COMMAND);
+        rig.h.run_steps(2);
+        assert_eq!(heights(&rig), before, "no resize for movement made before Ctrl");
+        rig.h.event_modifiers(button(false, from + vec2(0.0, 40.0), Modifiers::COMMAND), Modifiers::COMMAND);
+        rig.h.run_steps(2);
     }
 
     #[test]
