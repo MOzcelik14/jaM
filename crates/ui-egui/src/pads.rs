@@ -179,6 +179,23 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
                 }
             });
             widgets::submenu(app, ui, &format!("{menu}.swap"), "Swap with", &swap);
+            let current_out = dp::output(plugin, pad).unwrap_or(0);
+            let routing = widgets::sub_menu(ui, "Mixer track", |ui| {
+                let ch_label = if current_out == 0 { "Channel ✓" } else { "Channel" };
+                if widgets::menu_item(app, ui, &menu, "out.0", ch_label, true) {
+                    asked = Some(("channel.param", json!({"channel": channel, "param": dp::OUT + pad, "value": 0})));
+                }
+                let tracks = app.session.project.mixer.len();
+                for track in 1..tracks {
+                    let name = app.session.project.mixer.get(track).map_or("", |m| m.name.as_str());
+                    let check = if current_out == track { " ✓" } else { "" };
+                    let label = if name.is_empty() { format!("Insert {track}{check}") } else { format!("{track}  {name}{check}") };
+                    if widgets::menu_item(app, ui, &menu, &format!("out.{track}"), &label, true) {
+                        asked = Some(("channel.param", json!({"channel": channel, "param": dp::OUT + pad, "value": track})));
+                    }
+                }
+            });
+            widgets::submenu(app, ui, &format!("{menu}.mixer"), "Mixer track", &routing);
         });
     }
     if let Some(pad) = touched {

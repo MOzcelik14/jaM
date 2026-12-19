@@ -2709,7 +2709,8 @@ impl Renderer {
                     }
                     let (pl, pr) = pan_gains(ch.pan + v.pan);
                     let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
-                    let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
+                    let dest = v.insert.unwrap_or(ch.insert);
+                    let [l, r] = bufs.get_mut(if dest < inserts { dest } else { 0 })?;
                     // The channel's pitch wheel glides across the block as the master pitch does.
                     let [bent, bending] = bends.get(v.channel).copied().unwrap_or([1.0; 2]);
                     let bend_glide = (bending - bent) / frames.max(1) as f32;

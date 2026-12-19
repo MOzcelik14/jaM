@@ -546,6 +546,8 @@ pub(crate) struct Voice {
     /// The index of its channel in the rack, and that channel's [`Channel::id`], which a rack edit leaves as it is.
     pub channel: usize,
     pub channel_id: u32,
+    /// Optional mixer track override (used by per-pad Drum Pads routing).
+    pub insert: Option<usize>,
     pub key: u8,
     pub vel: f32,
     pub pan: f32,
@@ -658,7 +660,7 @@ impl Voice {
             snap,
             drive,
         };
-        let (mut hat, mut sculpt, mut delay) = (None, None, delay);
+        let (mut hat, mut sculpt, mut delay, mut insert) = (None, None, delay, None);
         let (mut group, mut pan, mut recorded, mut tuned) = (0, pan, false, 0.0);
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
@@ -735,6 +737,7 @@ impl Voice {
                 // (Audio at no rate at all would never move on.)
                 let buf = bank.get(p.samples.get(pad)?).filter(|buf| buf.sample_rate > 0 && p.get(base + pads::MUTE) < 0.5)?.clone();
                 (group, pan) = (p.get(base + pads::CHOKE) as u8, (pan + p.get(base + pads::PAN)).clamp(-1.0, 1.0));
+                insert = pads::output(p, pad);
                 let cut = Cut::of_pad(p, base, &buf, vel.clamp(0.0, 1.5));
                 let mut head = Playhead::new(buf, cut, key_ratio(ch.pitch + p.get(base + pads::TUNE) + p.get(base + pads::FINE) / 100.0), sr, 0.0);
                 // Through four points whatever its pitch: on a frame that is the frame itself.
@@ -825,6 +828,7 @@ impl Voice {
             id: 0,
             channel,
             channel_id: ch.id,
+            insert,
             key,
             vel: vel.clamp(0.0, 1.5),
             pan,
