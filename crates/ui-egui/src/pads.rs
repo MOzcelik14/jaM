@@ -2,18 +2,18 @@
 //! the bottom left, and beside them the sample of the pad that was last touched, with the start
 //! and end of what it plays to drag. The knobs under them are that pad's settings, then the kit's.
 //!
-//! A pad is struck by pressing it: the note goes through [`LoopcraftApp::play`], as a key of the
+//! A pad is struck by pressing it: the note goes through [`JamApp::play`], as a key of the
 //! typing keyboard does, so it sounds, records and steps like one; the higher on the pad, the
 //! harder. A pad lights while a note of it plays. A file dragged out of the browser onto a pad
 //! becomes its sample; a right-click has the rest (load, clear, edit, copy, paste, swap).
 //! Controls go by the pad's index: `plugin.<target>.pad<n>`, `…pad<n>.<setting>`, `…pad<n>.wave`.
 
 use egui::{Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use loopcraft_project::{ClipSource, ParamDesc, Plugin, PluginKind, Project, STEP, drum_pads as dp};
+use jam_project::{ClipSource, ParamDesc, Plugin, PluginKind, Project, STEP, drum_pads as dp};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font};
-use crate::{FileDialog, LoopcraftApp, plugin, widgets};
+use crate::{FileDialog, JamApp, plugin, widgets};
 
 const PAD: egui::Vec2 = vec2(58.0, 44.0);
 const GAP: f32 = 4.0;
@@ -53,7 +53,7 @@ pub(crate) fn key_pad(plugin: &Plugin, key: u8) -> Option<String> {
 /// keyboard or a pad, and those a note of the playing pattern or song has under the playhead.
 /// shortcut: a clip longer than its pattern shows the pattern's first pass only; follow the loop
 /// if kits are ever watched through one.
-fn sounding(app: &LoopcraftApp, project: &Project, id: u32) -> u16 {
+fn sounding(app: &JamApp, project: &Project, id: u32) -> u16 {
     let mut lit = app.held.iter().filter(|held| held.1.id() == Some(id)).filter_map(|held| dp::pad_of(held.0)).fold(0u16, |lit, pad| lit | 1 << pad);
     if !app.rolling() {
         return lit;
@@ -88,7 +88,7 @@ fn sounding(app: &LoopcraftApp, project: &Project, id: u32) -> u16 {
 }
 
 /// The pads and the selected pad's sample, in `rect`, for the kit `plugin` of channel `channel`.
-pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: usize, plugin: &Plugin, tag: &str) {
+pub(crate) fn section(app: &mut JamApp, ui: &mut Ui, rect: Rect, channel: usize, plugin: &Plugin, tag: &str) {
     let p = ui.painter().clone();
     let project = app.session.project.clone();
     let lit = sounding(app, &project, project.channels.get(channel).map_or(0, |c| c.id));
@@ -226,7 +226,7 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
 
 /// The sample of pad `pad` in `wave`: what the pad plays of it between its start and end, whose
 /// handles a drag moves ([`plugin::wave_handles`]); a click elsewhere loads a file.
-fn sample(app: &mut LoopcraftApp, ui: &mut Ui, wave: Rect, channel: usize, plugin: &Plugin, (pad, tag): (usize, &str)) {
+fn sample(app: &mut JamApp, ui: &mut Ui, wave: Rect, channel: usize, plugin: &Plugin, (pad, tag): (usize, &str)) {
     let (p, base, id) = (ui.painter().clone(), pad * dp::STRIDE, format!("{tag}.pad{pad}.wave"));
     let file = plugin.samples.get(pad).map_or("", String::as_str);
     let resp = widgets::hit(app, ui, &id, wave, Sense::click(), "The pad's sample: drag its start (S) or its end (E); click to load an audio file");
@@ -271,8 +271,8 @@ fn sample(app: &mut LoopcraftApp, ui: &mut Ui, wave: Rect, channel: usize, plugi
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_dsp::AudioBuffer;
-    use loopcraft_engine::Session;
+    use jam_dsp::AudioBuffer;
+    use jam_engine::Session;
 
     use super::*;
     use crate::PluginTarget;

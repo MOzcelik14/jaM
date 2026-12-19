@@ -4,14 +4,14 @@
 //! its slots. Inserts are addressed by index, so whatever moves them renumbers everything that
 //! names one ([`renumber`]).
 
-use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send, Target};
+use jam_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, MAX_EFFECTS, cmd, describe, flag, index, insert_mut, missing, need, no_history, parse_target, path_of, plugin_kind};
 use crate::{Error, Result, Session};
 
-pub use loopcraft_project::MAX_INSERTS;
+pub use jam_project::MAX_INSERTS;
 /// File extension of a saved mixer track state (JSON inside).
 pub const MIXER_STATE_EXTENSION: &str = "loopmix";
 
@@ -437,7 +437,7 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     }
     // Automation clips are addressed by index too: the playlist follows the ones that stay.
     let mut kept = 0;
-    let mut place = |a: &mut loopcraft_project::AutomationClip| {
+    let mut place = |a: &mut jam_project::AutomationClip| {
         let place = keep(&mut a.target).then_some(kept);
         kept += usize::from(place.is_some());
         place
@@ -445,7 +445,7 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     let places: Vec<Option<usize>> = project.automation.iter_mut().map(&mut place).collect();
     let mut stays = places.iter();
     project.automation.retain(|_| stays.next().is_some_and(Option::is_some));
-    let mut follows = |clip: &mut loopcraft_project::Clip| match &mut clip.source {
+    let mut follows = |clip: &mut jam_project::Clip| match &mut clip.source {
         ClipSource::Automation { index } => places.get(*index).is_none_or(|place| place.map(|new| *index = new).is_some()),
         ClipSource::Pattern { .. } | ClipSource::Audio { .. } => true,
     };
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn moved_added_and_deleted_tracks_take_what_names_them_along() {
-        use loopcraft_project::{ClipSource, ControllerLink, Target};
+        use jam_project::{ClipSource, ControllerLink, Target};
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         // Insert 2 (the clap's) sends to 5 and keys 3; 4 sends to 2. It has automation and a controller.
@@ -828,12 +828,12 @@ mod tests {
 
     #[test]
     fn reversed_polarity_cancels_aligned_clips_after_reopening() {
-        use loopcraft_audio::{PlayMode, render_offline};
-        use loopcraft_audiofile::{WavFormat, encode_wav};
-        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-polarity-{}", std::process::id()));
+        use jam_audio::{PlayMode, render_offline};
+        use jam_audiofile::{WavFormat, encode_wav};
+        let dir = std::env::temp_dir().join(format!("jam-mixer-polarity-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sample = dir.join("tone.wav");
-        let tone = loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| 0.05 * (i as f32 * 0.07).sin()).collect()] };
+        let tone = jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| 0.05 * (i as f32 * 0.07).sin()).collect()] };
         std::fs::write(&sample, encode_wav(&tone, WavFormat::Float32)).unwrap();
 
         let mut s = Session::default();
@@ -867,17 +867,17 @@ mod tests {
 
     #[test]
     fn stereo_width_narrows_to_mono_and_widens_only_the_side_after_reopening() {
-        use loopcraft_audio::{PlayMode, render_offline};
-        use loopcraft_audiofile::{WavFormat, encode_wav};
-        use loopcraft_dsp::pan_gains;
-        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-width-{}", std::process::id()));
+        use jam_audio::{PlayMode, render_offline};
+        use jam_audiofile::{WavFormat, encode_wav};
+        use jam_dsp::pan_gains;
+        let dir = std::env::temp_dir().join(format!("jam-mixer-width-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Each pulse starts after silence, clear of the de-click at the start of the sample.
         let pulse: Vec<f32> = (0..8000).map(|i| if (8..48).contains(&(i % 400)) { 0.1 } else { 0.0 }).collect();
         // A session playing a stereo file through insert 1.
         let session = |name: &str, right: Vec<f32>| {
             let sample = dir.join(name);
-            let wav = loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![pulse.clone(), right] };
+            let wav = jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![pulse.clone(), right] };
             std::fs::write(&sample, encode_wav(&wav, WavFormat::Float32)).unwrap();
             let mut s = Session::default();
             let added = s.execute("file.importSample", &json!({"path": sample})).unwrap();
@@ -957,7 +957,7 @@ mod tests {
             assert!(s.execute("mixer.duplicate", &bad).is_err(), "{bad}");
         }
 
-        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-state-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-mixer-state-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let revision = s.revision;
         let saved = run(&mut s, "mixer.saveState", json!({"insert": 1, "path": dir.join("drums").to_str().unwrap()}));
@@ -992,13 +992,13 @@ mod tests {
 
     #[test]
     fn a_track_state_brings_its_impulse_response_into_a_fresh_session() {
-        use loopcraft_audiofile::{WavFormat, encode_wav};
+        use jam_audiofile::{WavFormat, encode_wav};
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
-        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-impulse-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-mixer-impulse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut echo = vec![0.0f32; 1600];
         echo[800] = 0.5;
-        let wav = encode_wav(&loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![echo] }, WavFormat::Float32);
+        let wav = encode_wav(&jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![echo] }, WavFormat::Float32);
         let file = dir.join("echo.wav");
         std::fs::write(&file, &wav).unwrap();
         let mut s = Session::default();
@@ -1027,15 +1027,15 @@ mod tests {
         assert!(warnings.as_array().is_some_and(|w| w.len() == 1 && w[0].as_str().is_some_and(|w| w.contains("sample rate"))), "{warnings}");
         // So is one that was in the bank already (a sampler's, say), once.
         let mut cached = Session::default();
-        cached.add_sample(file.to_str().unwrap(), loopcraft_dsp::AudioBuffer { sample_rate: 1, channels: vec![vec![0.5; 10]] });
+        cached.add_sample(file.to_str().unwrap(), jam_dsp::AudioBuffer { sample_rate: 1, channels: vec![vec![0.5; 10]] });
         let warnings = run(&mut cached, "mixer.loadState", json!({"insert": 2, "path": state.to_str().unwrap()}))["warnings"].clone();
         assert!(warnings.as_array().is_some_and(|w| w.len() == 1 && w[0].as_str().is_some_and(|w| w.contains("sample rate"))), "{warnings}");
-        cached.add_sample("silent.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 10]] });
+        cached.add_sample("silent.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 10]] });
         let warnings = run(&mut cached, "mixer.effect", json!({"insert": 2, "slot": 0, "sample": "silent.wav"}))["warnings"].clone();
         assert!(warnings.as_array().is_some_and(|w| w.len() == 1 && w[0].as_str().is_some_and(|w| w.contains("silence"))), "{warnings}");
         // And a project opened with such a response in the bank says so too.
         let mut opened = Session::default();
-        opened.add_sample("silent.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 10]] });
+        opened.add_sample("silent.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 10]] });
         let warnings = opened.replace_project((*cached.project).clone(), None);
         assert!(warnings.iter().filter(|w| w.starts_with("silent.wav: ") && w.contains("silence")).count() == 1, "{warnings:?}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn effects_are_replaced_copied_and_pasted_and_automation_follows_a_moved_one() {
-        use loopcraft_project::Target;
+        use jam_project::Target;
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         let kinds = |s: &Session, insert: usize| s.project.mixer[insert].effects.iter().map(|e| e.plugin.kind.id()).collect::<Vec<_>>();
@@ -1078,7 +1078,7 @@ mod tests {
         run(&mut s, "automation.add", json!({"target": {"type": "effect-mix", "insert": 2, "slot": 1}}));
         run(&mut s, "automation.add", json!({"target": {"type": "effect-param", "insert": 2, "slot": 2, "param": 0}}));
         // Another track's slot of the same number stays where it is.
-        s.edit().automation.push(loopcraft_project::AutomationClip { target: Target::EffectMix { insert: 3, slot: 1 }, ..Default::default() });
+        s.edit().automation.push(jam_project::AutomationClip { target: Target::EffectMix { insert: 3, slot: 1 }, ..Default::default() });
         run(&mut s, "mixer.moveEffect", json!({"insert": 2, "slot": 1, "to": 0}));
         let targets: Vec<_> = s.project.automation.iter().map(|a| a.target.clone()).collect();
         let moved = [Target::EffectMix { insert: 2, slot: 0 }, Target::EffectParam { insert: 2, slot: 2, param: 0 }, Target::EffectMix { insert: 3, slot: 1 }];
@@ -1087,7 +1087,7 @@ mod tests {
         // Replacing keeps the slot's mix and switch; the plugin starts from its defaults.
         run(&mut s, "mixer.replaceEffect", json!({"insert": 2, "slot": 0, "kind": "chorus"}));
         let slot = &s.project.mixer[2].effects[0];
-        assert_eq!((slot.plugin.clone(), slot.mix, slot.enabled), (Plugin::new(loopcraft_project::PluginKind::Chorus), 0.3, false));
+        assert_eq!((slot.plugin.clone(), slot.mix, slot.enabled), (Plugin::new(jam_project::PluginKind::Chorus), 0.3, false));
         for bad in [json!({"insert": 2, "slot": 0, "kind": "pluck"}), json!({"insert": 2, "slot": 9, "kind": "delay"}), json!({"insert": 2, "slot": 0})] {
             assert!(s.execute("mixer.replaceEffect", &bad).is_err(), "{bad}");
         }
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn a_track_holds_25_effects_that_save_reopen_and_all_play() {
-        use loopcraft_audio::{PlayMode, render_offline};
+        use jam_audio::{PlayMode, render_offline};
         assert_eq!(MAX_EFFECTS, 25);
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
@@ -1161,7 +1161,7 @@ mod tests {
         }
 
         // The project and a saved track state both bring all 25 back, in order and as they were set.
-        let dir = std::env::temp_dir().join(format!("loopcraft-full-rack-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-full-rack-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let project = run(&mut s, "file.save", json!({"path": dir.join("full").to_str().unwrap()}))["path"].clone();
         let state = run(&mut s, "mixer.saveState", json!({"insert": at, "path": dir.join("full").to_str().unwrap()}))["path"].clone();
@@ -1178,7 +1178,7 @@ mod tests {
 
     #[test]
     fn a_curve_on_an_installed_plugins_parameter_follows_its_plugin_and_goes_with_it() {
-        use loopcraft_project::Hosted;
+        use jam_project::Hosted;
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         let installed =
@@ -1213,8 +1213,8 @@ mod tests {
 
     #[test]
     fn a_curve_on_an_installed_plugins_parameter_is_checked_against_the_sessions_own_copy() {
-        use loopcraft_audio::hosted::{self, Loader, Note, Param, Transport};
-        use loopcraft_project::Hosted;
+        use jam_audio::hosted::{self, Loader, Note, Param, Transport};
+        use jam_project::Hosted;
         /// `knobs` lists Cutoff (3) and a Meter automation cannot drive (8); `silent` lists none.
         /// Their default, 1 of 0..4, is half way along their own 0..1 (its units are its square, four times over).
         struct Stand(bool);
@@ -1272,7 +1272,7 @@ mod tests {
 
     #[test]
     fn what_names_an_effect_or_a_channel_follows_it_or_goes_with_it() {
-        use loopcraft_project::{ClipSource, ControllerLink, Target};
+        use jam_project::{ClipSource, ControllerLink, Target};
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         for kind in ["reverb", "chorus", "filter"] {
@@ -1327,7 +1327,7 @@ mod tests {
 
     #[test]
     fn what_drives_a_send_stays_with_it_through_whatever_is_done_to_the_sends_and_tracks_around_it() {
-        use loopcraft_project::{ControllerLink, Target};
+        use jam_project::{ControllerLink, Target};
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         // Track 2 sends to 5, 3 and 7, each at a level of its own and each with a clip named after
@@ -1399,7 +1399,7 @@ mod tests {
 
     #[test]
     fn a_peak_controller_keeps_its_link_wherever_it_and_its_target_move_and_loses_it_with_the_target() {
-        use loopcraft_project::Target;
+        use jam_project::Target;
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         for kind in ["reverb", "peak-controller", "delay"] {
@@ -1410,7 +1410,7 @@ mod tests {
         // The link of the one Peak Controller there is, wherever it is.
         let link = |s: &Session| {
             let mut slots = s.project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, fx)| (i, n, fx)));
-            let found = slots.find(|(_, _, fx)| fx.plugin.kind == loopcraft_project::PluginKind::PeakController);
+            let found = slots.find(|(_, _, fx)| fx.plugin.kind == jam_project::PluginKind::PeakController);
             found.map(|(i, n, fx)| ((i, n), fx.link.clone()))
         };
         let chorus = |insert: usize, slot: usize| Some(Target::EffectParam { insert, slot, param: 1 });
@@ -1503,9 +1503,9 @@ mod tests {
 
     #[test]
     fn a_saved_track_state_keeps_its_controllers_link_and_drives_the_target_where_it_is_loaded() {
-        use loopcraft_audio::{PlayMode, render_offline};
-        use loopcraft_dsp::AudioBuffer;
-        use loopcraft_project::{Channel, Note, PluginKind, STEP, Target, peak_controller as pk};
+        use jam_audio::{PlayMode, render_offline};
+        use jam_dsp::AudioBuffer;
+        use jam_project::{Channel, Note, PluginKind, STEP, Target, peak_controller as pk};
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         // A kick on every beat into track 1, whose Peak Controller mutes it and ducks the held pad on track 2.
         let mut s = Session::default();
@@ -1515,7 +1515,7 @@ mod tests {
         let kick = project.channels[0].id;
         project.channels[0].insert = 1;
         project.patterns[0].notes.insert(kick, beats);
-        let pad = project.add_channel(Channel { plugin: loopcraft_project::Plugin::new(PluginKind::TripleOsc), insert: 2, ..Channel::default() }).unwrap();
+        let pad = project.add_channel(Channel { plugin: jam_project::Plugin::new(PluginKind::TripleOsc), insert: 2, ..Channel::default() }).unwrap();
         let pad_id = project.channels[pad].id;
         project.patterns[0].notes.insert(pad_id, vec![Note { len: 16 * STEP, ..Note::default() }]);
         run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "peak-controller"}));
@@ -1524,7 +1524,7 @@ mod tests {
         }
         run(&mut s, "mixer.linkEffect", json!({"insert": 1, "slot": 0, "target": {"type": "insert-volume", "insert": 2}}));
 
-        let dir = std::env::temp_dir().join(format!("loopcraft-mixer-link-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-mixer-link-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = run(&mut s, "mixer.saveState", json!({"insert": 1, "path": dir.join("kick").to_str().unwrap()}))["path"].as_str().unwrap().to_string();
         let saved = std::fs::read_to_string(&path).unwrap();
@@ -1571,7 +1571,7 @@ mod tests {
 
     #[test]
     fn an_envelope_controller_is_set_and_linked_by_the_commands_a_peak_controller_is() {
-        use loopcraft_project::{PluginKind, Target, envelope_controller as ev};
+        use jam_project::{PluginKind, Target, envelope_controller as ev};
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "envelope-controller"}));
@@ -1594,7 +1594,7 @@ mod tests {
 
     #[test]
     fn an_envelope_controller_keeps_its_channel_as_the_rack_is_edited() {
-        use loopcraft_project::envelope_controller as ev;
+        use jam_project::envelope_controller as ev;
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         for _ in 0..3 {
@@ -1632,7 +1632,7 @@ mod tests {
 
     #[test]
     fn an_automation_clip_of_an_envelope_controllers_channel_follows_the_rack_and_reaches_any_row() {
-        use loopcraft_project::{AutoPoint, AutomationClip, Channel, CurveMode, MAX_CHANNELS, Target, envelope_controller as ev};
+        use jam_project::{AutoPoint, AutomationClip, Channel, CurveMode, MAX_CHANNELS, Target, envelope_controller as ev};
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "envelope-controller"}));
@@ -1713,7 +1713,7 @@ mod tests {
 
     #[test]
     fn a_bus_solos_with_its_sources_and_destinations_in_one_undo_step() {
-        use loopcraft_audio::{PlayMode, render_offline};
+        use jam_audio::{PlayMode, render_offline};
         let mut s = Session::default();
         // Channels 0 and 1 play into inserts 1 and 2, which feed only bus 3; 3 feeds only insert 4.
         // Channel 2 plays into insert 5, straight to the master. Channel 3 plays into insert 6,

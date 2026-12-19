@@ -6,7 +6,7 @@
 //! renderer was made cheaper and held through it: a change that is meant to cost less and sound
 //! the same leaves them alone. The counters at the end are what stands in for a clock in CI.
 
-use loopcraft_project::{Plugin, PluginKind};
+use jam_project::{Plugin, PluginKind};
 
 use super::bench::{bank, busy_input, effects, feed, generators, looping, one_effect, plugin, solo, stress};
 use super::*;
@@ -182,7 +182,7 @@ fn a_silent_project_hands_its_effects_nothing_to_work_on() {
 
 #[test]
 fn a_song_that_stands_still_works_out_its_coefficients_once() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, EffectSlot, parametric_eq as peq};
+    use jam_project::{AutoPoint, AutomationClip, Clip, EffectSlot, parametric_eq as peq};
     let mut p = (*solo(plugin(PluginKind::SuperSaw, None))).clone();
     p.mixer[1].effects =
         [PluginKind::Eq, PluginKind::ParametricEq, PluginKind::Vocoder].map(|kind| EffectSlot { plugin: plugin(kind, None), ..EffectSlot::default() }).into();

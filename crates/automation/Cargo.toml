@@ -1,6 +1,6 @@
 [package]
-name = "loopcraft-automation"
-description = "LoopCraft for agents: the MCP server, headless and bridged to the running app"
+name = "jam-automation"
+description = "jaM. for agents: the MCP server, headless and bridged to the running app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,5 +10,5 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-loopcraft-engine = { workspace = true }
+jam-engine = { workspace = true }
 serde_json = { workspace = true }

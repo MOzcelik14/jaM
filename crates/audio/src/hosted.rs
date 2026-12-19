@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use loopcraft_project::{Format, Hosted as Entry, Project};
+use jam_project::{Format, Hosted as Entry, Project};
 
 /// A note for a hosted instrument, `at` frames into the block. A velocity of 0 ends the note.
 /// Played live, it may instead be a touch on a held key or the wheel ([`Touch`]).
@@ -315,7 +315,7 @@ impl Hosts {
                     .and_then(|live| live.live.get(&entry.uid).filter(|(was, _)| *was == identity).map(|(_, shared)| shared.clone()))
             };
             let state = kept.map(|(_, shared)| shared.clone()).or_else(live).and_then(|shared| state_of(&shared)).unwrap_or_else(|| entry.state_bytes());
-            let loaded = LOADER.get().ok_or_else(|| "this build of LoopCraft does not load installed plugins".to_string());
+            let loaded = LOADER.get().ok_or_else(|| "this build of jaM. does not load installed plugins".to_string());
             match loaded.and_then(|loader| loader.load(entry, &state, rate, MAX_BLOCK)) {
                 Ok(plugin) => {
                     hosts.delays.push((entry.uid, plugin.latency().min(MAX_DELAY)));

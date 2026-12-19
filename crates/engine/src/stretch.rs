@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use loopcraft_audio::{Hosts, Impulses, Renderer, SampleBank, Stretched, ticks_to_secs};
-use loopcraft_project::{PPQ, PluginKind, Project, sampler};
+use jam_audio::{Hosts, Impulses, Renderer, SampleBank, Stretched, ticks_to_secs};
+use jam_project::{PPQ, PluginKind, Project, sampler};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, channel_mut, cmd, index, missing, num};
@@ -80,7 +80,7 @@ struct Made {
     stretched: Arc<Stretched>,
     responses: Arc<Impulses>,
     hosts: Arc<Hosts>,
-    staged: Option<loopcraft_audio::Staged>,
+    staged: Option<jam_audio::Staged>,
 }
 
 /// Makes what `project` plays at the renderer's rate, without holding the renderer: from what
@@ -128,7 +128,7 @@ fn commit(queue: &Mutex<Restretch>, renderer: &Mutex<Renderer>, made: Made) {
         let unstaged = made.staged.map(|staged| r.install(staged));
         // The plugins the renderer plays are the live ones (taken over with the staging above
         // when they are new).
-        (r.set_stretched(made.stretched), r.set_impulses(made.responses), unstaged, loopcraft_audio::hosted::set_live(&r.hosts()))
+        (r.set_stretched(made.stretched), r.set_impulses(made.responses), unstaged, jam_audio::hosted::set_live(&r.hosts()))
     };
 }
 
@@ -169,7 +169,7 @@ fn set_tempo(s: &mut Session, p: &Value, stretch: bool) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_dsp::AudioBuffer;
+    use jam_dsp::AudioBuffer;
 
     use super::*;
 
@@ -340,7 +340,7 @@ mod tests {
     /// The default project with an installed instrument of `uid` on its first channel.
     fn with_plugin(uid: u64) -> Arc<Project> {
         let mut p = Project::default();
-        p.channels[0].plugin = loopcraft_project::Plugin::of_hosted(loopcraft_project::Hosted { id: "synth".into(), uid, ..Default::default() }, true);
+        p.channels[0].plugin = jam_project::Plugin::of_hosted(jam_project::Hosted { id: "synth".into(), uid, ..Default::default() }, true);
         Arc::new(p)
     }
 

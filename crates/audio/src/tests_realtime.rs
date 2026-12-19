@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use super::tests::biggest_step;
 use super::*;
-use loopcraft_project::{AutoPoint, AutomationClip, Channel, Clip, EffectSlot, Note, Plugin, PluginKind, STEP, convolution as cv, sampler};
+use jam_project::{AutoPoint, AutomationClip, Channel, Clip, EffectSlot, Note, Plugin, PluginKind, STEP, convolution as cv, sampler};
 
 /// Two bars with everything the realtime path has a special case for: a kick, a plucked chord
 /// through an arpeggio with echoes, a stretched audio clip, a delay and a convolution reverb, and
@@ -36,7 +36,7 @@ pub(super) fn busy() -> (Arc<Project>, Arc<SampleBank>) {
         Target::InsertPan { insert: 1 },
         Target::EffectMix { insert: 1, slot: 1 },
         Target::EffectParam { insert: 1, slot: 0, param: 1 },
-        Target::ChannelParam { channel: p.channels[osc].id, param: loopcraft_project::osc3::CUTOFF },
+        Target::ChannelParam { channel: p.channels[osc].id, param: jam_project::osc3::CUTOFF },
         Target::Tempo,
     ];
     let clip = |track: usize, start: u32, len: u32, source: ClipSource| Clip {
@@ -122,7 +122,7 @@ fn a_render_is_what_it_was_bit_for_bit() {
 fn written(p: &Project) -> Vec<f32> {
     let params = |plugin: &Plugin| (0..plugin.kind.params().len()).map(|i| plugin.get(i)).collect::<Vec<_>>();
     let channels = p.channels.iter().flat_map(|ch| [vec![ch.volume, ch.pan], params(&ch.plugin)].concat());
-    let slots = |insert: &loopcraft_project::Insert| insert.effects.iter().flat_map(|slot| [vec![slot.mix], params(&slot.plugin)].concat()).collect::<Vec<_>>();
+    let slots = |insert: &jam_project::Insert| insert.effects.iter().flat_map(|slot| [vec![slot.mix], params(&slot.plugin)].concat()).collect::<Vec<_>>();
     let mixer = p.mixer.iter().flat_map(|insert| [vec![insert.volume, insert.pan], slots(insert)].concat());
     std::iter::once(p.tempo).chain(channels).chain(mixer).collect()
 }

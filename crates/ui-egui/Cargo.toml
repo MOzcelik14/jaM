@@ -1,6 +1,6 @@
 [package]
-name = "loopcraft-ui-egui"
-description = "The LoopCraft egui frontend (swappable): toolbar, browser, channel rack, piano roll, playlist, mixer, control channel"
+name = "jam-ui-egui"
+description = "The jaM. egui frontend (swappable): toolbar, browser, channel rack, piano roll, playlist, mixer, control channel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,13 +10,13 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-loopcraft-dsp = { workspace = true }
-loopcraft-project = { workspace = true }
+jam-dsp = { workspace = true }
+jam-project = { workspace = true }
 # The one place a channel's notes become what it plays: the rack's lights follow it.
-loopcraft-audio = { workspace = true }
-loopcraft-engine = { workspace = true }
+jam-audio = { workspace = true }
+jam-engine = { workspace = true }
 craft-midi = { workspace = true }
-loopcraft-midi = { workspace = true }
+jam-midi = { workspace = true }
 # egui 0.37 moved the symbol and emoji fallbacks its default fonts had (★, ▸) behind this feature.
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 eframe = { workspace = true, features = ["default_fonts", "wgpu"] }

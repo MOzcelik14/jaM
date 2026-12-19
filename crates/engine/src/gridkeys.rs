@@ -5,7 +5,7 @@
 //! shortcuts are the grid's own: they run only while the grid has the keyboard, and a combination
 //! bound to one of them is taken from no command elsewhere ([`on_grid`]).
 
-use loopcraft_project::{MAX_TICK, Note, PPQ, STEP};
+use jam_project::{MAX_TICK, Note, PPQ, STEP};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, flag, need, note_indexes, notes_mut, num, tick};

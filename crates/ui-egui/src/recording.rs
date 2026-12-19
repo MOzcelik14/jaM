@@ -1,23 +1,23 @@
-//! What the app does with its audio input beside capturing takes (`LoopcraftApp::record_audio`):
+//! What the app does with its audio input beside capturing takes (`JamApp::record_audio`):
 //! what a host says of its devices' latency, how a take is corrected for it, input monitoring,
 //! the input's level and clip light, and the measurement of the round trip.
 //!
 //! Latency. A take is late by the output's latency, the input's and the master's plugin delay
 //! ([`reported`]); the recording offset of the preferences is added on top, and the sum is cut
-//! from the head of the take when it is kept (`loopcraft_engine::recording` says what that leaves).
+//! from the head of the take when it is kept (`jam_engine::recording` says what that leaves).
 //! The measurement plays a short sweep through the output (as a browser preview, past the mixer)
-//! while a take runs, and finds it in the take (`loopcraft_dsp::delay_of`): what it finds is the
+//! while a take runs, and finds it in the take (`jam_dsp::delay_of`): what it finds is the
 //! whole round trip as a take meets it, so the offset it offers is that less what is reported.
 
 use std::sync::Arc;
 
-use loopcraft_audio::MonitorRing;
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_engine::prefs;
-use loopcraft_engine::recording::Take;
+use jam_audio::MonitorRing;
+use jam_dsp::AudioBuffer;
+use jam_engine::prefs;
+use jam_engine::recording::Take;
 use serde_json::{Value, json};
 
-use crate::LoopcraftApp;
+use crate::JamApp;
 
 /// A delay as a host reports it: frames at the rate they are counted at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,12 +96,12 @@ pub(crate) fn chosen(mut audio: AudioBuffer, first: usize, stereo: bool, mono_fi
 
 /// Seconds by which a take is late as far as anyone says: the output's latency, the input's and
 /// the master's plugin delay.
-pub(crate) fn reported(app: &LoopcraftApp) -> f64 {
+pub(crate) fn reported(app: &JamApp) -> f64 {
     let devices = app.settings.output_latency().map_or(0.0, Latency::secs) + app.rec.input.map_or(0.0, |input| input.latency.secs());
     devices + app.session.with_renderer(|r| r.latency() as f64 / f64::from(r.sample_rate().max(1.0)))
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// How the take that capture began at `pos` (ticks) is kept: where its clip starts, and
     /// what is cut from it. A playhead between two ticks is made up for in frames, so the clip
     /// starts on the next tick with the sound that belongs there.
@@ -127,7 +127,7 @@ impl LoopcraftApp {
     pub(crate) fn follow_input(&mut self) {
         if self.session.monitor_input && self.recorder.is_none() {
             self.exec("options.monitorInput", json!({"on": false}));
-            self.status = "Monitoring needs an audio input: it is not available in this version of LoopCraft".into();
+            self.status = "Monitoring needs an audio input: it is not available in this version of jaM.".into();
         }
         self.rec.level = self.recorder.as_mut().map_or(0.0, |recorder| recorder.level());
         self.rec.clipped |= self.rec.level >= CLIP;
@@ -139,7 +139,7 @@ impl LoopcraftApp {
             self.end_take();
             if self.status.is_empty() {
                 let minutes = (self.rec.longest / 60.0) as u64;
-                self.status = format!("The take reached {minutes} minutes, the longest LoopCraft records: it was kept, and recording stopped");
+                self.status = format!("The take reached {minutes} minutes, the longest jaM. records: it was kept, and recording stopped");
             }
         }
         let key = (self.session.monitor_input, prefs::revision(), self.session.view.settings.is_some(), self.settings.outputs);
@@ -183,7 +183,7 @@ impl LoopcraftApp {
     pub(crate) fn start_capture(&mut self) -> Result<(), String> {
         let file = self.session.take_file().map_err(|e| e.to_string())?;
         self.rec.longest = file.longest();
-        self.recorder.as_mut().ok_or("this version of LoopCraft has no audio input")?.start(file)
+        self.recorder.as_mut().ok_or("this version of jaM. has no audio input")?.start(file)
     }
 
     /// Settings ▸ Audio ▸ Measure round trip: starts a take and plays the sweep into it.
@@ -193,13 +193,13 @@ impl LoopcraftApp {
             return;
         }
         if self.recorder.is_none() {
-            self.rec.measured = Some(Err("This version of LoopCraft has no audio input".into()));
+            self.rec.measured = Some(Err("This version of jaM. has no audio input".into()));
             return;
         }
         match self.start_capture() {
             Ok(()) => {
                 let rate = self.session.with_renderer(|r| r.sample_rate()) as u32;
-                let sweep = Arc::new(AudioBuffer { sample_rate: rate, channels: vec![loopcraft_dsp::sweep(rate)] });
+                let sweep = Arc::new(AudioBuffer { sample_rate: rate, channels: vec![jam_dsp::sweep(rate)] });
                 let before = self.session.with_renderer(|r| r.preview(Some(sweep)));
                 drop(before);
                 (self.rec.measuring, self.rec.measured) = (Some(self.now + LISTEN_SECS), None);
@@ -227,10 +227,8 @@ impl LoopcraftApp {
         let find = move || {
             heard.and_then(|audio| {
                 let (rate, audio) = (audio.sample_rate, chosen(audio, channel, false, true));
-                let found = audio
-                    .channels
-                    .first()
-                    .and_then(|heard| loopcraft_dsp::delay_of(&loopcraft_dsp::sweep(rate), heard, (f64::from(rate) * MAX_ROUND_TRIP_SECS) as usize));
+                let found =
+                    audio.channels.first().and_then(|heard| jam_dsp::delay_of(&jam_dsp::sweep(rate), heard, (f64::from(rate) * MAX_ROUND_TRIP_SECS) as usize));
                 let nothing = "Nothing heard. Join output and input with a cable, or hold the microphone to the speaker.";
                 found.map(|frames| frames as f64 / f64::from(rate.max(1))).ok_or_else(|| nothing.to_string())
             })
@@ -247,8 +245,8 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use loopcraft_engine::Session;
-    use loopcraft_engine::recording::longest_take_secs;
+    use jam_engine::Session;
+    use jam_engine::recording::longest_take_secs;
 
     use super::*;
     use crate::rig::{Rig, sandbox};
@@ -571,7 +569,7 @@ mod tests {
         // The sweep comes back 1000 frames after the take began: 20.83 ms, of which the devices
         // report 736 frames (15.33 ms).
         let mut heard = vec![0.0; RATE as usize];
-        heard.iter_mut().skip(1000).zip(loopcraft_dsp::sweep(RATE)).for_each(|(h, s)| *h = s * 0.3);
+        heard.iter_mut().skip(1000).zip(jam_dsp::sweep(RATE)).for_each(|(h, s)| *h = s * 0.3);
         input.0.borrow_mut().heard = AudioBuffer { sample_rate: RATE, channels: vec![heard] };
         rig.click("settings.audio.measure");
         assert!(rig.app().rec.measuring.is_some() && rig.app().session.with_renderer(|r| r.preview_pos()).is_some(), "listening, the sweep playing");
@@ -702,7 +700,7 @@ mod tests {
         let dir = sandbox("async_input_probe");
         let probes = Rc::new(RefCell::new(0));
         let ready = Rc::new(RefCell::new(None));
-        let mut app = LoopcraftApp::new(Session::default()).with_audio_recorder(Box::new(AsyncInput { probes: probes.clone(), ready: ready.clone() }));
+        let mut app = JamApp::new(Session::default()).with_audio_recorder(Box::new(AsyncInput { probes: probes.clone(), ready: ready.clone() }));
 
         // Startup with monitoring off and settings closed never probes the capture device.
         app.follow_input();

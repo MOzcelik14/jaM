@@ -6,7 +6,7 @@
 //! rendering this song takes some 33 KB.)
 
 use super::*;
-use loopcraft_project::{Channel, EffectSlot, Note, Plugin, PluginKind};
+use jam_project::{Channel, EffectSlot, Note, Plugin, PluginKind};
 
 /// The stack the render path must fit in with room to spare: on Windows some 100 KB of it can be
 /// used, which is the most one call chain of ours may take.

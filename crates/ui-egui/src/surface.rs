@@ -1,16 +1,16 @@
 //! Tools ▸ Control creator: the user's own control surface. Knobs, sliders and buttons are added
 //! from the strip along the top, laid out in a grid in the order they were added, and each one's
 //! right-click menu links it to the last tweaked parameter, unlinks, renames, changes its kind or
-//! removes it. What the surface holds is the project's (`loopcraft_engine::surface`); every change
+//! removes it. What the surface holds is the project's (`jam_engine::surface`); every change
 //! goes through a command.
 
 use egui::accesskit::Role;
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::surface::{kind_name, level, linked_name, steps};
-use loopcraft_project::{ControlKind, SurfaceControl};
+use jam_engine::surface::{kind_name, level, linked_name, steps};
+use jam_project::{ControlKind, SurfaceControl};
 use serde_json::json;
 
-use crate::LoopcraftApp;
+use crate::JamApp;
 use crate::focus;
 use crate::theme::{self as t, font};
 use crate::widgets::{self, LINE};
@@ -22,7 +22,7 @@ const CELL: egui::Vec2 = vec2(96.0, 120.0);
 /// Where the controls themselves sit in a cell, above its two lines of lettering.
 const FACE: f32 = 72.0;
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     if !app.session.view.control_creator {
         return;
     }
@@ -30,7 +30,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     app.session.view.control_creator = widgets::window(app, ctx, egui::Id::unique("surface"), "Control creator", at, workspace, frame, body);
 }
 
-fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
+fn body(app: &mut JamApp, ui: &mut Ui) {
     let controls = app.session.project.surface.clone();
     let rows = controls.len().div_ceil(COLUMNS).max(1);
     let size = vec2(COLUMNS as f32 * CELL.x + 2.0 * (PAD + 8.0), LINE + 8.0 + rows as f32 * CELL.y + 2.0 * (PAD + 8.0));
@@ -70,7 +70,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// One control: its face, what it is called and what it moves, and its right-click menu.
-fn cell_ui(app: &mut LoopcraftApp, ui: &mut Ui, n: usize, control: &SurfaceControl, cell: Rect) {
+fn cell_ui(app: &mut JamApp, ui: &mut Ui, n: usize, control: &SurfaceControl, cell: Rect) {
     let id = format!("surface.{n}");
     let (face, text) = cell.split_top_bottom_at_y(cell.top() + FACE);
     let linked = linked_name(&app.session, control);
@@ -144,7 +144,7 @@ fn cell_ui(app: &mut LoopcraftApp, ui: &mut Ui, n: usize, control: &SurfaceContr
 }
 
 /// The slider of control `n`, standing up: the bottom of its slot is the bottom of the parameter's range.
-fn slider(app: &mut LoopcraftApp, ui: &Ui, n: usize, rect: Rect, at: f32, linked: bool, hint: &str) -> egui::Response {
+fn slider(app: &mut JamApp, ui: &Ui, n: usize, rect: Rect, at: f32, linked: bool, hint: &str) -> egui::Response {
     let id = format!("surface.{n}");
     let resp = widgets::hit(app, ui, &id, rect, Sense::click_and_drag(), hint);
     let p = ui.painter();
@@ -183,7 +183,7 @@ fn nudged(nudge: focus::Nudge, at: f32, steps: Option<usize>) -> f32 {
 }
 
 /// The right-click menu of control `n`.
-fn menu(app: &mut LoopcraftApp, resp: &egui::Response, n: usize, control: &SurfaceControl) {
+fn menu(app: &mut JamApp, resp: &egui::Response, n: usize, control: &SurfaceControl) {
     let menu = format!("surface.{n}.menu");
     let tweaked = app.session.controllers.last_tweaked.as_ref().map(|tweak| tweak.label.clone());
     let mut picked: Option<(&str, serde_json::Value)> = None;
@@ -219,12 +219,12 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, n: usize, control: &Surfa
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
-    use loopcraft_project::{PluginKind, Target, drum};
+    use jam_engine::Session;
+    use jam_project::{PluginKind, Target, drum};
 
     use super::*;
 
-    type Harness<'a> = egui_kittest::Harness<'a, LoopcraftApp>;
+    type Harness<'a> = egui_kittest::Harness<'a, JamApp>;
 
     fn place(h: &Harness<'_>, id: &str) -> Rect {
         h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1
@@ -248,7 +248,7 @@ mod tests {
     fn window() -> Harness<'static> {
         let mut session = Session::default();
         session.view.browser = false;
-        let mut h = Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
         h.state_mut().invoke("tools.controlCreator");
         h.run_steps(3);

@@ -3,11 +3,11 @@
 //! playlist's automation clips and the automation editor both draw and edit their curves here.
 
 use egui::{Color32, Pos2, Rangef, Shape, Stroke, Ui, pos2};
-use loopcraft_project::{AutoPoint, AutomationClip, CurveMode, MAX_POINTS};
+use jam_project::{AutoPoint, AutomationClip, CurveMode, MAX_POINTS};
 use serde_json::json;
 
 use crate::theme as t;
-use crate::{LoopcraftApp, snap, widgets};
+use crate::{JamApp, snap, widgets};
 
 /// How close the pointer has to be to a point or a handle to take it.
 const GRAB: f32 = 7.0;
@@ -74,7 +74,7 @@ pub fn room(points: &[AutoPoint], from: u32, to: u32) -> usize {
 }
 
 /// Says that a stroke stopped where the curve ran out of room: what it wrote up to there stays.
-pub fn full(app: &mut LoopcraftApp) {
+pub fn full(app: &mut JamApp) {
     app.status = format!("The curve is full: an automation clip holds at most {MAX_POINTS} points, and the stroke stops there");
 }
 
@@ -202,7 +202,7 @@ pub fn paint(p: &egui::Painter, frame: &Frame, auto: &AutomationClip, span: Rang
 
 /// Follows a drag of `hit` to `pos`: a point goes where the pointer is (its tick on the `grid`,
 /// between its neighbours), a stretch bends until its handle is level with the pointer.
-pub fn drag(app: &mut LoopcraftApp, frame: &Frame, automation: usize, hit: Hit, pos: Pos2, grid: u32, key: &str) {
+pub fn drag(app: &mut JamApp, frame: &Frame, automation: usize, hit: Hit, pos: Pos2, grid: u32, key: &str) {
     let level = frame.level(pos.y);
     match hit {
         Hit::Point(index) => {
@@ -222,7 +222,7 @@ pub fn drag(app: &mut LoopcraftApp, frame: &Frame, automation: usize, hit: Hit, 
 
 /// The right-click menu of point `index`: the shape of the stretch after it, its level typed in
 /// or copied and pasted, and Delete. Its entries are `<menu>.<item>` for agents.
-pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: usize, index: usize) {
+pub fn point_menu(app: &mut JamApp, ui: &mut Ui, menu: &str, automation: usize, index: usize) {
     let project = app.session.project.clone();
     let Some((auto, point)) = project.automation.get(automation).and_then(|auto| Some((auto, auto.points.get(index)?))) else { return ui.close() };
     let at = json!({"automation": automation, "index": index});
@@ -255,7 +255,7 @@ pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: u
     }
     ui.separator();
     if widgets::menu_item(app, ui, menu, "typeValue", "Type in value…", true) {
-        let shown = loopcraft_engine::autoedit::readout(&project, &auto.target, point.value);
+        let shown = jam_engine::autoedit::readout(&project, &auto.target, point.value);
         app.ask("Point value", &shown, "automation.pointValue", at.clone());
     }
     if widgets::menu_item(app, ui, menu, "copyValue", "Copy value", true) {

@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, Noise, pan_gains};
-use loopcraft_project::{Plugin, granular as gr};
+use jam_dsp::{AudioBuffer, Noise, pan_gains};
+use jam_project::{Plugin, granular as gr};
 
 use crate::key_ratio;
 

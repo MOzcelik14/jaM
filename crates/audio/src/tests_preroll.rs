@@ -1,5 +1,5 @@
 use super::*;
-use loopcraft_project::Note;
+use jam_project::Note;
 
 /// A note on the first beat at 120 BPM and 8 kHz: a bar is 16000 frames, a beat 4000.
 fn renderer(lead_in: LeadIn) -> Renderer {

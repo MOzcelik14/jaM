@@ -2,7 +2,7 @@
 //! and links to parameters, kept in the project (`surface` in `engine.inspect`).
 //!
 //! A control drives its parameter as a linked hardware controller does: what it is set to (0–1)
-//! lands through [`loopcraft_project::Project::apply_automation`], across the parameter's own
+//! lands through [`jam_project::Project::apply_automation`], across the parameter's own
 //! range; a button switches between the bottom and the top of it. It links the way a controller
 //! does, to a target named as `automation.add` takes one or to the last tweaked parameter. A move
 //! of a control counts as a tweak of its parameter (`controllers::target_of`), so the last
@@ -10,7 +10,7 @@
 //! it. Unlike a hardware controller's, a control's moves are undo steps, one to a gesture (`drag`),
 //! as every control on screen makes them.
 
-use loopcraft_project::{ControlKind, MAX_SURFACE, MAX_SURFACE_NAME, SurfaceControl, Target};
+use jam_project::{ControlKind, MAX_SURFACE, MAX_SURFACE_NAME, SurfaceControl, Target};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, describe, index, missing, need, parse_target, text, toggle};
@@ -189,7 +189,7 @@ fn move_control(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{PluginKind, drum};
+    use jam_project::{PluginKind, drum};
 
     use super::*;
 
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(s.project.surface[0].name, insert_name);
         run(&mut s, "surface.add", json!({"target": {"type": "channel-pan", "channel": 2}}));
         run(&mut s, "surface.add", json!({"kind": "button", "name": "Spare"}));
-        let path = std::env::temp_dir().join(format!("loopcraft-surface-{}.loopcraft", std::process::id()));
+        let path = std::env::temp_dir().join(format!("jam-surface-{}.jam", std::process::id()));
         run(&mut s, "file.save", json!({"path": path.to_string_lossy()}));
 
         let mut again = Session::default();

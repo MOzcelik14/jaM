@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use loopcraft_project::{
+use jam_project::{
     AudioProps, AutoPoint, AutomationClip, ChannelSettings, Clip, ControllerLink, CurveMode, EffectSlot, Lfo, LfoShape, Note, Plugin, PluginKind, Send,
 };
 
@@ -262,7 +262,7 @@ fn no_tick_count_or_index_in_a_project_makes_the_renderer_panic_or_shout() {
 #[test]
 fn the_piano_stays_finite_and_bounded_at_every_extreme_and_reuses_its_voices() {
     let kind = PluginKind::Piano;
-    let all = |pick: fn(&loopcraft_project::ParamDesc) -> f32| kind.params().iter().map(pick).collect::<Vec<_>>();
+    let all = |pick: fn(&jam_project::ParamDesc) -> f32| kind.params().iter().map(pick).collect::<Vec<_>>();
     let mut settings = vec![all(|d| d.default), all(|d| d.min), all(|d| d.max), vec![f32::NAN; 5], vec![f32::INFINITY; 5], vec![-1e30; 5]];
     for (i, d) in kind.params().iter().enumerate() {
         for end in [d.min, d.max] {

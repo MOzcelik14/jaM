@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use loopcraft_project::{ClipSource, Note, STEP, Tick};
+use jam_project::{ClipSource, Note, STEP, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -293,10 +293,7 @@ impl Chords<'_> {
 pub fn chords(h: &Harmony, bar: Tick) -> Result<Vec<Note>> {
     let c = Chords::of(h, bar, None)?;
     let note = |start: Tick, step: &i32| Note { start, len: c.len, key: c.key(*step), vel: c.velocity, ..Note::default() };
-    Ok((0u32..)
-        .zip(&c.chords)
-        .flat_map(|(n, chord)| chord.iter().map(move |step| note(n.saturating_mul(c.len).min(loopcraft_project::MAX_TICK), step)))
-        .collect())
+    Ok((0u32..).zip(&c.chords).flat_map(|(n, chord)| chord.iter().map(move |step| note(n.saturating_mul(c.len).min(jam_project::MAX_TICK), step))).collect())
 }
 
 /// The riff `p` describes, in a project whose bars are `bar` ticks: its chords, arpeggiated,
@@ -522,7 +519,7 @@ fn show_in_browser(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{EffectSlot, PPQ};
+    use jam_project::{EffectSlot, PPQ};
 
     use super::*;
     use crate::Error;
@@ -781,9 +778,9 @@ mod tests {
         assert_eq!(names, ["Kick", "Kick 2", "Channel 3", "Snare"]);
 
         // The file then holds what the report says: a track per channel with notes, by those names.
-        let path = std::env::temp_dir().join(format!("loopcraft-prepare-{}.mid", std::process::id()));
+        let path = std::env::temp_dir().join(format!("jam-prepare-{}.mid", std::process::id()));
         run(&mut s, "file.exportMidi", json!({"path": path.to_str().unwrap(), "mode": "pattern"}));
-        let smf = loopcraft_midi::read(&std::fs::read(&path).unwrap()).unwrap();
+        let smf = jam_midi::read(&std::fs::read(&path).unwrap()).unwrap();
         std::fs::remove_file(&path).unwrap();
         // (Drums are on the tenth MIDI channel, each on its General MIDI key: a kick and a snare.)
         let written: Vec<(&str, usize, u8, u8)> = smf.tracks.iter().map(|t| (t.name.as_str(), t.notes.len(), t.notes[0].channel, t.notes[0].key)).collect();
@@ -884,7 +881,7 @@ mod tests {
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(locked(&s), [true, true, false], "locking and unlocking are undo steps");
         // Tracks from before the lock load unlocked.
-        assert!(!serde_json::from_value::<loopcraft_project::Track>(json!({"name": "Drums"})).unwrap().locked);
+        assert!(!serde_json::from_value::<jam_project::Track>(json!({"name": "Drums"})).unwrap().locked);
     }
 
     #[test]

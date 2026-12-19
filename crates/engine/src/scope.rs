@@ -57,7 +57,7 @@ pub fn isolated() -> bool {
 pub(crate) fn folder() -> Option<PathBuf> {
     /// Process ids come round again: whatever an earlier run left under this one goes first.
     static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
-        let root = std::env::temp_dir().join(format!("loopcraft-test-data-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("jam-test-data-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         root
     });

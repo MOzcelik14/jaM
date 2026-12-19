@@ -10,14 +10,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{Align2, Pos2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::prefs::{self, Tab};
-use loopcraft_engine::{COMMANDS, Theme};
+use jam_engine::prefs::{self, Tab};
+use jam_engine::{COMMANDS, Theme};
 use serde_json::{Value, json};
 
 use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
 use crate::theme as t;
 use crate::widgets::{self, Icon, LINE, list, text_button};
-use crate::{AudioSettingsHost, Bound, LoopcraftApp, SystemSettingsHost, SystemSight, control};
+use crate::{AudioSettingsHost, Bound, JamApp, SystemSettingsHost, SystemSight, control};
 
 const SIZE: egui::Vec2 = vec2(480.0, 510.0);
 const PAD: f32 = 12.0;
@@ -174,7 +174,7 @@ impl State {
     }
 
     /// Tells the MIDI output where the transport is and what its sync sends.
-    pub fn midi_cue(&mut self, cue: loopcraft_midi::sync::Cue) {
+    pub fn midi_cue(&mut self, cue: jam_midi::sync::Cue) {
         if let Some(host) = self.midi_out.as_mut() {
             host.cue(cue);
         }
@@ -189,7 +189,7 @@ impl State {
 /// While a shortcut cell waits, the computer keyboard is its alone: the next combination is
 /// bound, Esc backs out, Backspace or Delete leaves the command (or script) without a shortcut.
 /// Returns whether a cell was waiting, so that nothing else acts on what was pressed.
-pub fn capture(app: &mut LoopcraftApp, ctx: &egui::Context) -> bool {
+pub fn capture(app: &mut JamApp, ctx: &egui::Context) -> bool {
     use egui::{Event, Key};
     if app.session.view.settings != Some(Tab::Keyboard) {
         // (And the tab reads the scripts afresh when it opens again.)
@@ -284,7 +284,7 @@ impl Sight {
 
 /// Applies interface scale, high contrast and reduce motion as the preferences and the system's
 /// settings have them now, when either changed. Called before anything of a frame is drawn, and
-/// from [`LoopcraftApp::with_context`] before the first pass, so that what is known then (the
+/// from [`JamApp::with_context`] before the first pass, so that what is known then (the
 /// saved preferences, a browser's preferences) is how the first frame looks.
 ///
 /// `initial` is for that call alone, before the host has measured the window for any pass: the
@@ -295,7 +295,7 @@ impl Sight {
 ///
 /// This is the one place the system's settings are asked for: the whole frame (the Settings
 /// window included) is drawn from what they said as it began.
-pub(crate) fn follow(app: &mut LoopcraftApp, ctx: &egui::Context, initial: bool) -> bool {
+pub(crate) fn follow(app: &mut JamApp, ctx: &egui::Context, initial: bool) -> bool {
     if let Some(system) = app.settings.system_host.as_mut().and_then(|host| host.poll()) {
         app.settings.system = system;
     }
@@ -310,7 +310,7 @@ const FIRST_ANSWER_SECS: f64 = 1.0;
 /// is first drawn: while the system's first answer is on its way (see [`awaiting_system`]), and
 /// when that answer has just `rescaled` the interface, which takes from the next pass (this one was
 /// measured for the old zoom). After, the scale is applied by discarding the pass ([`apply_sight`]).
-pub(crate) fn hold_workspace(app: &mut LoopcraftApp, ctx: &egui::Context, rescaled: bool) -> bool {
+pub(crate) fn hold_workspace(app: &mut JamApp, ctx: &egui::Context, rescaled: bool) -> bool {
     if app.settings.workspace_drawn {
         return false;
     }
@@ -328,7 +328,7 @@ pub(crate) fn hold_workspace(app: &mut LoopcraftApp, ctx: &egui::Context, rescal
 /// The system's first answer is on its way (see [`SystemSettingsHost::waiting`]), and has been for
 /// less than [`FIRST_ANSWER_SECS`]. A frame is asked for when the wait is up; the answer wakes one
 /// itself.
-fn awaiting_system(app: &mut LoopcraftApp, ctx: &egui::Context) -> bool {
+fn awaiting_system(app: &mut JamApp, ctx: &egui::Context) -> bool {
     if !app.settings.system_host.as_ref().is_some_and(|host| host.waiting()) {
         return false;
     }
@@ -342,7 +342,7 @@ fn awaiting_system(app: &mut LoopcraftApp, ctx: &egui::Context) -> bool {
 }
 
 /// [`follow`] without asking the system again: what the preferences changed to since.
-fn apply_sight(app: &mut LoopcraftApp, ctx: &egui::Context, initial: bool) -> bool {
+fn apply_sight(app: &mut JamApp, ctx: &egui::Context, initial: bool) -> bool {
     let system = app.settings.system;
     // Where the window's scale carries the text size, it is part of what the zoom answers to.
     let native = ctx.native_pixels_per_point().filter(|_| system.text_scale_in_window);
@@ -453,12 +453,12 @@ fn text_in_window(native: Option<f32>, reading: f64, now: f64, scale: &mut Windo
 
 /// Applies the preferences when they have changed (interface scale, high contrast and reduce
 /// motion through [`follow`]), and ends a test tone that has run its time.
-fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
+fn sync(app: &mut JamApp, ctx: &egui::Context) {
     if let Some((_, id)) = app.settings.tone.filter(|(until, _)| app.now >= *until) {
         app.settings.tone = None;
         // Its channel may have moved in the rack since (one that is gone took its note with it).
         if let Some(channel) = app.session.project.channels.iter().position(|ch| ch.id == id) {
-            app.exec("channel.noteOff", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY}));
+            app.exec("channel.noteOff", json!({"channel": channel, "key": jam_project::ROOT_KEY}));
         }
     }
     while let Some(opened) = app.settings.host.as_mut().and_then(|host| host.poll()) {
@@ -512,7 +512,7 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
 /// output back once it is. A change of settings that fails is always said, as the user waits for
 /// it; a failure the host meets again by itself as it opens the output again (every few seconds
 /// while a sound server is down) leaves the status line to whatever has been said since.
-fn delivered(app: &mut LoopcraftApp, opened: Result<String, String>) {
+fn delivered(app: &mut JamApp, opened: Result<String, String>) {
     match &opened {
         Err(e) => {
             // The app runs on, silent, and says why.
@@ -534,7 +534,7 @@ fn delivered(app: &mut LoopcraftApp, opened: Result<String, String>) {
     app.settings.opened = Some(opened);
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     sync(app, ctx);
     let Some(tab) = app.session.view.settings else {
         // Listed again the next time the window opens: devices come and go.
@@ -566,14 +566,14 @@ impl Rows {
 
 /// A drop-down over the setting `key`: shows the choice that matches the current value and sends
 /// the picked one. Each entry registers as `<id>.<n>`.
-fn choice(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, options: &[(String, Value)], hint: &str) {
+fn choice(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, options: &[(String, Value)], hint: &str) {
     if let Some(option) = pick(app, ui, id, rect, &current[key], options, hint) {
         app.exec("options.set", json!({key: option}));
     }
 }
 
 /// A drop-down that shows which of `options` is `value`; the one picked from it.
-fn pick(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: &Value, options: &[(String, Value)], hint: &str) -> Option<Value> {
+fn pick(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, value: &Value, options: &[(String, Value)], hint: &str) -> Option<Value> {
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     widgets::button_face(p, rect, &resp, t::BUTTON(), false);
@@ -603,7 +603,7 @@ fn pick(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: &Value, op
 }
 
 /// An on/off light over the boolean setting `key`.
-pub(crate) fn toggle(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, hint: &str) {
+pub(crate) fn toggle(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, hint: &str) {
     let on = current[key] == true;
     let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
     if widgets::led(app, ui, id, lamp, on, hint).clicked() {
@@ -614,7 +614,7 @@ pub(crate) fn toggle(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key:
 /// An on/off light over the setting `key` that can also follow the system's own (null): it shows
 /// `on`, what applies; pressed, it sets the other. Beside it a second light, `<id>.system`, hands
 /// the setting back to the system, or takes it over as it stands.
-fn system_toggle(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, (key, name): (&str, &str), current: &Value, on: bool, hint: &str) {
+fn system_toggle(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, (key, name): (&str, &str), current: &Value, on: bool, hint: &str) {
     let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
     if widgets::led(app, ui, id, lamp, on, hint).clicked() {
         app.exec("options.set", json!({key: !on}));
@@ -655,17 +655,17 @@ fn listed(state: &mut State) -> &[Vec<String>; 4] {
 }
 
 /// The Rescan button of the device tabs.
-fn rescan(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect) {
+fn rescan(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect) {
     if text_button(app, ui, id, rect, "Rescan devices", false, "Lists the audio and MIDI devices again and reopens them") {
         app.settings.rescan();
         app.rec.seen = None;
     }
 }
 
-fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
+fn audio(app: &mut JamApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let listed = listed(&mut app.settings);
     let (outputs, inputs) = (devices("System default", &listed[0]), devices("System default", &listed[1]));
-    choice(app, ui, "settings.audio.output", rows.next(ui, "Output device"), "output_device", current, &outputs, "The device LoopCraft plays through");
+    choice(app, ui, "settings.audio.output", rows.next(ui, "Output device"), "output_device", current, &outputs, "The device jaM. plays through");
     choice(app, ui, "settings.audio.input", rows.next(ui, "Input device"), "input_device", current, &inputs, "The device audio is recorded from");
     let sizes = numbers(&[0, 64, 128, 256, 512, 1024, 2048, 4096], "Device default", "frames");
     choice(
@@ -697,7 +697,7 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     widgets::lcd(&p, display, "", 11.0, t::TEXT(), Align2::LEFT_TOP);
     app.register("settings.audio.opened", display);
     let (text, color) = match (&app.settings.host, &app.settings.opened) {
-        (None, _) => ("This version of LoopCraft plays through the system's own output.\nAudio devices cannot be chosen here.".to_string(), t::TEXT_DIM()),
+        (None, _) => ("This version of jaM. plays through the system's own output.\nAudio devices cannot be chosen here.".to_string(), t::TEXT_DIM()),
         (_, Some(Ok(opened))) => (opened.clone(), t::LED()),
         (_, Some(Err(e))) => (format!("No audio\n{e}"), t::RECORD()),
         (_, None) if app.settings.opening => ("Opening audio output…".to_string(), t::TEXT_DIM()),
@@ -725,7 +725,7 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     {
         let channel = app.session.channel;
         if let Some(id) = app.session.project.channels.get(channel).map(|ch| ch.id)
-            && app.exec("channel.noteOn", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY})).is_some()
+            && app.exec("channel.noteOn", json!({"channel": channel, "key": jam_project::ROOT_KEY})).is_some()
         {
             app.settings.tone = Some((app.now + TONE, id));
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TONE));
@@ -737,7 +737,7 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
 /// A number in a display that is dragged up or down (an arrow key moves it too) and written to
 /// the setting `key` once, when the drag ends: in steps of `unit`, between `min` and `max`.
 fn number(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ui: &Ui,
     id: &str,
     rect: Rect,
@@ -754,7 +754,7 @@ fn number(
 
 /// As [`number`], for a number that is `stored`: the value to write, when there is one.
 fn dial(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ui: &Ui,
     id: &str,
     rect: Rect,
@@ -804,9 +804,9 @@ fn level_bar(p: &egui::Painter, rect: Rect, level: f32) {
 
 /// The recording rows of the Audio tab: which input channels a take is made of, the recording
 /// offset and the measurement that finds it, and input monitoring with the input's meter.
-fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
+fn recording(app: &mut JamApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let p = ui.painter().clone();
-    let switch = |app: &mut LoopcraftApp, id: &str, rect: Rect, key: &str, caption: &str, hint: &str| {
+    let switch = |app: &mut JamApp, id: &str, rect: Rect, key: &str, caption: &str, hint: &str| {
         toggle(app, ui, id, rect, key, current, hint);
         widgets::label(&p, rect.with_min_x(rect.left() + rect.height() + 4.0), caption, 11.5, t::TEXT());
     };
@@ -912,7 +912,7 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
 /// The MIDI input ports, each with its on/off light. A port that is switched on but not connected
 /// stays listed, so that it can be switched off. Below them, the output port that notes and clock
 /// are sent to (Options ▸ Enable MIDI output and Enable MIDI master sync).
-fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
+fn midi(app: &mut JamApp, ui: &mut Ui, area: Rect, current: &Value) {
     let enabled: BTreeSet<&str> = current["midi_inputs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let [_, _, connected, outputs] = listed(&mut app.settings).clone();
     let ports: Vec<(&str, bool)> = connected
@@ -927,7 +927,7 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
     let shaping = app.settings.velocity_port.clone().filter(custom);
     let (body, editor) = if shaping.is_some() { body.split_top_bottom_at_y(body.bottom() - CURVE_H) } else { (body, Rect::NOTHING) };
     let about = match (&app.settings.midi, ports.is_empty()) {
-        (None, _) => "This version of LoopCraft has no MIDI input.",
+        (None, _) => "This version of jaM. has no MIDI input.",
         (_, true) => "No MIDI input ports found. Connect a keyboard, then rescan.",
         _ => "Input ports: the ones switched on play the selected channel",
     };
@@ -939,7 +939,7 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
     list(app, ui, "settings.midi.list", body, ports.len(), |app, ui, n, line| {
         let Some(&(name, connected)) = ports.get(n) else { return };
         // Told with the port's name, so that a screen reader tells one port's controls from another's.
-        let tell = |app: &LoopcraftApp, id: &str, what: &str| widgets::access(app, ui, egui::Id::unique(id), |node| node.set_label(format!("{what} {name}")));
+        let tell = |app: &JamApp, id: &str, what: &str| widgets::access(app, ui, egui::Id::unique(id), |node| node.set_label(format!("{what} {name}")));
         let on = enabled.contains(name);
         let lamp = Rect::from_min_size(line.min, vec2(LINE, LINE));
         let id = format!("settings.midi.{n}");
@@ -1026,7 +1026,7 @@ fn room(points: &[[u8; 2]], i: usize) -> (u8, u8) {
 /// takes one away; the last key struck on the port shows where it lands. Beside it the same from
 /// the keyboard: the selected point, its two velocities (arrow keys move them), Add and Remove.
 /// Each point registers as `settings.midi.curve.<n>`.
-fn velocity_curve(app: &mut LoopcraftApp, ui: &Ui, area: Rect, port: &str) {
+fn velocity_curve(app: &mut JamApp, ui: &Ui, area: Rect, port: &str) {
     let velocity = prefs::velocity_of(port);
     let (graph, side) = area.split_left_right_at_x(area.left() + area.height());
     let hint = "Click to add a point, drag one to move it, right-click one to take it away";
@@ -1260,7 +1260,7 @@ fn line(row: Row, names: &[String]) -> Option<Line<'_>> {
 
 /// The user's scripts as the Keyboard tab lists them, and when they were read: read as the tab
 /// opens, and again at most every [`SCRIPTS_EVERY`] seconds while it is open.
-fn scripts(app: &mut LoopcraftApp) -> (f64, Vec<String>) {
+fn scripts(app: &mut JamApp) -> (f64, Vec<String>) {
     match app.settings.scripts.take() {
         Some((at, names)) if (0.0..SCRIPTS_EVERY).contains(&(app.now - at)) => (at, names),
         _ => (app.now, all_scripts()),
@@ -1270,7 +1270,7 @@ fn scripts(app: &mut LoopcraftApp) -> (f64, Vec<String>) {
 /// Every one of the user's scripts, however many (the menu lists so many; a key may be bound to
 /// any), in the order the menu lists them. A folder that cannot be read through gives the menu's.
 fn all_scripts() -> Vec<String> {
-    let Some(all) = loopcraft_engine::scripts::all_names() else { return loopcraft_engine::scripts::names() };
+    let Some(all) = jam_engine::scripts::all_names() else { return jam_engine::scripts::names() };
     let mut names: Vec<String> = all.into_iter().collect();
     names.sort_by_key(|name| name.to_lowercase());
     names
@@ -1278,7 +1278,7 @@ fn all_scripts() -> Vec<String> {
 
 /// Every command and every script of the user's with its shortcut. Clicking a shortcut makes it
 /// wait for the next combination pressed (see [`capture`]).
-fn keyboard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+fn keyboard(app: &mut JamApp, ui: &mut Ui, area: Rect) {
     let (head, rest) = area.split_top_bottom_at_y(area.top() + 24.0);
     let (field, all) = head.split_left_right_at_x(head.right() - 96.0);
     let edit = ui.put(field, egui::TextEdit::singleline(&mut app.settings.search).hint_text("Search commands and scripts").desired_width(field.width()));
@@ -1334,7 +1334,7 @@ fn keyboard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     app.settings.scripts = Some((read, names));
 }
 
-fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
+fn general(app: &mut JamApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let languages: Vec<(String, Value)> = std::iter::once((crate::i18n::tr("System language").to_string(), json!(crate::i18n::SYSTEM_LANGUAGE)))
         .chain(crate::i18n::LANGUAGES.iter().filter(|l| crate::i18n::available(l.code)).map(|l| (l.name.to_string(), json!(l.code))))
         .collect();
@@ -1390,9 +1390,9 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         current,
         crate::i18n::tr("A click on every beat while playing"),
     );
-    let hint = crate::i18n::tr("When LoopCraft starts: open the project you last opened or saved, instead of a new one");
+    let hint = crate::i18n::tr("When jaM. starts: open the project you last opened or saved, instead of a new one");
     toggle(app, ui, "settings.general.reopen", rows.next(ui, crate::i18n::tr("Reopen last project")), "reopen_last", current, hint);
-    let hint = crate::i18n::tr("When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)");
+    let hint = crate::i18n::tr("When jaM. starts without a project: show the welcome window (Help ▸ Welcome)");
     toggle(app, ui, "settings.general.welcome", rows.next(ui, crate::i18n::tr("Welcome on start")), "show_welcome", current, hint);
     let hint = crate::i18n::tr("A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)");
     toggle(app, ui, "settings.general.alwaysPianoRoll", rows.next(ui, crate::i18n::tr("Always open piano roll")), "always_piano_roll", current, hint);
@@ -1425,7 +1425,7 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     );
 }
 
-fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
+fn themes(app: &mut JamApp, ui: &Ui, area: Rect) {
     const THEMES: [(Theme, &str, &str); 3] = [(Theme::Charcoal, "charcoal", "Charcoal"), (Theme::Dark, "dark", "Dark"), (Theme::Light, "light", "Light")];
     let p = ui.painter().clone();
     let active = t::current();
@@ -1457,7 +1457,7 @@ fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
     }
 }
 
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, tab: Tab) {
+fn body(app: &mut JamApp, ui: &mut Ui, tab: Tab) {
     let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
@@ -1522,7 +1522,7 @@ mod tests {
     use crate::rig::sandbox;
 
     /// Record armed and the pattern playing from its start, as the app's frame sees it: the take is open.
-    fn start_take(app: &mut LoopcraftApp) {
+    fn start_take(app: &mut JamApp) {
         app.exec("transport.record", json!({"on": true}));
         app.recording = true;
         app.transport = crate::Transport { playing: true, tick: 0.0 };
@@ -1531,13 +1531,13 @@ mod tests {
 
     /// One frame of the keyboards in which `key` goes down and comes up again (else pressed once
     /// more it would be a repeat, which a shortcut cell does not take).
-    fn press(app: &mut LoopcraftApp, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
+    fn press(app: &mut JamApp, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
         let stroke = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         frame(app, ctx, vec![Event::ModifiersChanged(modifiers), stroke(true), stroke(false)]);
     }
 
     /// One frame of the keyboards with `events`.
-    fn frame(app: &mut LoopcraftApp, ctx: &egui::Context, events: Vec<Event>) {
+    fn frame(app: &mut JamApp, ctx: &egui::Context, events: Vec<Event>) {
         ctx.begin_pass(egui::RawInput { events, ..Default::default() });
         app.keyboards(ctx);
         // No renderer to hand the font atlas to.
@@ -1555,7 +1555,7 @@ mod tests {
     fn a_shortcut_cell_takes_the_next_combination_without_running_anything() {
         let dir = sandbox("keys");
         let ctx = egui::Context::default();
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        let mut app = JamApp::new(jam_engine::Session::default());
         let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
         // The keys the preferences take are this keyboard's, each by the one name a cell writes, so
         // two spellings that differ are two different keys.
@@ -1730,12 +1730,12 @@ mod tests {
         let dir = sandbox("midi");
         let ctx = egui::Context::default();
         let ports = Ports::default();
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
-        let play = |app: &mut LoopcraftApp, port, message| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut JamApp, port, message| {
             ports.sent.borrow_mut().push((port, message));
             app.midi_input();
         };
-        let voices = |app: &LoopcraftApp| app.session.with_renderer(|r| r.voice_count());
+        let voices = |app: &JamApp| app.session.with_renderer(|r| r.voice_count());
 
         // Nothing is switched on yet. A saved port that is not connected is not an error.
         sync(&mut app, &ctx);
@@ -1785,13 +1785,13 @@ mod tests {
         let dir = sandbox("midi-play");
         let ctx = egui::Context::default();
         let ports = Ports::default();
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
-        let play = |app: &mut LoopcraftApp, port, message| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut JamApp, port, message| {
             ports.sent.borrow_mut().push((port, message));
             app.midi_input();
         };
-        let voices = |app: &LoopcraftApp| app.session.with_renderer(|r| r.voice_count());
-        let notes = |app: &LoopcraftApp| app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len, n.vel)).collect::<Vec<_>>();
+        let voices = |app: &JamApp| app.session.with_renderer(|r| r.voice_count());
+        let notes = |app: &JamApp| app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len, n.vel)).collect::<Vec<_>>();
         app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
         app.exec("options.velocity", json!({"port": "Pads", "curve": "fixed", "amount": 1.0}));
         sync(&mut app, &ctx);
@@ -1820,7 +1820,7 @@ mod tests {
         app.recording = false;
 
         // The wheel bends the selected channel and lets it go when another is selected; pressure goes to it too.
-        let last = |app: &LoopcraftApp| app.session.log().back().map(|line| (line.command.clone(), line.params.clone())).unwrap_or_default();
+        let last = |app: &JamApp| app.session.log().back().map(|line| (line.command.clone(), line.params.clone())).unwrap_or_default();
         play(&mut app, "Keys", [0xE0, 0x7F, 0x7F]);
         assert_eq!((app.bent, last(&app).0.as_str()), (Some((0, 0)), "channel.bend"));
         play(&mut app, "Keys", [0xA0, 60, 127]);
@@ -1836,12 +1836,12 @@ mod tests {
         let dir = sandbox("midi-curve");
         let ctx = egui::Context::default();
         let ports = Ports::default();
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
-        let play = |app: &mut LoopcraftApp, message| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut JamApp, message| {
             ports.sent.borrow_mut().push(("Keys", message));
             app.midi_input();
         };
-        let notes = |app: &LoopcraftApp| app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len, n.vel)).collect::<Vec<_>>();
+        let notes = |app: &JamApp| app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len, n.vel)).collect::<Vec<_>>();
         app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
         app.exec("options.velocity", json!({"port": "Keys", "points": [[32, 48], [96, 88]]}));
         sync(&mut app, &ctx);
@@ -1849,7 +1849,7 @@ mod tests {
 
         // Struck at 32 and 96, the keys play and are written at 48 and 88; a note on at velocity 0
         // lets the key go, as a note off does.
-        let strike = |app: &mut LoopcraftApp, key: u8, vel: u8, at: f64| {
+        let strike = |app: &mut JamApp, key: u8, vel: u8, at: f64| {
             app.transport.tick = at;
             play(app, [0x90, key, vel]);
             assert_eq!(app.settings.struck.get("Keys"), Some(&vel), "the curve shows where it landed");
@@ -1862,7 +1862,7 @@ mod tests {
         assert_eq!(notes(&app), [(60, 0, 24, 48.0 / 127.0), (64, 48, 24, 88.0 / 127.0)]);
 
         // A new start reads the curve from the preferences file, and plays the same.
-        loopcraft_engine::prefs::reload();
+        jam_engine::prefs::reload();
         assert_eq!(prefs::velocity_of("Keys").points, [[32, 48], [96, 88]]);
         strike(&mut app, 67, 32, 96.0);
         assert_eq!(notes(&app).last(), Some(&(67, 96, 24, 48.0 / 127.0)));
@@ -1877,7 +1877,7 @@ mod tests {
         let dir = sandbox("midi-curve-editor");
         let ports = Ports::default();
         let hosted = ports.clone();
-        let mut rig = Rig::hosted(loopcraft_engine::Session::default(), 1.0 / 60.0, move |app| app.with_midi_input(Box::new(hosted)));
+        let mut rig = Rig::hosted(jam_engine::Session::default(), 1.0 / 60.0, move |app| app.with_midi_input(Box::new(hosted)));
         rig.run("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
         rig.run("options.midi", json!({}));
         assert!(!rig.has("settings.midi.curve"), "closed until a curve is custom");
@@ -2039,17 +2039,17 @@ mod tests {
 
     #[test]
     fn the_wheel_bends_held_voices_and_the_pedal_holds_them_unless_a_controller_link_takes_them() {
-        use loopcraft_project::{PITCH_BEND, TEMPO_RANGE};
+        use jam_project::{PITCH_BEND, TEMPO_RANGE};
         let dir = sandbox("midi-bend");
         let ctx = egui::Context::default();
         let ports = Ports::default();
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
-        let play = |app: &mut LoopcraftApp, message| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut JamApp, message| {
             ports.sent.borrow_mut().push(("Keys", message));
             app.midi_input();
         };
         // The pitch of what the renderer plays next, from the rising zero crossings of its left side.
-        let hz = |app: &LoopcraftApp| {
+        let hz = |app: &JamApp| {
             app.session.with_renderer(|r| {
                 let mut out = vec![0.0; 44032];
                 out.chunks_mut(512).for_each(|block| r.render(block));
@@ -2144,7 +2144,7 @@ mod tests {
         assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());
 
         // A parameter that waited but has left the project links nothing: the pedal it took still holds.
-        let gone = serde_json::from_value(json!({"type": "channel-pan", "channel": 99})).unwrap_or(loopcraft_project::Target::Tempo);
+        let gone = serde_json::from_value(json!({"type": "channel-pan", "channel": 99})).unwrap_or(jam_project::Target::Tempo);
         app.session.controllers.learning.push_back(gone);
         play(&mut app, [0xB2, 64, 127]);
         assert!(app.session.controllers.learning.is_empty() && !app.session.project.controllers.iter().any(|l| l.channel == 2));
@@ -2186,7 +2186,7 @@ mod tests {
         let dir = sandbox("prefs");
         let ctx = egui::Context::default();
         let calls = Rc::new(RefCell::new(Vec::new()));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        let mut app = JamApp::new(jam_engine::Session::default());
 
         // Without a host nothing saved is applied, but a change still is.
         sync(&mut app, &ctx);
@@ -2197,7 +2197,7 @@ mod tests {
         assert_eq!((app.settings.autosave_secs, &app.settings.opened), (60.0, &None));
 
         // A host gets the saved settings on the first frame, then only what changes the audio.
-        app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_audio_settings(Box::new(Host(calls.clone())));
+        app = JamApp::new(jam_engine::Session::default()).with_audio_settings(Box::new(Host(calls.clone())));
         assert_eq!(app.session.view.theme, Theme::Dark, "the saved theme is back");
         sync(&mut app, &ctx);
         sync(&mut app, &ctx);
@@ -2222,7 +2222,7 @@ mod tests {
         // the song plays on.
         app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
         app.exec("transport.play", json!({}));
-        app.exec("channel.noteOn", json!({"channel": 0, "key": loopcraft_project::ROOT_KEY}));
+        app.exec("channel.noteOn", json!({"channel": 0, "key": jam_project::ROOT_KEY}));
         app.settings.tone = Some((1.0, app.session.project.channels[0].id));
         app.exec("channel.moveDown", json!({"channel": 0}));
         app.now = 2.0;
@@ -2261,7 +2261,7 @@ mod tests {
 
         // Out of the box each follows the system, from the first frame.
         tell(all(1.5));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(System(says.clone())));
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(System(says.clone())));
         follow(&mut app, &ctx, false);
         assert_eq!(applied(&ctx), (1.5, true, true));
         // And when the system changes; what it does not report is as it comes.
@@ -2294,7 +2294,7 @@ mod tests {
         // Without a host, the saved settings and the system are left alone (tests and snapshots
         // look the same on every machine).
         t::set_sight(false, false);
-        let mut bare = LoopcraftApp::new(loopcraft_engine::Session::default());
+        let mut bare = JamApp::new(jam_engine::Session::default());
         let ctx = egui::Context::default();
         follow(&mut bare, &ctx, false);
         assert_eq!(applied(&ctx), (1.0, false, false));
@@ -2314,11 +2314,11 @@ mod tests {
         let ctx = egui::Context::default();
         let says = Rc::new(RefCell::new(None));
         let tell = |scale| *says.borrow_mut() = Some(SystemSight { text_scale: Some(scale), text_scale_in_window: true, ..SystemSight::default() });
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(System(says.clone())));
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(System(says.clone())));
         let clock = std::cell::Cell::new(0.0);
         // A frame as the host runs it, at the window's own scale `native`: a pass, run again when
         // it is discarded. The pixels per point of the pass that is shown.
-        let shown = |app: &mut LoopcraftApp, native: f32| {
+        let shown = |app: &mut JamApp, native: f32| {
             let mut ppp = 0.0;
             // Frames half a second apart.
             clock.set(clock.get() + 0.5);
@@ -2406,7 +2406,7 @@ mod tests {
         assert_ne!(t::TEXT(), lettering);
         // The colours of the toolbar's lettering in the frame just drawn. (Lettering in white is
         // high contrast's alone; some displays keep their colour in both.)
-        let toolbar = |h: &egui_kittest::Harness<'_, LoopcraftApp>| -> Vec<egui::Color32> {
+        let toolbar = |h: &egui_kittest::Harness<'_, JamApp>| -> Vec<egui::Color32> {
             h.output()
                 .shapes
                 .iter()
@@ -2424,8 +2424,7 @@ mod tests {
         let says = Rc::new(RefCell::new(Some(all)));
         let ready = Ready(says.clone());
         let harness = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0));
-        let mut h =
-            harness.build_eframe(|cc| LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(ready)).with_context(&cc.egui_ctx));
+        let mut h = harness.build_eframe(|cc| JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(ready)).with_context(&cc.egui_ctx));
         while h.output().shapes.is_empty() {
             h.step();
         }
@@ -2438,7 +2437,7 @@ mod tests {
         t::set_sight(false, false);
         let ctx = egui::Context::default();
         let says = Rc::new(RefCell::new(Some(all)));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(Ready(says))).with_context(&ctx);
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(Ready(says))).with_context(&ctx);
         assert_eq!(ctx.zoom_factor(), 1.5, "set before the window is first measured");
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0) / ctx.zoom_factor());
         ctx.begin_pass(egui::RawInput { screen_rect: Some(window), ..Default::default() });
@@ -2458,8 +2457,8 @@ mod tests {
         t::set_sight(false, false);
         let ctx = egui::Context::default();
         let says = Rc::new(RefCell::new(None));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(Ready(says.clone()))).with_context(&ctx);
-        let pass = |app: &mut LoopcraftApp, arriving: Option<SystemSight>| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(Ready(says.clone()))).with_context(&ctx);
+        let pass = |app: &mut JamApp, arriving: Option<SystemSight>| {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0) / ctx.zoom_factor());
             ctx.begin_pass(egui::RawInput { screen_rect: Some(window), ..Default::default() });
             *says.borrow_mut() = arriving;
@@ -2482,7 +2481,7 @@ mod tests {
         let says = Rc::new(RefCell::new(None));
         let ready = Ready(says.clone());
         let harness = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0));
-        let mut h = harness.build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(ready)));
+        let mut h = harness.build_eframe(|_| JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(ready)));
         for _ in 0..3 {
             h.step();
         }
@@ -2513,7 +2512,7 @@ mod tests {
         let dir = sandbox("system-late");
         // A frame at input time `time` on a window whose own scale is `native`: its pixels per
         // point, and whether the workspace was drawn.
-        let pass = |app: &mut LoopcraftApp, ctx: &egui::Context, time: f64, native: f32| {
+        let pass = |app: &mut JamApp, ctx: &egui::Context, time: f64, native: f32| {
             let mut input = egui::RawInput { time: Some(time), ..egui::RawInput::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
             ctx.begin_pass(input);
@@ -2530,7 +2529,7 @@ mod tests {
         t::set_sight(false, false);
         let ctx = egui::Context::default();
         let says = Rc::new(RefCell::new(None));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(Late(says.clone(), false))).with_context(&ctx);
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(Late(says.clone(), false))).with_context(&ctx);
         for time in [0.0, 0.1, 0.2] {
             assert!(!pass(&mut app, &ctx, time, 1.0).1, "drawn at {time} s, before the answer");
         }
@@ -2545,7 +2544,7 @@ mod tests {
         t::set_sight(false, false);
         let ctx = egui::Context::default();
         let says = Rc::new(RefCell::new(None));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(Late(says.clone(), false))).with_context(&ctx);
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(Late(says.clone(), false))).with_context(&ctx);
         assert!(!pass(&mut app, &ctx, 0.0, 2.0).1);
         *says.borrow_mut() = Some(SystemSight { text_scale: Some(2.0), text_scale_in_window: true, ..SystemSight::default() });
         let drawn = [0.1, 0.2].map(|time| pass(&mut app, &ctx, time, 2.0)).into_iter().find(|(_, drawn)| *drawn);
@@ -2553,8 +2552,7 @@ mod tests {
 
         // A reader that never answers holds the workspace back for a moment, not for good.
         let ctx = egui::Context::default();
-        let mut app =
-            LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(Late(Rc::new(RefCell::new(None)), false))).with_context(&ctx);
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(Late(Rc::new(RefCell::new(None)), false))).with_context(&ctx);
         assert!(!pass(&mut app, &ctx, 5.0, 1.0).1);
         assert!(!pass(&mut app, &ctx, 5.0 + FIRST_ANSWER_SECS / 2.0, 1.0).1);
         assert!(pass(&mut app, &ctx, 5.0 + FIRST_ANSWER_SECS, 1.0).1);
@@ -2596,10 +2594,10 @@ mod tests {
         t::set_sight(false, false);
         let ctx = egui::Context::default();
         let queue = Rc::new(RefCell::new((Vec::new(), 0)));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_system_settings(Box::new(Queue(queue.clone()))).with_context(&ctx);
+        let mut app = JamApp::new(jam_engine::Session::default()).with_system_settings(Box::new(Queue(queue.clone()))).with_context(&ctx);
         // The Settings window is open: it is drawn after the workspace, from the same answer.
         app.session.view.settings = Some(Tab::General);
-        let pass = |app: &mut LoopcraftApp, events: Vec<egui::Event>| {
+        let pass = |app: &mut JamApp, events: Vec<egui::Event>| {
             ctx.begin_pass(egui::RawInput { events, ..Default::default() });
             let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("pass"), egui::UiBuilder::new().max_rect(ctx.content_rect()));
             app.frame(&mut ui);
@@ -2663,7 +2661,7 @@ mod tests {
         let ctx = egui::Context::default();
         let pending = Rc::new(RefCell::new(None));
         let starts = Rc::new(RefCell::new(0));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default())
+        let mut app = JamApp::new(jam_engine::Session::default())
             .with_context(&ctx)
             .with_audio_settings(Box::new(AsyncHost { pending: pending.clone(), starts: starts.clone() }));
 
@@ -2731,8 +2729,8 @@ mod tests {
         let dir = sandbox("reopen");
         let ctx = egui::Context::default();
         let queue = Rc::new(RefCell::new(Vec::new()));
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_audio_settings(Box::new(Keeper(queue.clone())));
-        let deliver = |app: &mut LoopcraftApp, outcomes: &[Result<&str, &str>]| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_audio_settings(Box::new(Keeper(queue.clone())));
+        let deliver = |app: &mut JamApp, outcomes: &[Result<&str, &str>]| {
             queue.borrow_mut().extend(outcomes.iter().map(|o| o.map(str::to_string).map_err(str::to_string)));
             sync(app, &ctx);
         };

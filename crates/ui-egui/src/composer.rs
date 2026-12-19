@@ -8,11 +8,11 @@
 use std::fmt::Display;
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::composer::{self, Harmony, PROGRESSIONS, RiffParams};
-use loopcraft_engine::pianoroll::SCALES;
+use jam_engine::composer::{self, Harmony, PROGRESSIONS, RiffParams};
+use jam_engine::pianoroll::SCALES;
 use serde_json::json;
 
-use crate::LoopcraftApp;
+use crate::JamApp;
 use crate::piano::{NOTE_NAMES, title};
 use crate::theme as t;
 use crate::widgets;
@@ -33,7 +33,7 @@ const RIFF_SIZE: egui::Vec2 = vec2(2.0 * COLUMN_W + 2.0 * PAD + 44.0, column_h(4
 /// Longest progression typed.
 const MAX_TYPED: usize = 96;
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     riff(app, ctx, workspace, frame);
     chords(app, ctx, workspace, frame);
 }
@@ -42,13 +42,13 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// both and says what the buttons said: `Some(true)` to go ahead, `Some(false)` to leave, which
 /// the title bar's close button says too.
 fn window(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ctx: &egui::Context,
     workspace: Rect,
     frame: egui::Frame,
     title: &str,
     size: egui::Vec2,
-    body: impl FnOnce(&mut LoopcraftApp, &mut Ui, Rect, Rect) -> Option<bool>,
+    body: impl FnOnce(&mut JamApp, &mut Ui, Rect, Rect) -> Option<bool>,
 ) -> Option<bool> {
     let (id, mut done) = (egui::Id::unique(("composer", title)), None);
     let open = widgets::window(app, ctx, id, title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
@@ -65,7 +65,7 @@ fn window(
 
 /// What the generators write to, and the window's two buttons: `go` and `leave` are each a
 /// caption and a hint. Returns which was clicked, as [`window`] wants it.
-fn foot(app: &mut LoopcraftApp, ui: &Ui, prefix: &str, rect: Rect, go: (&str, &str), leave: (&str, &str)) -> Option<bool> {
+fn foot(app: &mut JamApp, ui: &Ui, prefix: &str, rect: Rect, go: (&str, &str), leave: (&str, &str)) -> Option<bool> {
     let session = &app.session;
     let channel = session.project.channels.get(session.channel).map_or("no channel", |ch| ch.name.as_str());
     let pattern = session.project.patterns.get(session.pattern).map_or("no pattern", |pat| pat.name.as_str());
@@ -92,7 +92,7 @@ impl Column<'_> {
 
     /// A section's heading. With `dice` (a key and a hint) it has a button that throws them:
     /// returns whether that was clicked.
-    fn section(&mut self, app: &mut LoopcraftApp, ui: &Ui, title: &str, dice: Option<(&str, &str)>) -> bool {
+    fn section(&mut self, app: &mut JamApp, ui: &Ui, title: &str, dice: Option<(&str, &str)>) -> bool {
         let head = Rect::from_min_max(pos2(self.area.left(), self.y), pos2(self.area.right(), self.y + HEAD - 4.0));
         self.y += HEAD;
         ui.painter().text(head.left_center(), Align2::LEFT_CENTER, title.to_uppercase(), t::display(11.5), t::TEXT_DIM());
@@ -110,7 +110,7 @@ impl Column<'_> {
     /// one clicked. Each registers as `<prefix>.<key>.<value>`.
     fn pick<T: Copy + PartialEq + Display>(
         &mut self,
-        app: &mut LoopcraftApp,
+        app: &mut JamApp,
         ui: &Ui,
         key: &str,
         caption: &str,
@@ -133,7 +133,7 @@ impl Column<'_> {
     /// A row of drop-down over `options`, showing `shown`; returns the entry picked.
     fn choose(
         &mut self,
-        app: &mut LoopcraftApp,
+        app: &mut JamApp,
         ui: &Ui,
         key: &str,
         caption: &str,
@@ -149,7 +149,7 @@ impl Column<'_> {
 
 /// The rows both generators share: key, scale and progression, then how the chords are laid
 /// out. `seed` is the riff machine's: with it the progression has dice to throw.
-fn harmony(app: &mut LoopcraftApp, ui: &mut Ui, col: &mut Column, h: &mut Harmony, seed: Option<&mut u32>) {
+fn harmony(app: &mut JamApp, ui: &mut Ui, col: &mut Column, h: &mut Harmony, seed: Option<&mut u32>) {
     let dice = seed.is_some().then_some(("dice.progression", "Throws another progression"));
     if let (true, Some(seed)) = (col.section(app, ui, "Progression", dice), seed) {
         *seed = composer::roll(*seed);
@@ -210,7 +210,7 @@ fn harmony(app: &mut LoopcraftApp, ui: &mut Ui, col: &mut Column, h: &mut Harmon
 }
 
 /// Tools ▸ Chord progression tool: Write puts the chords into the selected channel and pattern.
-fn chords(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+fn chords(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(mut h) = app.session.view.composer.chords.clone() else { return };
     let done = window(app, ctx, workspace, frame, "Chord progression", CHORDS_SIZE, |app, ui, panel, strip| {
         harmony(app, ui, &mut Column { prefix: "chords", area: panel, y: panel.top() }, &mut h, None);
@@ -226,7 +226,7 @@ fn chords(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: e
 }
 
 /// The riff machine's own half: arpeggio, mirrors, levels and length.
-fn riff_rows(app: &mut LoopcraftApp, ui: &Ui, col: &mut Column, p: &mut RiffParams) {
+fn riff_rows(app: &mut JamApp, ui: &Ui, col: &mut Column, p: &mut RiffParams) {
     if col.section(app, ui, "Arpeggio", Some(("dice.arp", "Throws another random order of the chord's tones"))) {
         (p.arp, p.arp_seed) = ("random".into(), composer::roll(p.arp_seed));
     }
@@ -287,7 +287,7 @@ fn riff_rows(app: &mut LoopcraftApp, ui: &Ui, col: &mut Column, p: &mut RiffPara
 }
 
 /// Tools ▸ Riff machine: every change is written at once, into one undo step for the sitting.
-fn riff(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+fn riff(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(shown) = app.session.view.composer.riff.clone() else { return };
     let mut p = shown.clone();
     let done = window(app, ctx, workspace, frame, "Riff machine", RIFF_SIZE, |app, ui, panel, strip| {
@@ -298,7 +298,7 @@ fn riff(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egu
         foot(app, ui, "riff", strip, ("Accept", "Keep the riff: one step to undo"), ("Cancel", "Take the riff back out and close"))
     });
     let drag = format!("riff{}", app.session.view.composer.sitting);
-    let write = |app: &mut LoopcraftApp, p: &RiffParams| {
+    let write = |app: &mut JamApp, p: &RiffParams| {
         let mut params = json!(p);
         params["drag"] = json!(drag);
         app.exec("tools.riffMachine", params).is_some()
@@ -319,22 +319,22 @@ fn riff(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egu
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
 
     use super::*;
 
-    fn harness() -> Harness<'static, LoopcraftApp> {
+    fn harness() -> Harness<'static, JamApp> {
         // Without the browser: what commands ask of it waits process-wide for the first browser
         // to draw, and the browser's own test must be the one to take it.
         let mut session = Session::default();
         session.view.browser = false;
-        Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| LoopcraftApp::new(session))
+        Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| JamApp::new(session))
     }
 
     /// Clicks the control registered as `id`, whole within one frame: another test may change the
     /// interface scale at any moment (the preferences are process-wide), and egui resolves a
     /// frame's input against the frame the place was read from.
-    fn click(h: &mut Harness<'_, LoopcraftApp>, id: &str) {
+    fn click(h: &mut Harness<'_, JamApp>, id: &str) {
         let at = h.state().widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1.center();
         h.event(egui::Event::PointerMoved(at));
         for pressed in [true, false] {
@@ -343,7 +343,7 @@ mod tests {
         h.run_steps(3);
     }
 
-    fn notes(h: &Harness<'_, LoopcraftApp>) -> usize {
+    fn notes(h: &Harness<'_, JamApp>) -> usize {
         let session = &h.state().session;
         session.project.patterns[0].notes.get(&session.project.channels[session.channel].id).map_or(0, Vec::len)
     }

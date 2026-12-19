@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use loopcraft_project::{Note, PPQ, STEP, Tick};
+use jam_project::{Note, PPQ, STEP, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -244,7 +244,7 @@ pub fn in_scale(key: u8, root: u8, tones: &[u8]) -> bool {
     tones.contains(&((key % 12 + 12 - root % 12) % 12))
 }
 
-const MAX_TICK: i64 = loopcraft_project::MAX_TICK as i64;
+const MAX_TICK: i64 = jam_project::MAX_TICK as i64;
 /// The coarsest grid or offset a tool takes: 64 quarter notes.
 const MAX_GRID: f64 = 96.0 * 64.0;
 /// The most notes one command may create.
@@ -435,11 +435,11 @@ fn legato(s: &mut Session, p: &Value) -> Result<Value> {
 /// The `notes` (a phrase, from its earliest start to its last end) stretched to end at the tick
 /// `end`: every note's start and end are scaled alike from the earliest start, so notes that met
 /// still meet and the last end lands on `end`. The phrase is never shorter than `shortest`, no
-/// note shorter than a tick, and nothing ends past [`loopcraft_project::MAX_TICK`].
+/// note shorter than a tick, and nothing ends past [`jam_project::MAX_TICK`].
 pub fn stretched(notes: &[Note], end: Tick, shortest: Tick) -> Vec<Note> {
     let last_end = notes.iter().map(|n| n.start.saturating_add(n.len)).max();
     let (Some(anchor), Some(last)) = (notes.iter().map(|n| n.start).min(), last_end) else { return Vec::new() };
-    let max = loopcraft_project::MAX_TICK;
+    let max = jam_project::MAX_TICK;
     let room = i64::from(max.saturating_sub(anchor)).max(1);
     let span = (i64::from(end) - i64::from(anchor)).max(i64::from(shortest.max(1))).min(room);
     let ratio = span as f64 / f64::from(last.saturating_sub(anchor).max(1));
@@ -513,7 +513,7 @@ pub const STAMP_RUN: &str = "scale";
 pub fn stamped(kind: &str, scale: &str, root: &Note) -> Option<Vec<Note>> {
     let tone = |above: u8, nth: u32| Note {
         key: root.key.saturating_add(above).min(127),
-        start: root.start.saturating_add(nth.saturating_mul(root.len)).min(loopcraft_project::MAX_TICK),
+        start: root.start.saturating_add(nth.saturating_mul(root.len)).min(jam_project::MAX_TICK),
         ..root.clone()
     };
     let mut made: Vec<Note> = if kind == STAMP_RUN {
@@ -581,7 +581,7 @@ fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         for (step, tone) in (0..steps).zip(tones.iter().cycle()) {
             let at = step * grid;
-            run.push(Note { start: start.saturating_add(at).min(loopcraft_project::MAX_TICK), len: grid.min(span.saturating_sub(at)).max(1), ..tone.clone() });
+            run.push(Note { start: start.saturating_add(at).min(jam_project::MAX_TICK), len: grid.min(span.saturating_sub(at)).max(1), ..tone.clone() });
         }
         gone.extend(group);
     }
@@ -607,7 +607,7 @@ fn strum(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(n) = notes.get_mut(i) else { continue };
             // Later tones start later but end where they did, so none can pass its own end.
             let shift = (step * amount.abs()).clamp(0, (i64::from(n.len) - 1).max(0)) as u32;
-            n.start = n.start.saturating_add(shift).min(loopcraft_project::MAX_TICK);
+            n.start = n.start.saturating_add(shift).min(jam_project::MAX_TICK);
             n.len = n.len.saturating_sub(shift).max(1);
             changed += usize::from(shift > 0);
         }
@@ -806,7 +806,7 @@ fn chop(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The last tick a note may lie at.
-const TICK_END: u32 = loopcraft_project::MAX_TICK;
+const TICK_END: u32 = jam_project::MAX_TICK;
 
 /// Where the fraction `s` (0..1) of a period lands under a time spread of `t` (-1..1): above 0 the
 /// period runs fast at its start and slow at its end, its start `(1 + 101^t) / 2` times as fast;
@@ -1369,7 +1369,7 @@ mod tests {
         // No note is shorter than a tick; one note alone is resized from its start; nothing ends past the last tick.
         assert_eq!(places(&[note(0, 96), note(95, 1)], 1, 1), [(0, 1), (0, 1)], "two notes in one tick share it");
         assert_eq!(places(&phrase[1..], 72, 24), [(24, 48)]);
-        assert_eq!(places(&phrase[1..], u32::MAX, 24), [(24, loopcraft_project::MAX_TICK - 24)]);
+        assert_eq!(places(&phrase[1..], u32::MAX, 24), [(24, jam_project::MAX_TICK - 24)]);
         assert!(stretched(&[], 96, 24).is_empty());
     }
 
@@ -1870,7 +1870,7 @@ mod tests {
         assert_eq!(notes(&s), [(20, 4, 60), (0, 24, 62), (24, 6, 60)]);
         assert!(matches!(s.execute("note.chop", &json!({"align": "bar"})), Err(Error::BadParam(_))));
         // Cuts past the last tick a note may start at are left out; the last piece keeps the rest.
-        let last = loopcraft_project::MAX_TICK;
+        let last = jam_project::MAX_TICK;
         for align in ["score", "note"] {
             let mut s = session(&[(last - 1, 20, 60)]);
             run(&mut s, "note.chop", json!({"align": align}));
@@ -2016,7 +2016,7 @@ mod tests {
             }
         }
         // Nothing lands past the end of time.
-        let end = loopcraft_project::MAX_TICK;
+        let end = jam_project::MAX_TICK;
         run(&mut s, "pianoRoll.insertSpace", json!({"start": 0, "end": end}));
         assert!(notes(&s).iter().all(|n| n.0 == end));
     }

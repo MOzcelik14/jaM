@@ -2302,6 +2302,170 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jam"
+version = "0.1.1"
+dependencies = [
+ "cpal",
+ "craft-nightly",
+ "craft-window",
+ "eframe",
+ "egui",
+ "jam-audio",
+ "jam-audiofile",
+ "jam-dsp",
+ "jam-engine",
+ "jam-midi",
+ "jam-plugins",
+ "jam-project",
+ "jam-ui-egui",
+ "log",
+ "midir",
+ "raw-window-handle",
+ "rfd",
+ "serde_json",
+ "windows 0.101.0",
+ "winresource",
+]
+
+[[package]]
+name = "jam-audio"
+version = "0.1.1"
+dependencies = [
+ "jam-dsp",
+ "jam-project",
+]
+
+[[package]]
+name = "jam-audiofile"
+version = "0.1.1"
+dependencies = [
+ "craft-audio",
+ "craft-sf2",
+ "craft-zip",
+ "jam-dsp",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "jam-automation"
+version = "0.1.1"
+dependencies = [
+ "jam-engine",
+ "serde_json",
+]
+
+[[package]]
+name = "jam-cli"
+version = "0.1.1"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "craft-atomic",
+ "jam-audiofile",
+ "jam-automation",
+ "jam-engine",
+ "same-file",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "jam-dsp"
+version = "0.1.1"
+
+[[package]]
+name = "jam-engine"
+version = "0.1.1"
+dependencies = [
+ "craft-atomic",
+ "jam-audio",
+ "jam-audiofile",
+ "jam-dsp",
+ "jam-midi",
+ "jam-project",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jam-midi"
+version = "0.1.1"
+dependencies = [
+ "craft-midi",
+]
+
+[[package]]
+name = "jam-plugins"
+version = "0.1.1"
+dependencies = [
+ "cc",
+ "clap-sys",
+ "jam-audio",
+ "jam-engine",
+ "jam-project",
+ "libc",
+ "libloading 0.9.1",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "vst3",
+ "windows-sys 0.61.2",
+ "x11rb",
+]
+
+[[package]]
+name = "jam-project"
+version = "0.1.1"
+dependencies = [
+ "craft-mime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jam-ui-egui"
+version = "0.1.1"
+dependencies = [
+ "craft-fonts-build",
+ "craft-i18n",
+ "craft-midi",
+ "craft-quit",
+ "craft-update",
+ "craft-window",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "image",
+ "jam-audio",
+ "jam-dsp",
+ "jam-engine",
+ "jam-midi",
+ "jam-project",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jam-web"
+version = "0.1.1"
+dependencies = [
+ "eframe",
+ "jam-audio",
+ "jam-engine",
+ "jam-ui-egui",
+ "log",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "java-locator"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2542,170 +2706,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "loopcraft"
-version = "0.1.1"
-dependencies = [
- "cpal",
- "craft-nightly",
- "craft-window",
- "eframe",
- "egui",
- "log",
- "loopcraft-audio",
- "loopcraft-audiofile",
- "loopcraft-dsp",
- "loopcraft-engine",
- "loopcraft-midi",
- "loopcraft-plugins",
- "loopcraft-project",
- "loopcraft-ui-egui",
- "midir",
- "raw-window-handle",
- "rfd",
- "serde_json",
- "windows 0.101.0",
- "winresource",
-]
-
-[[package]]
-name = "loopcraft-audio"
-version = "0.1.1"
-dependencies = [
- "loopcraft-dsp",
- "loopcraft-project",
-]
-
-[[package]]
-name = "loopcraft-audiofile"
-version = "0.1.1"
-dependencies = [
- "craft-audio",
- "craft-sf2",
- "craft-zip",
- "loopcraft-dsp",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "loopcraft-automation"
-version = "0.1.1"
-dependencies = [
- "loopcraft-engine",
- "serde_json",
-]
-
-[[package]]
-name = "loopcraft-cli"
-version = "0.1.1"
-dependencies = [
- "clap",
- "clap_complete",
- "clap_mangen",
- "craft-atomic",
- "loopcraft-audiofile",
- "loopcraft-automation",
- "loopcraft-engine",
- "same-file",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "loopcraft-dsp"
-version = "0.1.1"
-
-[[package]]
-name = "loopcraft-engine"
-version = "0.1.1"
-dependencies = [
- "craft-atomic",
- "loopcraft-audio",
- "loopcraft-audiofile",
- "loopcraft-dsp",
- "loopcraft-midi",
- "loopcraft-project",
- "rustix 1.1.6",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "loopcraft-midi"
-version = "0.1.1"
-dependencies = [
- "craft-midi",
-]
-
-[[package]]
-name = "loopcraft-plugins"
-version = "0.1.1"
-dependencies = [
- "cc",
- "clap-sys",
- "libc",
- "libloading 0.9.1",
- "log",
- "loopcraft-audio",
- "loopcraft-engine",
- "loopcraft-project",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "serde",
- "serde_json",
- "vst3",
- "windows-sys 0.61.2",
- "x11rb",
-]
-
-[[package]]
-name = "loopcraft-project"
-version = "0.1.1"
-dependencies = [
- "craft-mime",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "loopcraft-ui-egui"
-version = "0.1.1"
-dependencies = [
- "craft-fonts-build",
- "craft-i18n",
- "craft-midi",
- "craft-quit",
- "craft-update",
- "craft-window",
- "eframe",
- "egui",
- "egui_kittest",
- "image",
- "loopcraft-audio",
- "loopcraft-dsp",
- "loopcraft-engine",
- "loopcraft-midi",
- "loopcraft-project",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "loopcraft-web"
-version = "0.1.1"
-dependencies = [
- "eframe",
- "log",
- "loopcraft-audio",
- "loopcraft-engine",
- "loopcraft-ui-egui",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
 
 [[package]]
 name = "mach2"
@@ -6052,8 +6052,8 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.1.1"
 dependencies = [
- "loopcraft-engine",
- "loopcraft-project",
+ "jam-engine",
+ "jam-project",
 ]
 
 [[package]]

@@ -84,7 +84,7 @@ fn a_script_is_one_undo_step_unless_it_asks_for_each() {
 
     // A script that takes the project to another file leaves the history as its commands left
     // it: what is undone stays with its file.
-    let file = |name: &str| json!(std::env::temp_dir().join(format!("loopcraft-scripts-{name}-{}.loopproj", std::process::id())));
+    let file = |name: &str| json!(std::env::temp_dir().join(format!("jam-scripts-{name}-{}.loopproj", std::process::id())));
     run(&mut s, &format!("channel.step {{\"step\": 2}}\nfile.saveAs {{\"path\": {}}}", file("one")));
     assert_eq!((s.history().0.last(), s.dirty), (Some(&"Toggle step"), false));
     // One that fails after saving elsewhere is back with its own file, and unsaved.
@@ -160,7 +160,7 @@ fn check_finds_what_would_go_wrong_and_runs_nothing() {
     let project = s.project.clone();
     let good = check(&mut s, "$steps = [0, 8]\nrepeat ${steps} {\n  channel.step {\"step\": ${steps/${i}}}\n}\nstop if $result/x == 1");
     assert_eq!(good, json!({"ok": true, "errors": [], "warnings": []}));
-    assert_eq!(check(&mut s, "transport.play\nno.such")["errors"], json!(["line 2: unknown command 'no.such' (see `loopcraft-cli commands`)"]));
+    assert_eq!(check(&mut s, "transport.play\nno.such")["errors"], json!(["line 2: unknown command 'no.such' (see `jam-cli commands`)"]));
     let bad =
         check(&mut s, "channel.step {\"step\": }\ntransport.tempo {\"bpm\": ${later}}\n$later = 1\nchannel.step {\"stp\": 4}\ntransport.tempo {\"bpm\": ${i}}");
     let errors = bad["errors"].as_array().unwrap();
@@ -280,7 +280,7 @@ fn the_manual_examples_run() {
     assert!(*s.project != *before && s.history().0 == ["Run script"]);
 
     let mut s = demo();
-    let folder = std::env::temp_dir().join(format!("loopcraft-scripts-export-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("jam-scripts-export-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let export = named("file.export");
     let mine = export.lines().map(|line| if line.starts_with("$folder") { format!("$folder = {}", json!(folder)) } else { line.to_string() });

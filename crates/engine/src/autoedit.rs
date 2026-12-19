@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{
+use jam_project::{
     AutoPoint, ClipSource, CurveMode, LFO_BEAT_RANGE, LFO_HZ_RANGE, LfoShape, MAX_STEPS, MAX_TICK, Project, STEP, Target, Tick, simplify as thin,
 };
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::commands::{Command, automation_add, cmd, describe, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
 use crate::{Error, Result, Session, controllers};
 
-pub use loopcraft_project::MAX_POINTS;
+pub use jam_project::MAX_POINTS;
 /// How far a recorded parameter has to move from the last point written for it to get another.
 pub const EPSILON: f32 = 0.004;
 /// The most parameters one pass keeps track of.
@@ -284,7 +284,7 @@ enum Shown {
 }
 
 fn shown(project: &Project, target: &Target) -> Shown {
-    let of = |kind: Option<loopcraft_project::PluginKind>, param: usize| {
+    let of = |kind: Option<jam_project::PluginKind>, param: usize| {
         let choices = kind.and_then(|kind| kind.params().get(param)).map_or(&[][..], |d| d.choices);
         if choices.is_empty() { Shown::Plain("") } else { Shown::Choice(choices) }
     };
@@ -704,7 +704,7 @@ pub(crate) fn restore_placement_modes(project: &mut Project) {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{AutomationClip, ChannelSettings, Lfo, PluginKind, drum};
+    use jam_project::{AutomationClip, ChannelSettings, Lfo, PluginKind, drum};
 
     use super::*;
 
@@ -897,8 +897,8 @@ mod tests {
         assert_eq!(s.project.automation[0].end(), 864);
         assert_eq!(lengths(&s), [864, 512, 768, 864]);
         // The newly exposed tail plays its tempo ramp through the last beat.
-        let tail = loopcraft_audio::song_secs(&s.project, 864.0) - loopcraft_audio::song_secs(&s.project, 768.0);
-        assert!(tail < loopcraft_audio::ticks_to_secs(&s.project, 96));
+        let tail = jam_audio::song_secs(&s.project, 864.0) - jam_audio::song_secs(&s.project, 768.0);
+        assert!(tail < jam_audio::ticks_to_secs(&s.project, 96));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project, before_second_drag);
         run(&mut s, "edit.undo", json!({}));

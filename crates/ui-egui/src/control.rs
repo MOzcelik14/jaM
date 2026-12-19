@@ -64,7 +64,7 @@
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use serde_json::{Value, json};
 
-use crate::LoopcraftApp;
+use crate::JamApp;
 
 /// A `ui.click` on a control that a scroll area has out of sight (a row far down a menu): the
 /// control is scrolled to first, and the click and its reply follow once it has come to rest.
@@ -124,7 +124,7 @@ fn button(p: &Value) -> Result<PointerButton, String> {
     }
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// A point given as a widget id or `[x, y]`.
     fn point(&self, v: &Value) -> Result<Pos2, String> {
         match v {
@@ -308,7 +308,7 @@ impl LoopcraftApp {
                 // Answered when the frame capture arrives (see `collect_screenshots`).
                 // Each with a capture of its own, which its callback brings.
                 let (capture, waker) = (crate::Capture::default(), ctx.clone());
-                let path = req.params.get("path").and_then(Value::as_str).unwrap_or("loopcraft.png").to_string();
+                let path = req.params.get("path").and_then(Value::as_str).unwrap_or("jam.png").to_string();
                 self.shots.push((path, req.reply, capture.clone()));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
                     if let Ok(mut slot) = capture.lock() {
@@ -351,7 +351,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
 
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
     use serde_json::{Value, json};
 
     use crate::rig::{Rig, scratch_data};

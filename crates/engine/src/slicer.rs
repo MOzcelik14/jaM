@@ -1,8 +1,8 @@
 //! Slicer commands: a sliced sample laid out as notes, one per slice where the slice sits in the
 //! sample, so a chopped loop first plays back as itself and can then be rearranged.
 
-use loopcraft_audio::{SLICE_KEYS, slices, ticks_to_secs};
-use loopcraft_project::{MAX_TICK, Note, Plugin, PluginKind, ROOT_KEY};
+use jam_audio::{SLICE_KEYS, slices, ticks_to_secs};
+use jam_project::{MAX_TICK, Note, Plugin, PluginKind, ROOT_KEY};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, notes_mut};
@@ -45,9 +45,9 @@ fn to_pattern(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_audio::{PlayMode, render_offline};
-    use loopcraft_dsp::AudioBuffer;
-    use loopcraft_project::slicer;
+    use jam_audio::{PlayMode, render_offline};
+    use jam_dsp::AudioBuffer;
+    use jam_project::slicer;
 
     use super::*;
 
@@ -138,11 +138,11 @@ mod tests {
             }
         }
         let audio = AudioBuffer { sample_rate: 8000, channels: vec![x] };
-        let dir = std::env::temp_dir().join(format!("loopcraft-slicer-markers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-slicer-markers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (marked, plain) = (dir.join("marked.wav"), dir.join("plain.wav"));
-        let wav = loopcraft_audiofile::encode_wav(&audio, loopcraft_audiofile::WavFormat::Pcm16);
-        std::fs::write(&marked, loopcraft_audiofile::mark_wav(wav.clone(), &[2000, 6000, 12000]).unwrap()).unwrap();
+        let wav = jam_audiofile::encode_wav(&audio, jam_audiofile::WavFormat::Pcm16);
+        std::fs::write(&marked, jam_audiofile::mark_wav(wav.clone(), &[2000, 6000, 12000]).unwrap()).unwrap();
         std::fs::write(&plain, wav).unwrap();
 
         let mut s = session(&audio);
@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn curves_and_controllers_drive_the_mode_between_the_two_choices_they_always_did() {
-        use loopcraft_project::{AutoPoint, AutomationClip, Lfo, LfoShape, Target};
+        use jam_project::{AutoPoint, AutomationClip, Lfo, LfoShape, Target};
         let audio = AudioBuffer { sample_rate: 8000, channels: vec![vec![0.25; 16000]] };
         let mut s = session(&audio);
         // The sample has markers: whatever now reached the Markers mode would cut at them.

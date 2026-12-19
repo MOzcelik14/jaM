@@ -37,7 +37,7 @@ fn client() -> Client {
 fn handshake_and_tool_schemas() {
     let mut c = client();
     let init = c.rpc("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
-    assert_eq!(init["result"]["serverInfo"]["name"], "loopcraft");
+    assert_eq!(init["result"]["serverInfo"]["name"], "jam");
     let listed = c.rpc("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
     assert_eq!(listed.len(), tools().len());
     for tool in &listed {
@@ -83,7 +83,7 @@ fn an_agent_makes_a_beat_end_to_end() {
     assert_eq!(project["patterns"][0]["notes"][&bass_id].as_array().unwrap().len(), 4);
     assert_eq!(state["transport"]["song_ticks"], 4 * 384);
 
-    let wav = std::env::temp_dir().join(format!("loopcraft-mcp-test-{}.wav", std::process::id()));
+    let wav = std::env::temp_dir().join(format!("jam-mcp-test-{}.wav", std::process::id()));
     let export = c.execute("file.export", json!({"path": wav.to_str().unwrap(), "sample_rate": 22050, "tail": 0.5}));
     let seconds = export["seconds"].as_f64().unwrap();
     assert!((6.8..7.5).contains(&seconds), "four bars at 140 bpm: {seconds}");

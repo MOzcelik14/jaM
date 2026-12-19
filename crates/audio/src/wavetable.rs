@@ -17,8 +17,8 @@
 use std::f32::consts::PI;
 use std::sync::OnceLock;
 
-use loopcraft_dsp::{fract, fract_from, pan_gains};
-use loopcraft_project::{Plugin, wavetable as wt};
+use jam_dsp::{fract, fract_from, pan_gains};
+use jam_project::{Plugin, wavetable as wt};
 
 /// Waves per table.
 pub(crate) const FRAMES: usize = 32;

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use loopcraft_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Touch, Transport};
+use jam_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Touch, Transport};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, BusDirection, BusDirections, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
     IComponentTrait, IComponentVtbl, IEditController, IEditControllerTrait, IEventListTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges,

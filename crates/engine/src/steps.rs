@@ -8,7 +8,7 @@
 //! commands work on when they are given no channel), its groups and the filter that shows one, and
 //! the length a pattern is set to.
 
-use loopcraft_project::{MAX_PATTERN_BARS, Note, ROOT_KEY, STEP};
+use jam_project::{MAX_PATTERN_BARS, Note, ROOT_KEY, STEP};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -37,7 +37,7 @@ pub fn selection(s: &Session) -> Vec<usize> {
 }
 
 /// The group names in use, sorted.
-pub fn groups(project: &loopcraft_project::Project) -> Vec<&str> {
+pub fn groups(project: &jam_project::Project) -> Vec<&str> {
     let mut groups: Vec<&str> = project.channels.iter().map(|c| c.group.as_str()).filter(|g| !g.is_empty()).collect();
     groups.sort_unstable();
     groups.dedup();
@@ -474,7 +474,7 @@ mod tests {
         assert!(s.execute("channel.group", &json!({})).is_err() && s.execute("channel.group", &json!({"channel": 9, "group": "X"})).is_err());
         // Groups are project data: they come back from the file.
         let json = serde_json::to_string(&*s.project).unwrap();
-        assert_eq!(serde_json::from_str::<loopcraft_project::Project>(&json).unwrap().channels[3].group, "Drums");
+        assert_eq!(serde_json::from_str::<jam_project::Project>(&json).unwrap().channels[3].group, "Drums");
     }
 
     #[test]

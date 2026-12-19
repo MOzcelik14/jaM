@@ -1,5 +1,5 @@
 [package]
-name = "loopcraft-midi"
+name = "jam-midi"
 description = "Standard MIDI File reader and writer (delegates byte-level handling to craft-midi)"
 version.workspace = true
 edition.workspace = true

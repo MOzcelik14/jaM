@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use loopcraft_dsp::Preset;
-use loopcraft_midi::{Change, DRUMS, Smf, Tempo, TimeSignature, Track};
-use loopcraft_project::ChannelSettings;
+use jam_dsp::Preset;
+use jam_midi::{Change, DRUMS, Smf, Tempo, TimeSignature, Track};
+use jam_project::ChannelSettings;
 
 use super::*;
 
@@ -14,7 +14,7 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
 
 /// A folder of this test's own, and the path of a file in it.
 fn folder(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("loopcraft-midiio-{test}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-midiio-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -134,7 +134,7 @@ fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() 
         assert!((tempo_at(p, tick) - bpm).abs() < 1e-3, "{tick}: {}", tempo_at(p, tick));
     }
     // Eight beats at 120 and eight at 100 before the third tempo: 4 s and 4.8 s.
-    assert!((loopcraft_audio::song_secs(p, 1536.0) - 8.8).abs() < 1e-3);
+    assert!((jam_audio::song_secs(p, 1536.0) - 8.8).abs() < 1e-3);
 
     // The pad's volume, which it first changes after its notes start, is a curve of steps from
     // the channel's default, each change at its own tick.
@@ -299,10 +299,10 @@ fn volume_expression_pan_and_modulation_become_automation_clips() {
     }
     // With the playlist full of locked tracks, a curve has nowhere to go: it is counted.
     let mut s = Session::default();
-    s.edit().tracks.resize(loopcraft_project::MAX_TRACKS, loopcraft_project::Track::default());
+    s.edit().tracks.resize(jam_project::MAX_TRACKS, jam_project::Track::default());
     s.edit().tracks.iter_mut().for_each(|t| t.locked = true);
     let out = run(&mut s, "file.importMidi", json!({"path": saved(&dir, "curves.mid", &file), "mode": "appendChannels"}));
-    assert!(s.project.automation.is_empty() && s.project.tracks.len() == loopcraft_project::MAX_TRACKS, "{out}");
+    assert!(s.project.automation.is_empty() && s.project.tracks.len() == jam_project::MAX_TRACKS, "{out}");
     assert_eq!(out["dropped"]["controller changes with no playlist track to play them on"], json!(5));
 
     // With the notes sent to track 2 and track 0 muted, the curves take tracks 1, 3 and 4.
@@ -1416,7 +1416,7 @@ fn the_demo_songs_come_back_from_a_file_note_for_note_with_their_tempo_map() {
             let (a, b) = (tempo_at(was, tick), tempo_at(is, tick));
             assert!((a - b).abs() <= TEMPO_TOLERANCE + step, "{} at {tick}: {a} was read back as {b}", demo.id);
         }
-        let (a, b) = (loopcraft_audio::song_secs(was, f64::from(was.song_len())), loopcraft_audio::song_secs(is, f64::from(was.song_len())));
+        let (a, b) = (jam_audio::song_secs(was, f64::from(was.song_len())), jam_audio::song_secs(is, f64::from(was.song_len())));
         assert!((a - b).abs() < a * 0.002, "{}: {a} s came back as {b} s", demo.id);
     }
     std::fs::remove_dir_all(&dir).unwrap();

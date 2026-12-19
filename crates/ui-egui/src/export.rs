@@ -4,12 +4,12 @@
 //! background: the dialog closes, and the render strip (`jobs.rs`) shows the export from there.
 
 use egui::{Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::package::{Channels, Format, Range, RenderOptions, Split, Tail};
+use jam_engine::package::{Channels, Format, Range, RenderOptions, Split, Tail};
 use serde_json::json;
 
 use crate::theme as t;
 use crate::widgets;
-use crate::{FileDialog, LoopcraftApp};
+use crate::{FileDialog, JamApp};
 
 const SIZE: egui::Vec2 = vec2(500.0, 436.0 + 4.0 * ROW);
 const PAD: f32 = 12.0;
@@ -18,7 +18,7 @@ const LABEL_W: f32 = 112.0;
 
 /// Opens the dialog on the format of export command `id`, keeping what is already set when it
 /// is open. Returns whether `id` was such a command.
-pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
+pub fn open(app: &mut JamApp, id: &str) -> bool {
     let (format, split) = match id {
         "file.export" => (Format::Wav, Split::Single),
         "file.exportFlac" => (Format::Flac, Split::Single),
@@ -40,7 +40,7 @@ fn window_id() -> egui::Id {
     egui::Id::unique("export")
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(mut options) = app.session.view.export else { return };
     let mut done = false;
     let open =
@@ -51,7 +51,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// Asks the host where to write and starts the export there. Returns whether it was started: a
 /// cancelled file dialog or an export that is refused (its reason is in the hint bar) keeps the
 /// dialog open.
-fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
+fn export(app: &mut JamApp, options: &RenderOptions) -> bool {
     let Some(path) = pick_path(app, options.format, options.split) else { return false };
     let mut params = json!(options);
     if options.format == Format::Midi {
@@ -63,7 +63,7 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     app.exec("file.export", params).is_some()
 }
 
-fn pick_path(app: &mut LoopcraftApp, format: Format, split: Split) -> Option<String> {
+fn pick_path(app: &mut JamApp, format: Format, split: Split) -> Option<String> {
     let dialog = match (format, split) {
         (Format::Midi, _) => FileDialog::ExportMidi,
         (Format::Wav, Split::Single) => FileDialog::ExportWav,
@@ -88,7 +88,7 @@ fn pick_path(app: &mut LoopcraftApp, format: Format, split: Split) -> Option<Str
     Some(path)
 }
 
-pub(crate) fn piano_score(app: &mut LoopcraftApp) {
+pub(crate) fn piano_score(app: &mut JamApp) {
     if let Some(path) = pick_path(app, Format::Midi, Split::Single) {
         app.exec("file.exportMidi", json!({"path": path, "what": "channel"}));
     }
@@ -114,7 +114,7 @@ impl Rows {
     /// registers as `<prefix>.<key>.<id>`.
     pub(crate) fn pick<T: Copy + PartialEq>(
         &mut self,
-        app: &mut LoopcraftApp,
+        app: &mut JamApp,
         ui: &Ui,
         key: &str,
         caption: &str,
@@ -136,7 +136,7 @@ impl Rows {
     }
 
     /// An on/off light, registered as `<prefix>.<key>`.
-    pub(crate) fn toggle(&mut self, app: &mut LoopcraftApp, ui: &Ui, key: &str, caption: &str, value: &mut bool, hint: &str) {
+    pub(crate) fn toggle(&mut self, app: &mut JamApp, ui: &Ui, key: &str, caption: &str, value: &mut bool, hint: &str) {
         let rect = self.next(ui, caption);
         let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
         if widgets::led(app, ui, &format!("{}.{key}", self.prefix), lamp, *value, hint).clicked() {
@@ -146,7 +146,7 @@ impl Rows {
 }
 
 /// How long and how large the export will be, or why there is nothing to export.
-fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static str> {
+fn estimate(app: &JamApp, o: &RenderOptions) -> Result<String, &'static str> {
     let seconds = o.seconds(&app.session).map_err(|_| "No loop region is set: mark one in the playlist first")?;
     if seconds <= 0.0 {
         return Err("Nothing to export yet: the playlist is empty");
@@ -172,7 +172,7 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
 
 /// Paints the dialog and applies what is clicked to `o`. Returns whether the dialog is done with
 /// (exported or cancelled).
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
+fn body(app: &mut JamApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
@@ -325,19 +325,19 @@ mod tests {
 
     #[test]
     fn export_items_open_the_dialog_and_export_asks_for_the_path_then_runs_the_command() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-ui-export-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-ui-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // The host's file dialog: records what it was asked for and answers with `answer`.
         let (asked, answer) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(None::<String>)));
         let (log, reply) = (asked.clone(), answer.clone());
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_file_picker(Box::new(move |dialog| {
+        let mut app = JamApp::new(jam_engine::Session::default()).with_file_picker(Box::new(move |dialog| {
             log.borrow_mut().push(dialog);
             reply.borrow().clone()
         }));
         app.exec("channel.step", json!({"channel": 0, "step": 0}));
         // An export is started, and done once the session has carried it on: here, not on a worker.
         app.session.jobs.sliced = true;
-        let exported = |app: &mut LoopcraftApp, options: &RenderOptions| {
+        let exported = |app: &mut JamApp, options: &RenderOptions| {
             let started = export(app, options);
             while app.session.jobs.busy() {
                 app.session.poll_jobs();
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn insert_effects_can_be_toggled_independently_for_audio() {
-        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let mut rig = crate::rig::Rig::with(jam_engine::Session::default(), 1.0 / 60.0);
         rig.h.state_mut().invoke("file.export");
         rig.frames(2);
         let effects = |rig: &crate::rig::Rig| rig.app().session.view.export.map(|o| (o.insert_fx, o.master_fx));
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn wav_channels_are_picked_in_the_dialog_and_out_of_reach_for_other_formats() {
-        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let mut rig = crate::rig::Rig::with(jam_engine::Session::default(), 1.0 / 60.0);
         let channels = |rig: &crate::rig::Rig| rig.app().session.view.export.map(|o| o.channels);
         rig.h.state_mut().invoke("file.export");
         rig.frames(2);
@@ -438,7 +438,7 @@ mod tests {
         use egui::accesskit::Role;
         use egui_kittest::kittest::{NodeT, Queryable};
 
-        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let mut rig = crate::rig::Rig::with(jam_engine::Session::default(), 1.0 / 60.0);
         rig.h.state_mut().invoke("file.export");
         rig.frames(2);
         let selected = |rig: &crate::rig::Rig| {
@@ -456,7 +456,7 @@ mod tests {
         use egui::accesskit::{Role, Toggled};
         use egui_kittest::kittest::{NodeT, Queryable};
 
-        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let mut rig = crate::rig::Rig::with(jam_engine::Session::default(), 1.0 / 60.0);
         rig.h.state_mut().invoke("file.export");
         rig.frames(2);
         rig.click("export.split.tracks");
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_midi_files_own_choices_are_in_the_dialog_and_out_of_reach_for_sound() {
-        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let mut rig = crate::rig::Rig::with(jam_engine::Session::default(), 1.0 / 60.0);
         let options = |rig: &crate::rig::Rig| rig.app().session.view.export.map(|o| (o.format, o.expand, o.one_track));
         rig.h.state_mut().invoke("file.exportMidi");
         rig.frames(2);

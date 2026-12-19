@@ -3,7 +3,7 @@
 //! finite, bounded sound. Its fingerprint is pinned here, as the other instruments' are in
 //! [`super::tests_exact`].
 
-use loopcraft_project::{Channel, Note, Plugin, PluginKind, drum_pads as dp};
+use jam_project::{Channel, Note, Plugin, PluginKind, drum_pads as dp};
 
 use super::bench::looping;
 use super::voice::Voice;

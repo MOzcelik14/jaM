@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
-use loopcraft_project::PluginKind;
+use jam_project::PluginKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -228,11 +228,11 @@ pub(crate) fn open_at(s: &mut Session, place: Place) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// What a file is to LoopCraft, by extension.
+/// What a file is to jaM., by extension.
 pub fn kind_of(path: &Path) -> &'static str {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        e if loopcraft_audiofile::EXTENSIONS.contains(&e) => "audio",
+        e if jam_audiofile::EXTENSIONS.contains(&e) => "audio",
         "mid" | "midi" => "midi",
         "sf2" => "soundfont",
         e if e == crate::PROJECT_EXTENSION => "project",
@@ -241,7 +241,7 @@ pub fn kind_of(path: &Path) -> &'static str {
 }
 
 /// One entry of a folder: whether it is a folder itself, its name, full path and kind. Hidden
-/// entries and files LoopCraft can do nothing with stay out of the way.
+/// entries and files jaM. can do nothing with stay out of the way.
 fn usable(entry: &std::fs::DirEntry) -> Option<(bool, String, String, &'static str)> {
     let name = entry.file_name().to_string_lossy().into_owned();
     let full = entry.path();
@@ -328,7 +328,7 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let audio = loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let audio = jam_audiofile::decode(bytes, ext.as_deref()).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let seconds = audio.frames() as f64 / f64::from(audio.sample_rate.max(1));
     let info = json!({"seconds": seconds, "sample_rate": audio.sample_rate, "channels": audio.channels.len()});
     let audio = std::sync::Arc::new(audio);
@@ -342,10 +342,10 @@ mod tests {
 
     #[test]
     fn folders_list_and_preview() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-library-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-library-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("Drums")).unwrap();
-        let tone = loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] };
-        std::fs::write(dir.join("b tone.wav"), loopcraft_audiofile::encode_wav(&tone, loopcraft_audiofile::WavFormat::Pcm16)).unwrap();
+        let tone = jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] };
+        std::fs::write(dir.join("b tone.wav"), jam_audiofile::encode_wav(&tone, jam_audiofile::WavFormat::Pcm16)).unwrap();
         std::fs::write(dir.join("A song.mid"), b"MThd").unwrap();
         std::fs::write(dir.join("c piano.SF2"), b"RIFF").unwrap();
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn search_favorites_and_find() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-library-search-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-library-search-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("Deep/Deeper")).unwrap();
         for file in ["Zebra 808.wav", "Deep/Deeper/soft ZEBRA.WAV", "zebra notes.txt", "snare.wav"] {
             std::fs::write(dir.join(file), b"x").unwrap();
@@ -404,7 +404,7 @@ mod tests {
         s.execute("browser.addFolder", &json!({"path": path})).unwrap();
         let found = s.execute("browser.search", &json!({"query": " zebra "})).unwrap();
         let names: Vec<_> = found["matches"].as_array().unwrap().iter().filter(|m| m["kind"] == "audio").map(|m| m["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["Zebra 808.wav", "soft ZEBRA.WAV"], "any case, any depth, nearest first, only files LoopCraft can use");
+        assert_eq!(names, ["Zebra 808.wav", "soft ZEBRA.WAV"], "any case, any depth, nearest first, only files jaM. can use");
         assert_eq!(found["truncated"], false);
         assert!(found["matches"].as_array().unwrap().iter().any(|m| m["path"] == wav.as_str()));
         let one = s.execute("browser.search", &json!({"query": "zebra", "limit": 1})).unwrap();

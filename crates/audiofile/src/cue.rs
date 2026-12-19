@@ -211,7 +211,7 @@ pub fn mark_wav(mut wav: Vec<u8>, frames: &[usize]) -> Result<Vec<u8>, crate::Er
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_dsp::AudioBuffer;
+    use jam_dsp::AudioBuffer;
 
     use super::*;
     use crate::{WavFormat, decode, encode_wav};

@@ -1,8 +1,8 @@
 //! The command registry. Each command takes a JSON object; indexes that are left out fall back to
 //! the current selection, so `channel.set {"volume": 0.5}` edits the selected channel.
 
-use loopcraft_audio::ticks_to_secs;
-use loopcraft_project::{
+use jam_audio::ticks_to_secs;
+use jam_project::{
     AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin,
     PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
 };
@@ -83,7 +83,7 @@ pub const CORE: &[Command] = &[
         Ok(json!({"exit": true}))
     })),
     cmd("help.welcome", "Welcome", "Help/Welcome", "", "open? (toggles when omitted)", |s, p| toggle(s, p, |v| &mut v.welcome)),
-    cmd("help.about", "About LoopCraft", "Help/About LoopCraft", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
+    cmd("help.about", "About jaM.", "Help/About jaM.", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd(
         "file.openDemo",
@@ -465,7 +465,7 @@ pub(crate) fn path_of(p: &Value) -> Result<&str> {
 fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
+    let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a jaM. project: {e}")))?;
     let warnings = s.replace_project(project, Some(path.to_string()));
     prefs::remember(s, path);
     Ok(json!({"warnings": warnings}))
@@ -555,16 +555,16 @@ fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
 // ---- channels ----
 
 /// Refuses `count` channels more, before anything is edited, when the rack has no room for all
-/// of them ([`loopcraft_project::Project::has_room_for_channels`]). Every command that adds
+/// of them ([`jam_project::Project::has_room_for_channels`]). Every command that adds
 /// channels asks it.
 pub(crate) fn room_in_rack(s: &Session, count: usize) -> Result<()> {
     if s.project.has_room_for_channels(count) { Ok(()) } else { Err(rack_full()) }
 }
 
 /// What a channel the rack has no room for is refused with
-/// ([`loopcraft_project::Project::add_channel`] adds none).
+/// ([`jam_project::Project::add_channel`] adds none).
 pub(crate) fn rack_full() -> Error {
-    Error::BadParam(format!("the channel rack holds {} channels at most", loopcraft_project::MAX_CHANNELS))
+    Error::BadParam(format!("the channel rack holds {} channels at most", jam_project::MAX_CHANNELS))
 }
 
 /// The group a new channel is filed under: the one the rack shows, so it does not vanish as it is made.
@@ -630,7 +630,7 @@ pub(crate) fn remove_channels(s: &mut Session, gone: &[u32]) {
     crate::routing::retarget(s, |target| named(target).is_none_or(|id| !gone.contains(&id)));
 }
 
-/// The ids of the channels in rack order, for [`loopcraft_project::Project::follow_channels`]
+/// The ids of the channels in rack order, for [`jam_project::Project::follow_channels`]
 /// after an edit of the rack.
 pub(crate) fn channel_ids(s: &Session) -> Vec<u32> {
     s.project.channels.iter().map(|c| c.id).collect()
@@ -1024,7 +1024,7 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
 /// The `height` a command is given for a track, in points and held to [`TRACK_HEIGHT`].
 fn track_height(p: &Value) -> Result<Option<f32>> {
     let Some(tall) = p.get("height") else { return Ok(None) };
-    let points = serde_json::from_value::<loopcraft_project::Height>(tall.clone()).ok().and_then(|h| h.points()).filter(|h| h.is_finite());
+    let points = serde_json::from_value::<jam_project::Height>(tall.clone()).ok().and_then(|h| h.points()).filter(|h| h.is_finite());
     let bad = || Error::BadParam(format!("height {tall} is neither points nor small, normal or large"));
     points.map(|h| Some(h.clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1))).ok_or_else(bad)
 }
@@ -1088,7 +1088,7 @@ fn mixer_select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-pub use loopcraft_project::MAX_EFFECTS;
+pub use jam_project::MAX_EFFECTS;
 
 fn mixer_add_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = plugin_kind(p, false)?;
@@ -1127,7 +1127,7 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) if !slot.plugin.kind.takes_file() => return Err(Error::BadParam(format!("the {} plays no file", slot.plugin.kind.label()))),
         Some(path) => Some(
             path.as_str()
-                .filter(|path| path.len() <= loopcraft_project::MAX_PATH)
+                .filter(|path| path.len() <= jam_project::MAX_PATH)
                 .ok_or_else(|| Error::BadParam("'sample' must be a file path (empty for none)".into()))?,
         ),
     };
@@ -1447,7 +1447,7 @@ fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Automatio
 /// clip starts at the standing of (the levels and pans of channels and mixer tracks and the effect
 /// settings start at 0.8 instead, as they always did); an error when the project has no such thing.
 /// An installed plugin's parameter is checked against `hosts`, the copies loaded for `project`.
-pub(crate) fn describe_target(project: &Project, hosts: &loopcraft_audio::Hosts, target: &Target) -> Result<(String, Option<f32>)> {
+pub(crate) fn describe_target(project: &Project, hosts: &jam_audio::Hosts, target: &Target) -> Result<(String, Option<f32>)> {
     let channel = |id: u32| project.channels.iter().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
     let param_of = |kind: PluginKind, param: usize| kind.params().get(param).ok_or_else(|| missing("parameter", param));
     let insert_name = |i: usize| {

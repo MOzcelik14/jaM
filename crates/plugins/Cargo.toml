@@ -1,6 +1,6 @@
 [package]
-name = "loopcraft-plugins"
-description = "LoopCraft's host for installed CLAP and VST3 plugins: loading, playing, saving and showing them"
+name = "jam-plugins"
+description = "jaM.'s host for installed CLAP and VST3 plugins: loading, playing, saving and showing them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,9 +20,9 @@ type_complexity = "allow"
 should_implement_trait = "allow"
 
 [dependencies]
-loopcraft-project = { workspace = true }
-loopcraft-audio = { workspace = true }
-loopcraft-engine = { workspace = true }
+jam-project = { workspace = true }
+jam-audio = { workspace = true }
+jam-engine = { workspace = true }
 # The CLAP interface as Rust types (MIT OR Apache-2.0), and loading a plugin's library (ISC).
 clap-sys = "0.6"
 libloading = "0.9"

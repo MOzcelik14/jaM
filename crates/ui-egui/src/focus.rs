@@ -55,7 +55,7 @@ use egui::accesskit::{self, Action, ActionData, Role};
 use egui::containers::menu::SubMenu;
 use egui::{Event, FocusDirection, Id, Key, LayerId, Modifiers, Popup, Rect, Response, Ui};
 
-use crate::LoopcraftApp;
+use crate::JamApp;
 use crate::theme as t;
 
 /// What one press of an arrow key is worth on a focused slider, as the pixels of a drag.
@@ -179,12 +179,12 @@ pub fn same_held(pattern: Modifiers, held: Modifiers) -> bool {
 }
 
 /// The shortcuts of the commands whose shortcuts work only in `scope`
-/// ([`loopcraft_engine::Command::scope`]), as the user has bound them; none for no scope.
+/// ([`jam_engine::Command::scope`]), as the user has bound them; none for no scope.
 pub fn bindings(scope: &str) -> Vec<(egui::KeyboardShortcut, &'static str)> {
-    let own = loopcraft_engine::COMMANDS.iter().filter(|c| !scope.is_empty() && c.scope == scope);
+    let own = jam_engine::COMMANDS.iter().filter(|c| !scope.is_empty() && c.scope == scope);
     own.filter_map(|c| {
-        let keys = loopcraft_engine::prefs::shortcut_of(c.id);
-        let shortcut = crate::control::parse_shortcut(&keys).filter(|_| loopcraft_engine::gridkeys::reserved(&keys).is_none())?;
+        let keys = jam_engine::prefs::shortcut_of(c.id);
+        let shortcut = crate::control::parse_shortcut(&keys).filter(|_| jam_engine::gridkeys::reserved(&keys).is_none())?;
         Some((shortcut, c.id))
     })
     .collect()
@@ -411,7 +411,7 @@ impl Focus {
         if let Some(entry) = self.entries_last.iter().copied().find(|entry| Some(entry.id) == in_menu) {
             self.menu_keys(ctx, entry);
         } else if let Some((_, scope)) = canvas {
-            let own = if scope == loopcraft_engine::PLAYLIST_GRID { crate::playlist::bindings() } else { Vec::new() };
+            let own = if scope == jam_engine::PLAYLIST_GRID { crate::playlist::bindings() } else { Vec::new() };
             let (keys, takes) = (&mut self.keys, &self.canvas_takes);
             let taken = |key: &Key, modifiers: &Modifiers| {
                 ARROWS.contains(key)
@@ -891,7 +891,7 @@ impl Focus {
 
 /// The keys of the focus that are no control's own. Runs after the shortcuts, so F6 alone is the
 /// focus's only when no command has it.
-pub fn keys(app: &mut LoopcraftApp, ctx: &egui::Context) {
+pub fn keys(app: &mut JamApp, ctx: &egui::Context) {
     let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
     // Alt with the first letter of a menu's title opens it.
     let lettered = ctx.input(|i| {
@@ -986,7 +986,7 @@ pub fn slider(node: &mut accesskit::Node, at: f32, reading: Option<String>) {
 /// Something drawn on a canvas that is no control of its own (a note, a clip), told as an item of
 /// a list under `id`: assistive technology can read what and where it is, not press it. `told`
 /// gives its name and whether it is selected, and runs only while a screen reader is listening.
-pub fn item(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, told: impl FnOnce() -> (String, bool)) {
+pub fn item(app: &JamApp, ui: &Ui, id: Id, rect: Rect, told: impl FnOnce() -> (String, bool)) {
     crate::widgets::access(app, ui, id, |node| {
         let (name, selected) = told();
         node.set_role(Role::ListItem);
@@ -1005,7 +1005,7 @@ pub fn bounds(rect: Rect) -> accesskit::Rect {
 /// off the beat. `beat` and `bar` are their lengths in ticks.
 pub fn beat_place(tick: u32, beat: u32, bar: u32) -> String {
     let (bar, beat) = (bar.max(1), beat.max(1));
-    let (within, step) = (tick % bar, loopcraft_project::STEP);
+    let (within, step) = (tick % bar, jam_project::STEP);
     let said = format!("bar {} beat {}", tick / bar + 1, within / beat + 1);
     match within % beat {
         0 => said,
@@ -1016,13 +1016,13 @@ pub fn beat_place(tick: u32, beat: u32, bar: u32) -> String {
 
 /// Where `tick` is and how long `len` ticks are, in the words of the grid: `bar 2 step 5, 2 steps`.
 pub fn place(tick: u32, len: u32, bar: u32) -> String {
-    let (bar, step) = (bar.max(1), loopcraft_project::STEP);
+    let (bar, step) = (bar.max(1), jam_project::STEP);
     format!("bar {} step {}, {}", tick / bar + 1, tick % bar / step + 1, length(len, bar))
 }
 
 /// How long `len` ticks are, in the words of the grid: `2 bars`, `3 steps`, `5 ticks`.
 pub fn length(len: u32, bar: u32) -> String {
-    let (bar, step) = (bar.max(1), loopcraft_project::STEP);
+    let (bar, step) = (bar.max(1), jam_project::STEP);
     let (count, unit) = match len {
         len if len % bar == 0 => (len / bar, "bar"),
         len if len % step == 0 => (len / step, "step"),
@@ -1035,8 +1035,8 @@ pub fn length(len: u32, bar: u32) -> String {
 mod tests {
     use egui::accesskit::{ActionRequest, Toggled};
     use egui_kittest::kittest::{NodeT, Queryable};
-    use loopcraft_engine::{Session, prefs};
-    use loopcraft_project::STEP as TICKS;
+    use jam_engine::{Session, prefs};
+    use jam_project::STEP as TICKS;
     use serde_json::json;
 
     use super::*;
@@ -1130,7 +1130,7 @@ mod tests {
 
         // The channel's button opens its instrument, whose knobs are sliders named by their parameter, with its value.
         click(&mut rig, Role::Button, "Kick, channel 1 › Open instrument");
-        let knob = loopcraft_project::PluginKind::DrumSynth.params().iter().find(|param| param.choices.is_empty()).unwrap();
+        let knob = jam_project::PluginKind::DrumSynth.params().iter().find(|param| param.choices.is_empty()).unwrap();
         let knobs: Vec<_> = rig.h.query_all_by_role_and_label(Role::Slider, knob.name).collect();
         let told = knobs.first().unwrap_or_else(|| panic!("no slider called {}", knob.name));
         assert!(told.value().is_some_and(|value| value.parse::<f32>().is_ok()) && (0.0..=100.0).contains(&told.accesskit_node().numeric_value().unwrap()));
@@ -2141,10 +2141,8 @@ mod tests {
         rig.run("playlist.addClip", json!({"track": 0, "start": 0}));
         rig.run("automation.add", json!({"target": {"type": "channel-volume", "channel": rig.app().session.project.channels[0].id}, "place": true}));
         let clips = rig.app().session.project.clips.clone();
-        let curve = clips
-            .iter()
-            .position(|clip| matches!(clip.source, loopcraft_project::ClipSource::Automation { .. }))
-            .expect("the automation clip is in the playlist");
+        let curve =
+            clips.iter().position(|clip| matches!(clip.source, jam_project::ClipSource::Automation { .. })).expect("the automation clip is in the playlist");
         for (clip, hint) in [(curve, "Automation clip: click to add a point, drag a point, drag the middle of a stretch to bend it"), (0, "Draw: ")] {
             rig.h.event(Event::PointerMoved(rig.rect(&format!("playlist.clip{clip}")).center()));
             rig.frames(3);
@@ -2347,7 +2345,7 @@ mod tests {
         press(&mut rig, Modifiers::NONE, Key::Enter);
         // The effect's window has the keyboard on its first control, and the Enter that chose the effect did not press it.
         let effects: Vec<_> = rig.app().session.project.mixer[1].effects.iter().map(|fx| fx.plugin.kind).collect();
-        assert_eq!(effects, [loopcraft_project::PluginKind::Reverb], "the Enter that opened the list did not also take its first effect");
+        assert_eq!(effects, [jam_project::PluginKind::Reverb], "the Enter that opened the list did not also take its first effect");
         assert!(rig.app().plugin_windows.len() == 1 && at(&rig) == "plugin.Effect(1, 0).presets", "{}", at(&rig));
         assert!(!rig.has("plugin.Effect(1, 0).presets.menu.save"), "the presets menu stays shut");
     }

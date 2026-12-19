@@ -9,20 +9,20 @@
 //! the preferences.
 //!
 //! A frontend sends what its MIDI inputs deliver through `controller.input`. A value lands on its
-//! target through [`loopcraft_project::Project::apply_automation`], the one place that maps 0–1
+//! target through [`jam_project::Project::apply_automation`], the one place that maps 0–1
 //! onto a target's own range (automation clips go the same way). Controller moves, and links
 //! learned from one, are not undo steps: a hardware knob has no "before" to go back to, and a
 //! sweep would bury the history. Undoing an earlier step takes the moves made since with it.
 //!
 //! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
 //! song position move the transport, and the tempo the frontend works out from its clocks
-//! (`loopcraft_midi::sync::Follower`) becomes the project's, neither of them undo steps.
+//! (`jam_midi::sync::Follower`) becomes the project's, neither of them undo steps.
 
 use std::collections::VecDeque;
 
-use loopcraft_audio::{LeadIn, Renderer};
-use loopcraft_midi::sync::{MAX_POSITION, Rate};
-use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
+use jam_audio::{LeadIn, Renderer};
+use jam_midi::sync::{MAX_POSITION, Rate};
+use jam_project::{ChannelSettings, ControllerLink, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ use crate::{Error, Result, Session};
 const ON: &str = "on? (toggles when omitted)";
 const OPEN: &str = "open? (toggles when omitted)";
 /// Most links a project keeps, and most parameters that wait for a controller.
-pub use loopcraft_project::MAX_LINKS;
+pub use jam_project::MAX_LINKS;
 
 pub const COMMANDS: &[Command] = &[
     cmd("tools.lastTweaked", "Last tweaked", "Tools/Last tweaked", "", "", |s, _| Ok(json!(s.controllers.last_tweaked))),
@@ -327,7 +327,7 @@ fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The target a command names, checked against the project. A MIDI controller does not drive an
 /// installed plugin's parameter: its moves are written into the project, which keeps no value
-/// for one ([`loopcraft_project::Project::plugin_param`]).
+/// for one ([`jam_project::Project::plugin_param`]).
 fn target(s: &Session, p: &Value) -> Result<(Target, String)> {
     let target = parse_target(p)?;
     if matches!(target, Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. }) {
@@ -409,7 +409,7 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{PluginKind, drum};
+    use jam_project::{PluginKind, drum};
 
     use super::*;
 
@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(s.project.controllers.len(), 3, "and its old link is gone");
 
         // Links are project data: they are saved, removed by place, and bad input is an error.
-        let saved: loopcraft_project::Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+        let saved: jam_project::Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
         assert_eq!(saved.controllers, s.project.controllers);
         run(&mut s, "controller.unlink", json!({"link": 0}));
         assert_eq!(s.project.controllers.len(), 2);

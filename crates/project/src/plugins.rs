@@ -1225,7 +1225,7 @@ pub enum PluginKind {
 }
 
 impl PluginKind {
-    /// The kinds LoopCraft has of its own: what its pickers list and its commands make by id. The
+    /// The kinds jaM. has of its own: what its pickers list and its commands make by id. The
     /// hosted kinds are not among them: each is whichever installed plugin [`Plugin::hosted`] names.
     pub const ALL: &'static [PluginKind] = &[
         PluginKind::Sampler,

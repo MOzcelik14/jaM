@@ -5,14 +5,14 @@ use std::sync::mpsc::{Sender, channel};
 
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::Harness;
-use loopcraft_engine::{Session, scope};
+use jam_engine::{Session, scope};
 use serde_json::{Value, json};
 
-use crate::{ControlRequest, LoopcraftApp};
+use crate::{ControlRequest, JamApp};
 
 /// The preferences, the browser's library and the user's presets of a test are its own (never the
 /// real user's, never another test's), starting from the defaults. Every app made in a test asks
-/// (`LoopcraftApp::new`); a test whose session runs commands before there is an app asks first.
+/// (`JamApp::new`); a test whose session runs commands before there is an app asks first.
 pub(crate) fn scratch_data() {
     if !scope::isolated() {
         scope::isolate();
@@ -24,23 +24,23 @@ pub(crate) fn scratch_data() {
 /// windows layout floats and stacks windows, so a control can lie under another window). A test
 /// of the windows layout leaves it out.
 pub(crate) fn tiled(session: &mut Session) {
-    session.view.layout = loopcraft_engine::views::Layout::Tiled;
-    session.view.floating = loopcraft_engine::views::Floating::default();
+    session.view.layout = jam_engine::views::Layout::Tiled;
+    session.view.floating = jam_engine::views::Floating::default();
     session.view.mixer = true;
 }
 
 /// As [`scratch_data`], kept in a folder the test knows, for the files it puts there and looks for.
 pub(crate) fn sandbox(name: &str) -> std::path::PathBuf {
     scope::isolate();
-    let dir = std::env::temp_dir().join(format!("loopcraft-ui-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-ui-{name}-{}", std::process::id()));
     // Nothing a run before left there.
     let _ = std::fs::remove_dir_all(&dir);
-    loopcraft_engine::autosave::set_data_dir(dir.clone());
+    jam_engine::autosave::set_data_dir(dir.clone());
     dir
 }
 
 pub(crate) struct Rig {
-    pub h: Harness<'static, LoopcraftApp>,
+    pub h: Harness<'static, JamApp>,
     tx: Sender<ControlRequest>,
 }
 
@@ -51,21 +51,21 @@ impl Rig {
     }
 
     /// As [`Rig::with`], the app set up as its host would (`with_custom_chrome` and the like).
-    pub fn hosted(mut session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
+    pub fn hosted(mut session: Session, step: f32, host: impl FnOnce(JamApp) -> JamApp + 'static) -> Rig {
         tiled(&mut session);
         Rig::windows(session, step, host)
     }
 
     /// As [`Rig::hosted`], on the desk `session` has (the windows layout, when it was switched to).
-    pub fn windows(session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
+    pub fn windows(session: Session, step: f32, host: impl FnOnce(JamApp) -> JamApp + 'static) -> Rig {
         Rig::sized(session, step, vec2(1400.0, 900.0), 1.0, host)
     }
 
     /// As [`Rig::windows`], in a window of `size` points shown at `scale` pixels a point.
-    pub fn sized(session: Session, step: f32, size: egui::Vec2, scale: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
+    pub fn sized(session: Session, step: f32, size: egui::Vec2, scale: f32, host: impl FnOnce(JamApp) -> JamApp + 'static) -> Rig {
         let (tx, rx) = channel();
         let harness = Harness::builder().with_size(size).with_pixels_per_point(scale).with_step_dt(step);
-        let mut rig = Rig { h: harness.build_eframe(|_| host(LoopcraftApp::new(session).with_control(rx))), tx };
+        let mut rig = Rig { h: harness.build_eframe(|_| host(JamApp::new(session).with_control(rx))), tx };
         rig.frames(3);
         rig
     }
@@ -118,7 +118,7 @@ impl Rig {
         self.send("engine.execute", json!({"command": command, "params": params}))
     }
 
-    pub fn app(&self) -> &LoopcraftApp {
+    pub fn app(&self) -> &JamApp {
         self.h.state()
     }
 

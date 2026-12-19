@@ -13,15 +13,15 @@
 use std::sync::Arc;
 
 use egui::{Align2, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_dsp::{AudioBuffer, gain_to_db};
-use loopcraft_project::{
+use jam_dsp::{AudioBuffer, gain_to_db};
+use jam_project::{
     ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, analyser, envelope_controller, loudness, parametric_eq as peq, sampler, soundfont, tuner,
 };
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, pads, widgets};
-use loopcraft_engine::userpresets;
+use crate::{FileDialog, JamApp, PluginTarget, mixer, pads, widgets};
+use jam_engine::userpresets;
 
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
 const COLUMNS: usize = 6;
@@ -56,7 +56,7 @@ pub(crate) enum Place {
 /// shortcut: two tracks with the same effects at the same settings cannot be told apart when
 /// one of them is moved; give mixer tracks ids if a window is ever seen on the wrong one.
 fn follow(then: &Project, now: &Project, target: PluginTarget) -> Option<PluginTarget> {
-    fn slots(project: &Project, insert: usize) -> &[loopcraft_project::EffectSlot] {
+    fn slots(project: &Project, insert: usize) -> &[jam_project::EffectSlot] {
         project.mixer.get(insert).map_or(&[], |track| &track.effects)
     }
     let (i, s) = match target {
@@ -83,7 +83,7 @@ fn follow(then: &Project, now: &Project, target: PluginTarget) -> Option<PluginT
     }
 }
 
-pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show_windows(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let project = app.session.project.clone();
     // The project changed, by whatever path: every window follows its plugin or closes with it.
     // One that follows an effect to another slot stays where it stood.
@@ -167,7 +167,7 @@ fn automation_target(project: &Project, target: Place, param: usize) -> Value {
 
 /// Sets one parameter of `target` through its command; `id` names the control, so a drag on it
 /// is one undo step.
-fn set_param(app: &mut LoopcraftApp, target: Place, id: &str, param: &str, value: f32) {
+fn set_param(app: &mut JamApp, target: Place, id: &str, param: &str, value: f32) {
     let (command, mut params) = param_command(target);
     params["param"] = json!(param);
     params["value"] = json!(value);
@@ -187,7 +187,7 @@ fn grid(shape: &[usize], columns: usize, count: usize) -> Vec<(usize, usize)> {
     cells
 }
 
-fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place, plugin: &Plugin) {
+fn editor(app: &mut JamApp, ui: &mut Ui, project: &Project, target: Place, plugin: &Plugin) {
     if let Some(hosted) = plugin.hosted.as_deref() {
         return installed(app, ui, target, hosted);
     }
@@ -251,7 +251,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     // Preset row: a menu of the factory presets for this kind of plugin, then the user's own
     // (each a submenu: load, rename, delete), then the entry that saves the settings as one.
     let (kind, menu) = (plugin.kind, format!("{tag}.presets.menu"));
-    let presets: Vec<&'static str> = loopcraft_engine::presets::of(kind).map(|pr| pr.name).collect();
+    let presets: Vec<&'static str> = jam_engine::presets::of(kind).map(|pr| pr.name).collect();
     // Listed when they change, not every frame.
     let own = widgets::cached(ui.ctx(), "plugin.presets", (kind, userpresets::revision()), || Arc::new(userpresets::of(kind)));
     let button = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, PRESET_ROW - 6.0));
@@ -347,7 +347,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
             })
         } else {
             // A response the reverb cannot play is not drawn as if it played: the hint says so.
-            let playable = |buf: &&std::sync::Arc<AudioBuffer>| plugin.kind != PluginKind::Convolution || loopcraft_audio::unplayable_impulse(buf).is_none();
+            let playable = |buf: &&std::sync::Arc<AudioBuffer>| plugin.kind != PluginKind::Convolution || jam_audio::unplayable_impulse(buf).is_none();
             app.session.sample(&plugin.sample).filter(playable).map(|buf| {
                 waveform(&p, inner, buf);
                 match plugin.kind {
@@ -430,7 +430,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         p.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "LINK TO…", t::display(10.5), t::TEXT_DIM());
         let (what, color) = match driven {
             _ if waiting => ("Move a knob or fader".to_string(), t::ACCENT()),
-            Some(driven) => (loopcraft_engine::controllers::target_name(&app.session, driven), t::TEXT()),
+            Some(driven) => (jam_engine::controllers::target_name(&app.session, driven), t::TEXT()),
             None => ("Nothing yet".to_string(), t::TEXT_DIM()),
         };
         p.with_clip_rect(row).text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, what, font(10.5), color);
@@ -517,7 +517,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
 /// the channel's number in the rack and its name, and opens a scrolling menu of them all with
 /// None (0) at the top; right-click has the menu of what drives it (`driven`), as a knob's has.
 /// Returns the number picked.
-fn channel_picker(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, project: &Project, value: f32, driven: Value) -> Option<f32> {
+fn channel_picker(app: &mut JamApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, project: &Project, value: f32, driven: Value) -> Option<f32> {
     let p = ui.painter().clone();
     let number = if value.is_finite() { value.round().max(0.0) as usize } else { 0 };
     let named = number.checked_sub(1).and_then(|row| project.channels.get(row)).map(|ch| format!("{number} {}", ch.name));
@@ -606,7 +606,7 @@ fn channel_picker(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: 
 /// An installed plugin's window: what it is, whether it plays, the parameters it lets automation
 /// drive (a pick makes a clip of one, on the playlist) and the button that shows its own editor,
 /// where its knobs are.
-fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted) {
+fn installed(app: &mut JamApp, ui: &mut Ui, target: Place, hosted: &Hosted) {
     let tag = format!("plugin.{target:?}");
     let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * 4.0 + 12.0, 146.0), Sense::hover());
     let p = ui.painter().clone();
@@ -663,7 +663,7 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted
         let shown = match (handle, app.plugin_host.as_mut()) {
             (Some(handle), Some(host)) => host.open_editor(handle, &hosted.name),
             (None, _) => Err(format!("{} is not loaded", hosted.name)),
-            (_, None) => Err("this build of LoopCraft does not show plugin editors".to_string()),
+            (_, None) => Err("this build of jaM. does not show plugin editors".to_string()),
         };
         if let Err(why) = shown {
             app.status = why;
@@ -671,7 +671,7 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted
     }
 }
 
-fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, value: f32, whole: bool, driven: Option<Value>) -> Option<f32> {
+fn control(app: &mut JamApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, value: f32, whole: bool, driven: Option<Value>) -> Option<f32> {
     let p = ui.painter().clone();
     let mut new = None;
     let shown = if d.choices.is_empty() {
@@ -814,7 +814,7 @@ const SAMPLER_HANDLES: [Handle; 4] = [
 /// with its letter, and a control of its own, `<id>.<name>`. A drag takes it to the pointer (with
 /// Alt, a tenth as far as the pointer goes) as one undo step; a double-click puts it back where it
 /// starts out; with the keyboard on it the arrows move it, as they turn a knob.
-pub(crate) fn wave_handles(app: &mut LoopcraftApp, ui: &Ui, id: &str, inner: Rect, target: Place, plugin: &Plugin, handles: &[Handle]) {
+pub(crate) fn wave_handles(app: &mut JamApp, ui: &Ui, id: &str, inner: Rect, target: Place, plugin: &Plugin, handles: &[Handle]) {
     let width = inner.width().max(1.0);
     for handle in handles {
         let Some(d) = plugin.kind.params().get(handle.param) else { continue };
@@ -870,10 +870,10 @@ fn hz_axis(p: &egui::Painter, rect: Rect) -> (Rect, impl Fn(f32) -> f32) {
 }
 
 /// What the measuring effect in a slot of a mixer track measured, as it came with the frame's
-/// [`loopcraft_engine::Snapshot`]. The first time there is nothing yet: it is asked for from the
+/// [`jam_engine::Snapshot`]. The first time there is nothing yet: it is asked for from the
 /// next frame on, for as long as the effect's window is open: no hold of the renderer of its own,
 /// and room for `room` numbers made here, once, not while the renderer is held.
-fn heard<'a>(app: &'a mut LoopcraftApp, ui: &Ui, (insert, slot): (usize, usize), room: usize) -> Option<&'a [f32]> {
+fn heard<'a>(app: &'a mut JamApp, ui: &Ui, (insert, slot): (usize, usize), room: usize) -> Option<&'a [f32]> {
     match app.heard.spectra.iter().position(|(i, s, _)| (*i, *s) == (insert, slot)) {
         Some(found) => app.heard.spectra.get(found).map(|(.., measured)| &measured[..]),
         None => {
@@ -887,7 +887,7 @@ fn heard<'a>(app: &'a mut LoopcraftApp, ui: &Ui, (insert, slot): (usize, usize),
 /// The loudness meter's and the tuner's display: a row of readings, each under its name. The
 /// loudness meter shows how far the song's loudness is off its target; the tuner the note, and
 /// under the row a needle for the cents it is off.
-fn readings(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, at: (usize, usize), plugin: &Plugin) {
+fn readings(app: &mut JamApp, ui: &Ui, rect: Rect, at: (usize, usize), plugin: &Plugin) {
     let p = ui.painter().clone();
     widgets::lcd(&p, rect, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
     let tuning = plugin.kind == PluginKind::Tuner;
@@ -945,7 +945,7 @@ fn readings(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, at: (usize, usize), plu
 
 /// The spectrum analyser's display: the level by frequency of what passes through the effect,
 /// as the renderer last measured it, from full scale at the top down over the effect's range.
-fn spectrum(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usize), plugin: &Plugin) {
+fn spectrum(app: &mut JamApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usize), plugin: &Plugin) {
     let p = ui.painter().clone();
     let (plot, x_of) = hz_axis(&p, rect);
     let range = plugin.get(analyser::RANGE);
@@ -955,7 +955,7 @@ fn spectrum(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize,
         p.text(pos2(rect.left() + 3.0, y_of(db) - 1.0), Align2::LEFT_BOTTOM, format!("{db:.0}"), font(8.5), t::TEXT_DIM());
     }
     let rate = app.heard.sample_rate;
-    let Some(levels) = heard(app, ui, (insert, slot), loopcraft_engine::SPECTRUM_BINS) else { return };
+    let Some(levels) = heard(app, ui, (insert, slot), jam_engine::SPECTRUM_BINS) else { return };
     let bin_hz = rate / 2.0 / levels.len().max(1) as f32;
     // A point per bin where the bins are sparse; where they crowd, the loudest of each pixel.
     let mut trace: Vec<Pos2> = Vec::new();
@@ -976,7 +976,7 @@ fn spectrum(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize,
 
 /// The parametric equalizer's display: the summed response of its bands, and a handle per band
 /// to drag (frequency across, gain up and down; the wheel or Shift+drag sets Q).
-fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: Place, tag: &str, plugin: &Plugin) {
+fn equalizer(app: &mut JamApp, ui: &Ui, rect: Rect, target: Place, tag: &str, plugin: &Plugin) {
     let p = ui.painter().clone();
     let (plot, x_of) = hz_axis(&p, rect);
     let octaves = (EQ_HZ.1 / EQ_HZ.0).log2();
@@ -994,7 +994,7 @@ fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: Place, tag: &s
         );
     }
 
-    let response = loopcraft_engine::presets::eq_response(plugin, EQ_RATE);
+    let response = jam_engine::presets::eq_response(plugin, EQ_RATE);
     let steps = ((plot.width() / 2.0) as usize).max(1);
     let curve: Vec<Pos2> = (0..=steps).map(|i| i as f32 / steps as f32).map(|f| pos2(plot.left() + plot.width() * f, y_of(response(hz_at(f))))).collect();
     p.add(Shape::line(curve, Stroke::new(1.8, t::ACCENT())));
@@ -1066,7 +1066,7 @@ pub fn waveform_from(p: &egui::Painter, rect: Rect, buf: &Arc<AudioBuffer>, mirr
     }));
 }
 
-impl LoopcraftApp {
+impl JamApp {
     pub(crate) fn pick(&mut self, dialog: FileDialog) -> Option<String> {
         self.picker.as_mut().and_then(|pick| pick(dialog))
     }
@@ -1079,13 +1079,13 @@ mod tests {
     #[test]
     fn an_envelope_controllers_channel_is_picked_from_the_rack_by_name() {
         use crate::rig::Rig;
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         session.execute("mixer.addEffect", &json!({"insert": 1, "kind": "envelope-controller"})).unwrap();
         // A rack far longer than the window is tall, and than a thousand rows.
         let project = Arc::make_mut(&mut session.project);
         while project.channels.len() < 1005 {
             let at = project.channels.len();
-            project.add_channel(loopcraft_project::Channel { name: format!("Extra {at}"), ..loopcraft_project::Channel::default() }).unwrap();
+            project.add_channel(jam_project::Channel { name: format!("Extra {at}"), ..jam_project::Channel::default() }).unwrap();
         }
         let mut rig = Rig::with(session, 1.0 / 60.0);
         rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
@@ -1127,7 +1127,7 @@ mod tests {
         rig.pick(at, &format!("{picker}.menu"), "createAutomationClip");
         let clips = &rig.app().session.project.automation;
         assert!(
-            clips.iter().any(|clip| clip.target == loopcraft_project::Target::EffectParam { insert: 1, slot: 0, param: envelope_controller::CHANNEL }),
+            clips.iter().any(|clip| clip.target == jam_project::Target::EffectParam { insert: 1, slot: 0, param: envelope_controller::CHANNEL }),
             "{}",
             rig.app().status
         );
@@ -1137,7 +1137,7 @@ mod tests {
     fn an_envelope_controllers_channel_is_picked_from_the_whole_rack_with_the_keyboard() {
         use crate::rig::Rig;
         use egui_kittest::kittest::{NodeT, Queryable};
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         session.execute("mixer.addEffect", &json!({"insert": 1, "kind": "envelope-controller"})).unwrap();
         let project = Arc::make_mut(&mut session.project);
         // Channel 1003 has a name far wider than the window: its row runs past the side of the list.
@@ -1145,7 +1145,7 @@ mod tests {
         while project.channels.len() < 1005 {
             let at = project.channels.len();
             let name = if at == 1002 { long.clone() } else { format!("Extra {at}") };
-            project.add_channel(loopcraft_project::Channel { name, ..loopcraft_project::Channel::default() }).unwrap();
+            project.add_channel(jam_project::Channel { name, ..jam_project::Channel::default() }).unwrap();
         }
         let mut rig = Rig::with(session, 1.0 / 60.0);
         rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
@@ -1202,9 +1202,9 @@ mod tests {
 
     #[test]
     fn a_window_follows_its_plugin_through_the_project_or_closes_with_it() {
-        let mut s = loopcraft_engine::Session::default();
+        let mut s = jam_engine::Session::default();
         // Runs a command and hands back the project as it was before.
-        let run = |s: &mut loopcraft_engine::Session, id: &str, p: Value| {
+        let run = |s: &mut jam_engine::Session, id: &str, p: Value| {
             let then = s.project.clone();
             s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
             then
@@ -1241,7 +1241,7 @@ mod tests {
 
     #[test]
     fn an_impulse_response_that_cannot_be_played_is_reported_in_the_hint_bar() {
-        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        let mut app = JamApp::new(jam_engine::Session::default());
         app.exec("mixer.addEffect", json!({"insert": 1, "kind": "convolution"}));
         app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": "no/such/room.wav"}));
         assert!(app.status.contains("room.wav"), "a missing file: {}", app.status);
@@ -1254,7 +1254,7 @@ mod tests {
 
     #[test]
     fn a_meter_asks_for_its_readings_when_its_editor_opens_and_has_them_with_the_next_frame() {
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         session.view.browser = false;
         for kind in ["loudness", "tuner", "reverb"] {
             session.execute("mixer.addEffect", &json!({"insert": 0, "kind": kind})).unwrap();
@@ -1264,7 +1264,7 @@ mod tests {
             r.note_on(0, 60, 1.0);
             r.render(&mut vec![0.0; 2 * r.sample_rate() as usize]);
         });
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
         assert!(h.state().heard.spectra.is_empty(), "nothing is asked for while no meter is shown");
         for slot in 0..3 {
@@ -1286,7 +1286,7 @@ mod tests {
 
     #[test]
     fn the_samplers_region_and_loop_are_dragged_by_their_handles() {
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         session.add_sample("tone", AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect()] });
         session.execute("channel.add", &json!({"kind": "sampler", "sample": "tone"})).unwrap();
         let (channel, id) = (session.channel, session.project.channels[session.channel].id);
@@ -1317,8 +1317,8 @@ mod tests {
 
     #[test]
     fn the_piano_is_found_in_the_picker_and_played_with_through_its_knobs() {
-        use loopcraft_project::{Target, piano};
-        let mut session = loopcraft_engine::Session::default();
+        use jam_project::{Target, piano};
+        let mut session = jam_engine::Session::default();
         session.view.browser = false;
         let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
         rig.run("view.pluginPicker", json!({"search": "piano"}));

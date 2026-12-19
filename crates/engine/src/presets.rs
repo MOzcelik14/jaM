@@ -2,8 +2,8 @@
 //! presets are the tables below (original settings, tuned by ear); a preset only names the
 //! parameters it changes, so it layers over the plugin's defaults.
 
-use loopcraft_dsp::{Biquad, BiquadKind};
-use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq};
+use jam_dsp::{Biquad, BiquadKind};
+use jam_project::{Plugin, PluginKind, parametric_eq as peq};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, text};
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_piano_is_added_edited_automated_and_kept_like_any_instrument() {
-        use loopcraft_project::piano;
+        use jam_project::piano;
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         let mut s = Session::default();
         let channel = run(&mut s, "channel.add", json!({"kind": "piano"}))["channel"].as_u64().unwrap() as usize;
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(run(&mut s, "preset.list", json!({"kind": "piano"})).as_array().unwrap().len(), of(PluginKind::Piano).count());
         run(&mut s, "preset.apply", json!({"channel": channel, "name": "Soft Felt"}));
         assert_eq!((piano(&s).get(piano::TONE), piano(&s).get(piano::DECAY)), (0.15, 6.0));
-        let path = std::env::temp_dir().join(format!("loopcraft-piano-{}.loopproj", std::process::id()));
+        let path = std::env::temp_dir().join(format!("jam-piano-{}.loopproj", std::process::id()));
         run(&mut s, "file.save", json!({"path": path.to_str().unwrap()}));
         let saved = s.project.clone();
         run(&mut s, "file.new", json!({}));

@@ -1,5 +1,5 @@
 # Release pipeline: every push to `release` builds signed installers for every platform and
-# creates or updates the draft GitHub Release "LoopCraft v<version>". See docs/releasing.md.
+# creates or updates the draft GitHub Release "jaM. v<version>". See docs/releasing.md.
 name: Release
 
 on:
@@ -10,7 +10,7 @@ on:
   push:
     branches: [release]
   # Publishing the draft (in the UI) pushes its staged Flatpak OCI images: nothing reaches
-  # ghcr.io/storytold/loopcraft, and stable-<arch> does not move, while the release is a draft.
+  # ghcr.io/storytold/jam, and stable-<arch> does not move, while the release is a draft.
   # published fires for every publication of a draft, prereleases included; released also fires
   # when a prerelease is promoted. For a stable draft both fire: the concurrency group below runs
   # the second after the first, and it re-pushes the same digests.
@@ -45,8 +45,8 @@ jobs:
       dry-run: ${{ github.event_name == 'schedule' }}
       # Build and sign the Flatpak OCI layout, but push it only from the flatpak-oci job below.
       stage-flatpak-oci: true
-      app-name: loopcraft
-      app-title: LoopCraft
+      app-name: jam
+      app-title: jaM.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       macos-runner: macos-15
       version: ${{ inputs.version }}

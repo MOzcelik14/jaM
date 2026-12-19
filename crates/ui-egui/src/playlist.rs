@@ -13,13 +13,13 @@
 use std::collections::BTreeMap;
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_engine::{Held, PLAYLIST_GRID, prefs};
-use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
+use jam_engine::{Held, PLAYLIST_GRID, prefs};
+use jam_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, autocurve, focus, markerlane, overview, rack, tempolane};
+use crate::{JamApp, autocurve, focus, markerlane, overview, rack, tempolane};
 
 /// The pattern picker's width, and the least it gives way to in a narrow playlist.
 const PICK_W: f32 = 160.0;
@@ -119,7 +119,7 @@ pub(crate) struct View {
     /// The frame the playlist was last shown in: `hovered` is stale after it.
     seen: u64,
     /// The project whose clips the selection names: kept by the commands that leave the clips in
-    /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
+    /// their places ([`JamApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
     held: Held,
     /// The tick a Ctrl+drag (the loop region) or a Shift+drag (the time selection) on the ruler
@@ -186,7 +186,7 @@ impl View {
     }
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// Runs a command that leaves the clips in place or adds some, keeping the selection: on the
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
@@ -228,7 +228,7 @@ const ALIASES: [(&str, Key); 2] = [("playlist.cursorPlace", Key::Insert), ("play
 
 /// Whether the command `id` has the shortcut it comes with.
 fn keeps_own(id: &str) -> bool {
-    loopcraft_engine::COMMANDS.iter().find(|c| c.id == id).is_some_and(|c| !c.shortcut.is_empty() && loopcraft_engine::prefs::shortcut_of(id) == c.shortcut)
+    jam_engine::COMMANDS.iter().find(|c| c.id == id).is_some_and(|c| !c.shortcut.is_empty() && jam_engine::prefs::shortcut_of(id) == c.shortcut)
 }
 
 pub(super) fn bindings() -> Vec<(egui::KeyboardShortcut, &'static str)> {
@@ -245,7 +245,7 @@ pub(super) fn bindings() -> Vec<(egui::KeyboardShortcut, &'static str)> {
 /// or what is under the cursor, Alt and the arrows move those clips and the cursor along, + and −
 /// move their end and Alt with + and − their start. While placing and deleting keep their own keys,
 /// Insert and Backspace are Enter and Delete too. Ctrl adds a bar to horizontal moves and trims ([`focus::resolve`]).
-fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], distances: impl Fn(u32) -> (u32, u32)) {
+fn keyboard(app: &mut JamApp, keys: &[(Modifiers, Key)], distances: impl Fn(u32) -> (u32, u32)) {
     let bound = bindings();
     for &(modifiers, key) in keys {
         // (As the key before left them.)
@@ -276,13 +276,13 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], distances: impl F
             next += dtrack;
         }
         let next = if (0..=last_track).contains(&next) { next } else { track as i64 };
-        let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, next as usize);
+        let to = ((i64::from(tick) + dtick).clamp(0, i64::from(jam_project::MAX_TICK)) as u32, next as usize);
         if modifiers.shift {
             let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original() && !hidden(clip.track));
             let from = *app.playlist.anchor.get_or_insert((tick, track));
             let (first, last, tracks) = (from.0.min(to.0), from.0.max(to.0).saturating_add(step), from.1.min(to.1)..=from.1.max(to.1));
             let inside = clips().filter(|(_, clip)| tracks.contains(&clip.track) && clip.start < last && clip.end() > first).map(|(i, _)| i).collect();
-            app.playlist.selected = loopcraft_engine::workspace::grouped(project, inside, true);
+            app.playlist.selected = jam_engine::workspace::grouped(project, inside, true);
         } else if app.playlist.anchor.take().is_some() {
             app.playlist.selected.clear();
         }
@@ -293,7 +293,7 @@ fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], distances: impl F
 /// Runs the grid command `id` at the cursor, a grid step being `step`: on the selection, if there
 /// is one, else on what is under the cursor. What it selects (or moves) is the selection after it,
 /// and the cursor goes where it says.
-fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
+fn grid_command(app: &mut JamApp, id: &str, step: u32) {
     let (tick, track) = app.playlist.cursor;
     let mut params = json!({"tick": tick, "track": track, "step": step, "inSight": true});
     match id {
@@ -317,7 +317,7 @@ fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
     if let Some([tick, track]) = cursor.as_ref().and_then(Value::as_array).map(Vec::as_slice)
         && let (Some(tick), Some(track)) = (tick.as_u64(), track.as_u64())
     {
-        app.playlist.cursor = (u32::try_from(tick).unwrap_or(loopcraft_project::MAX_TICK), track as usize);
+        app.playlist.cursor = (u32::try_from(tick).unwrap_or(jam_project::MAX_TICK), track as usize);
     }
 }
 
@@ -408,7 +408,7 @@ const RENAME: &str = "";
 /// channel that has such notes; one the rack can edit opens there, unless the user always wants the
 /// piano roll (then on the first channel with notes). Without notes on any channel the selected one
 /// stays. A rack whose group filter hides every channel with notes in the pattern shows them all.
-fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
+fn open_pattern(app: &mut JamApp, project: &Project, index: usize) {
     app.playlist.source = None;
     app.exec("pattern.select", json!({"pattern": index}));
     let notes = project.patterns.get(index).map(|pat| &pat.notes);
@@ -446,7 +446,7 @@ fn open_hints(piano: bool) -> (&'static str, &'static str) {
 
 /// The menu of track `i` (`playlist.track<i>.menu.<item>`), from a right-click on its name or a
 /// click on its menu key: the command chosen and its parameters ([`RENAME`] to rename it).
-fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, track: &Track) -> Option<(&'static str, Value)> {
+fn track_menu(app: &mut JamApp, ui: &mut Ui, project: &Project, i: usize, track: &Track) -> Option<(&'static str, Value)> {
     let menu = format!("playlist.track{i}.menu");
     let on = |key: &str, value: Value| json!({"track": i, key: value});
     let mut action = None;
@@ -576,7 +576,7 @@ fn shown_height(project: &Project, i: usize) -> f32 {
 /// fold arrow, name and mute light at the left, and over the grid, while it is folded, where its
 /// tracks' clips (`spans`, from x to x) lie.
 fn group_row(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ui: &mut Ui,
     (h, g): (&egui::Painter, &egui::Painter),
     band: Rect,
@@ -685,7 +685,7 @@ pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8;
 /// The arrangement key of the title bar (`playlist.arrangement`). Its menu lists the arrangements
 /// with the current one marked (`….<n>` shows another), then makes a new one, clones, renames,
 /// moves or deletes the current one: each an `arrangement.*` command.
-fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, project: &Project) {
+fn arrangements(app: &mut JamApp, ui: &Ui, p: &egui::Painter, key: Rect, project: &Project) {
     const MENU: &str = "playlist.arrangement";
     let hint = "Arrangements: show and play another version of the song, or make one";
     let resp = widgets::strip_button(app, ui, p, MENU, key, None, false, hint);
@@ -719,7 +719,7 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
     });
 }
 
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub fn show(app: &mut JamApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
@@ -1181,7 +1181,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Clips.
-    let clip_rect = |c: &loopcraft_project::Clip| {
+    let clip_rect = |c: &jam_project::Clip| {
         let top = y_of(c.track);
         Rect::from_min_max(pos2(x_of(c.start as f32), top + 1.0), pos2(x_of(c.end() as f32) - 1.0, top + h_of(c.track) - 1.0))
     };
@@ -1190,7 +1190,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if x > cr.right() - EDGE { Some(false) } else { (x < cr.left() + EDGE && cr.width() > 3.0 * EDGE).then_some(true) }
     };
     // Where the curve of an automation clip lies inside it: under the title bar, down to the foot.
-    let curve_of = |c: &loopcraft_project::Clip, cr: Rect| autocurve::Frame {
+    let curve_of = |c: &jam_project::Clip, cr: Rect| autocurve::Frame {
         origin: x_of(c.start as f32 - c.offset as f32),
         ppt,
         floor: cr.bottom() - 3.0,
@@ -1204,7 +1204,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (mut gain_handles, mut fading): (Vec<(usize, Rect)>, Vec<usize>) = Default::default();
     // The clips a frozen track's audio stands for stay out of sight, and out of the pointer's way,
     // as do those of a folded group's tracks.
-    let shown = |clip: &loopcraft_project::Clip| !clip.frozen_original() && h_of(clip.track) > 0.0;
+    let shown = |clip: &jam_project::Clip| !clip.frozen_original() && h_of(clip.track) > 0.0;
     for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| shown(clip)) {
         let cr = clip_rect(clip);
         if !cr.intersects(grid) {
@@ -1267,7 +1267,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             && let Some(buf) = project.channels.iter().find(|c| c.id == channel).and_then(|c| app.session.sample(&c.plugin.sample))
         {
             // The sample at the length the clip plays it in song time, shifted by the clip's trim.
-            let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0 / clip.audio.speed() as f32;
+            let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * jam_project::PPQ as f32 / 60.0 / clip.audio.speed() as f32;
             // Reversed, it plays what it shows forwards from the far end back: the mirrored sample
             // lies so that the end of that part is at the clip's start.
             let lead = if clip.audio.reversed { ticks - ((clip.offset + clip.len) as f32).min(ticks) } else { clip.offset as f32 };
@@ -1324,9 +1324,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A crossfade shows as an X: where a clip fades out into the next one of its channel, both
     // fades are drawn again over the overlap, whichever of the two clips covers the other.
     for a in fading.iter().filter_map(|i| project.clips.get(*i)) {
-        let follows = |b: &&loopcraft_project::Clip| {
-            shown(b) && b.track == a.track && b.source == a.source && b.start > a.start && b.start < a.end() && b.end() > a.end()
-        };
+        let follows =
+            |b: &&jam_project::Clip| shown(b) && b.track == a.track && b.source == a.source && b.start > a.start && b.start < a.end() && b.end() > a.end();
         let Some(b) = project.clips.iter().find(follows) else { continue };
         let (ar, br) = (clip_rect(a), clip_rect(b));
         let x = g.with_clip_rect(Rect::from_min_max(pos2(br.left(), ar.top() + CLIP_TITLE + 1.0), ar.right_bottom()).intersect(grid));
@@ -1576,7 +1575,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // where each clip is now, and one it took has none.
     let place: Option<Vec<Option<usize>>> = took.then(|| {
         let (now, mut j) = (&app.session.project.clips, 0);
-        let place = |c: &loopcraft_project::Clip| {
+        let place = |c: &jam_project::Clip| {
             let kept = now.get(j) == Some(c);
             let at = kept.then_some(j);
             j += usize::from(kept);
@@ -1602,7 +1601,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .into();
     }
     // Picking a clip picks the group it is in.
-    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips, true);
+    let with_group = |clips: Vec<usize>| jam_engine::workspace::grouped(&project, clips, true);
     // What of an automation curve is under a position: (clip, automation clip, the point or handle).
     let point_at = |pos: Pos2| {
         let (i, cr, c) = clip_at(pos)?;
@@ -1732,7 +1731,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Drag::Unique { clip, grab, .. } => {
                 if let Some(c) = project.clips.get(clip) {
                     let to = (nearest(pos.x - grab * ppt), lane_of(pos.y).unwrap_or(c.track));
-                    let ghost = clip_rect(&loopcraft_project::Clip { start: to.0, track: to.1, ..c.clone() });
+                    let ghost = clip_rect(&jam_project::Clip { start: to.0, track: to.1, ..c.clone() });
                     g.rect_stroke(ghost, 2.0, line(t::ACCENT()), StrokeKind::Inside);
                     app.playlist.drag = Some(Drag::Unique { clip, grab, to: Some(to) });
                 }
@@ -2046,9 +2045,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             ui.separator();
             let audio = clip.audio;
             // The takes of one loop recording lie over each other in one group, all muted but one.
-            let lies_over = |other: &loopcraft_project::Clip| {
-                other.group == clip.group && other.track == clip.track && other.start < clip.end() && clip.start < other.end()
-            };
+            let lies_over =
+                |other: &jam_project::Clip| other.group == clip.group && other.track == clip.track && other.start < clip.end() && clip.start < other.end();
             if clip.group != 0 && project.clips.iter().filter(|other| lies_over(other)).count() > 1 {
                 for (id, label, enabled, step) in
                     [("useTake", "Use this take", clip.muted, 0), ("nextTake", "Use next take", true, 1), ("previousTake", "Use previous take", true, -1)]
@@ -2249,7 +2247,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::ControlRequest;
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
 
     #[test]
     fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {
@@ -2328,7 +2326,7 @@ mod tests {
         drop_on(&mut rig, json!("playlist.track0.name"));
         assert_eq!(rig.app().session.history().0.len(), steps + 1);
         let (channels, clips, effects) = kinds(&rig);
-        assert_eq!((channels, clips, effects[3].as_slice()), (before.0, before.1, [loopcraft_project::PluginKind::Reverb].as_slice()));
+        assert_eq!((channels, clips, effects[3].as_slice()), (before.0, before.1, [jam_project::PluginKind::Reverb].as_slice()));
         assert!(effects.iter().enumerate().all(|(i, fx)| i == 3 || *fx == before.2[i]), "{effects:?}");
         rig.run("edit.undo", json!({}));
         assert_eq!(kinds(&rig), before);
@@ -2336,7 +2334,7 @@ mod tests {
         rig.run("file.save", json!({"path": path}));
         rig.run("edit.undo", json!({}));
         rig.run("file.open", json!({"path": path}));
-        assert_eq!(kinds(&rig).2[3], [loopcraft_project::PluginKind::Reverb]);
+        assert_eq!(kinds(&rig).2[3], [jam_project::PluginKind::Reverb]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2350,7 +2348,7 @@ mod tests {
         }
         rig.run("playlist.muteClips", json!({"clips": [0], "muted": true}));
         rig.run("playlist.group", json!({"clips": [0, 1]}));
-        assert!(loopcraft_engine::workspace::groups_on());
+        assert!(jam_engine::workspace::groups_on());
         // (The last clip only touches the end of the overlap.)
         for (item, selected) in [("selectStacked", [1].as_slice()), ("selectOverlapping", &[1, 3])] {
             rig.click("playlist.clip4.menu");
@@ -2374,7 +2372,7 @@ mod tests {
         session.view.browser = false;
         session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session).with_control(rx));
         // A control request, then the frames its pointer events take to play back.
         let mut send = |method: &str, params: Value| {
             let (reply, replies) = std::sync::mpsc::channel();
@@ -2454,7 +2452,7 @@ mod tests {
         }
         let originals = session.project.clips.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session).with_control(rx));
         let mut send = |method: &str, params: Value| {
             let (reply, replies) = std::sync::mpsc::channel();
             tx.send(ControlRequest::new(method, params, reply)).unwrap();
@@ -2481,7 +2479,7 @@ mod tests {
         send("ui.key", json!({"key": "V", "shift": true, "action": "down"}));
         let (clips, patterns, selected, ..) = send("ui.drag", drag.clone());
         send("ui.key", json!({"key": "V", "shift": true, "action": "up"}));
-        let copy = loopcraft_project::Clip { source: ClipSource::Pattern { index: 1 }, start: 864, track: 2, ..originals[1].clone() };
+        let copy = jam_project::Clip { source: ClipSource::Pattern { index: 1 }, start: 864, track: 2, ..originals[1].clone() };
         assert_eq!((&clips[..2], &clips[2], clips.len(), patterns, selected), (&originals[..], &copy, 3, 2, vec![2]));
         let (clips, patterns, ..) = send("engine.execute", json!({"command": "edit.undo"}));
         assert_eq!((clips, patterns), (originals.clone(), 1), "one undo takes the clip and the pattern");
@@ -2596,14 +2594,14 @@ mod tests {
 
     #[test]
     fn the_playlist_snaps_to_its_own_grid_or_follows_the_toolbar() {
-        use loopcraft_engine::views::Snap;
+        use jam_engine::views::Snap;
         let mut session = Session::default();
         session.view.browser = false;
         // The piano roll on a grid of its own leaves the playlist on the toolbar's bars.
         (session.view.snap, session.view.piano.snap) = (Snap::Bar, Some(Snap::Step));
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
-        type H<'a> = egui_kittest::Harness<'a, LoopcraftApp>;
+        type H<'a> = egui_kittest::Harness<'a, JamApp>;
         let rect = |h: &H<'_>, id: &str| h.state().last_widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no '{id}'")).1;
         let press = |h: &mut H<'_>, at: Pos2| {
             h.event(egui::Event::PointerMoved(at));
@@ -2636,7 +2634,7 @@ mod tests {
     #[test]
     fn playlist_snap_remains_accessible_after_narrowing_the_tiled_window() {
         use crate::rig::Rig;
-        use loopcraft_engine::views::Snap;
+        use jam_engine::views::Snap;
         let mut rig = Rig::with(Session::default(), 0.1);
         rig.click("playlist.snap");
         rig.click("playlist.snap.2");
@@ -2665,7 +2663,7 @@ mod tests {
     #[test]
     fn the_knife_cuts_the_clips_of_every_lane_it_crosses_in_one_undo_step() {
         use crate::rig::Rig;
-        use loopcraft_engine::views::Snap;
+        use jam_engine::views::Snap;
         let mut session = Session::default();
         (session.view.browser, session.view.snap, session.view.arrange.tool) = (false, Snap::Beat, Tool::Slice);
         for track in 0..4 {
@@ -2768,7 +2766,7 @@ mod tests {
         assert!(lines(150.0, 150.0).is_empty());
         // However many lines one move crosses, every one, up to what a curve holds.
         assert_eq!(autocurve::crossings((0.0, 0.0), (2000.0, 1.0), autocurve::every(1)).len(), 2000);
-        assert_eq!(autocurve::crossings((0.0, 0.0), (1e6, 1.0), autocurve::every(1)).len(), loopcraft_project::MAX_POINTS);
+        assert_eq!(autocurve::crossings((0.0, 0.0), (1e6, 1.0), autocurve::every(1)).len(), jam_project::MAX_POINTS);
     }
 
     /// Each line of a step drawing holds or not as Shift was when it was crossed, and the stroke
@@ -2795,8 +2793,8 @@ mod tests {
         assert!(stroke.add(384, 1.0, false, |_, _| 8));
         assert_eq!(stroke.points().len(), 8);
         // What a curve keeps outside a stretch leaves the rest of what it holds for a stroke there.
-        let curve = [0, 100, 150, 200].map(|tick| loopcraft_project::AutoPoint::at(tick, 0.5));
-        assert_eq!(autocurve::room(&curve, 150, 50), loopcraft_project::MAX_POINTS - 2);
+        let curve = [0, 100, 150, 200].map(|tick| jam_project::AutoPoint::at(tick, 0.5));
+        assert_eq!(autocurve::room(&curve, 150, 50), jam_project::MAX_POINTS - 2);
     }
 
     /// With step drawing on, the pencil dragged up through a trimmed automation clip writes a point
@@ -2807,7 +2805,7 @@ mod tests {
         use crate::rig::Rig;
         use egui::accesskit::{Role, Toggled};
         use egui_kittest::kittest::{NodeT, Queryable};
-        use loopcraft_engine::views::Snap;
+        use jam_engine::views::Snap;
         let dir = crate::rig::sandbox("playlist-step-draw");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("steps.loopproj");
@@ -2908,11 +2906,11 @@ mod tests {
         session.view.browser = false;
         // Ten seconds of a tone: 2080 ticks at 130 BPM.
         let tone = (0..80_000).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
-        session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![tone] });
+        session.add_sample("take.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![tone] });
         let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
         session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 768})).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session).with_control(rx));
         // A control request and the frames its pointer events take; then the clips, and where a control is.
         let mut send = |method: &str, params: Value, id: &str| {
             let (reply, replies) = std::sync::mpsc::channel();

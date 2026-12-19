@@ -10,7 +10,7 @@
 use craft_audio::{AudioBuffer as CraftAudioBuffer, AudioError as CraftAudioError};
 pub use craft_sf2;
 
-use loopcraft_dsp::AudioBuffer;
+use jam_dsp::AudioBuffer;
 
 /// Maximum frames the decoder will produce (about 2.3 hours at 192 kHz stereo, 32-bit float).
 pub const MAX_FRAMES: usize = 1 << 28;
@@ -228,17 +228,17 @@ pub fn encode_ogg(_audio: &AudioBuffer, _kbps: u32) -> Result<Vec<u8>, String> {
 /// that follows the signal. The noise is the same on every run, so exports are reproducible.
 pub fn dither(buf: &mut AudioBuffer, bits: u8) {
     let lsb = 1.0 / ((1u32 << (u32::from(bits).clamp(2, 24) - 1)) - 1) as f32;
-    let mut noise = loopcraft_dsp::Noise::default();
+    let mut noise = jam_dsp::Noise::default();
     for s in buf.channels.iter_mut().flatten() {
         *s += (noise.next() + noise.next()) * 0.5 * lsb;
     }
 }
 
-/// Parses a SoundFont 2 file using craft-sf2, converting to LoopCraft's SoundFont type.
-pub fn parse_sf2(bytes: &[u8]) -> Result<loopcraft_dsp::SoundFont, Error> {
+/// Parses a SoundFont 2 file using craft-sf2, converting to jaM.'s SoundFont type.
+pub fn parse_sf2(bytes: &[u8]) -> Result<jam_dsp::SoundFont, Error> {
     let font = craft_sf2::read(bytes)?;
 
-    // Convert craft-sf2 SoundFont to loopcraft_dsp::SoundFont.
+    // Convert craft-sf2 SoundFont to jam_dsp::SoundFont.
     let pool = AudioBuffer {
         sample_rate: 44100, // Default; actual rates vary by region.
         channels: vec![font.pool],
@@ -247,14 +247,14 @@ pub fn parse_sf2(bytes: &[u8]) -> Result<loopcraft_dsp::SoundFont, Error> {
     let presets = font
         .presets
         .into_iter()
-        .map(|p| loopcraft_dsp::Preset {
+        .map(|p| jam_dsp::Preset {
             name: p.name,
             bank: p.bank,
             program: p.program,
             regions: p
                 .regions
                 .into_iter()
-                .map(|r| loopcraft_dsp::Region {
+                .map(|r| jam_dsp::Region {
                     keys: r.keys,
                     velocities: r.velocities,
                     span: r.span,
@@ -263,18 +263,13 @@ pub fn parse_sf2(bytes: &[u8]) -> Result<loopcraft_dsp::SoundFont, Error> {
                     root: r.root,
                     pan: r.pan,
                     gain: r.gain,
-                    envelope: loopcraft_dsp::Adsr {
-                        attack: r.envelope.attack,
-                        decay: r.envelope.decay,
-                        sustain: r.envelope.sustain,
-                        release: r.envelope.release,
-                    },
+                    envelope: jam_dsp::Adsr { attack: r.envelope.attack, decay: r.envelope.decay, sustain: r.envelope.sustain, release: r.envelope.release },
                 })
                 .collect(),
         })
         .collect();
 
-    Ok(loopcraft_dsp::SoundFont { name: font.name, pool: std::sync::Arc::new(pool), presets })
+    Ok(jam_dsp::SoundFont { name: font.name, pool: std::sync::Arc::new(pool), presets })
 }
 
 /// Cue points of WAV files: the markers a file holds ([`wav_markers`]), and a file with markers

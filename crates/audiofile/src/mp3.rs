@@ -9,7 +9,7 @@
 //! sounds rougher than an encoder that shapes its noise. Nor is there a gapless tag: a decoder
 //! plays the stream [`MP3_DELAY`] samples late and up to a frame of silence long.
 
-use loopcraft_dsp::AudioBuffer;
+use jam_dsp::AudioBuffer;
 
 /// The bitrates of MPEG-1 Layer III in kbit/s, in the order of the frame header's code (from 1).
 pub const MP3_BITRATES: [u32; 14] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];

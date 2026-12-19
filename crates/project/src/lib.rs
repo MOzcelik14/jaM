@@ -1,4 +1,4 @@
-//! The LoopCraft document: pure serde data, no behaviour beyond small queries. Time is in ticks
+//! The jaM. document: pure serde data, no behaviour beyond small queries. Time is in ticks
 //! ([`PPQ`] per quarter note). Instruments and effects are [`Plugin`]s: a kind plus a flat list of
 //! parameters described by a static table, so the UI, automation, the CLI and MCP can address
 //! every knob of every plugin the same way.
@@ -33,7 +33,7 @@ pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 pub const PPQ: u32 = 96;
 /// One step-sequencer step (a sixteenth note).
 pub const STEP: u32 = PPQ / 4;
-/// The key a step-sequencer step plays (C5 in LoopCraft's octave numbering, MIDI 60).
+/// The key a step-sequencer step plays (C5 in jaM.'s octave numbering, MIDI 60).
 pub const ROOT_KEY: u8 = 60;
 /// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
 pub const TEMPO_RANGE: (f32, f32) = (10.0, 522.0);

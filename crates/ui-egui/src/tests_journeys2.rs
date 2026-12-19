@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 
 use egui::{pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use loopcraft_project::{ClipSource, PluginKind, Project, STEP, drum_pads as dp};
+use jam_project::{ClipSource, PluginKind, Project, STEP, drum_pads as dp};
 use serde_json::json;
 
 use super::tests_journeys::*;
@@ -183,7 +183,7 @@ fn note(rig: &mut Rig, key: &str, held: f64, seconds: f64) -> (Vec<f32>, f64) {
 
 #[test]
 fn journey_10_sound_design_in_the_sampler() {
-    use loopcraft_engine::userpresets;
+    use jam_engine::userpresets;
     let (mut rig, dir, answers) = start_answering("journey10", |_| {});
     // Half a second of a bright wave at 220 Hz: a ramp, which has every harmonic.
     let wave = dir.join("sounds").join("saw.wav");
@@ -402,7 +402,7 @@ fn click(sound: &(Vec<f32>, f64), at: f64) -> Option<f64> {
 
 #[test]
 fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
-    use loopcraft_project::MarkerKind;
+    use jam_project::MarkerKind;
     let (mut rig, dir) = start("journey12", |_| {});
     // (A wide window: twelve bars of the playlist in sight.)
     resize(&mut rig, 2560.0, 900.0);
@@ -437,7 +437,7 @@ fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
     assert!(points(&rig).len() == 3 && points(&rig)[1].0 == 768 && points(&rig).iter().all(|p| p.1 == points(&rig)[0].1), "{:?}", points(&rig));
     let clip = rig.rect("playlist.clip8");
     rig.click_at(pos2(at(1536.0).x, clip.top() + clip.height() * 0.25), json!({}));
-    let tempo = |rig: &Rig, tick: f64| loopcraft_engine::midiio::tempo_at(&rig.app().session.project, tick);
+    let tempo = |rig: &Rig, tick: f64| jam_engine::midiio::tempo_at(&rig.app().session.project, tick);
     assert!(points(&rig).len() == 4 && tempo(&rig, 1536.0) > tempo(&rig, 700.0) + 20.0, "{:?} {}", points(&rig), tempo(&rig, 1536.0));
     assert_eq!(tempo(&rig, 700.0), f64::from(begin.tempo));
     let song = project(&rig);
@@ -476,7 +476,7 @@ fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
     // …and its clicks are high on the bar lines as they now are, low on the beats between, at the times the tempo curve makes.
     rig.click_at(pos2(at(0.0).x + 1.0, ruler), json!({}));
     rig.click("transport.play");
-    let secs = |tick: u32| loopcraft_audio::song_secs(&song, f64::from(tick));
+    let secs = |tick: u32| jam_audio::song_secs(&song, f64::from(tick));
     let heard = listen(&mut rig, secs(end - 24));
     rig.click("transport.stop");
     assert!(secs(1536) > secs(2688) - secs(1536), "the bars are shorter and faster after the change: {} {}", secs(1536), secs(2688));
@@ -634,7 +634,7 @@ fn clipped(rig: &Rig) -> usize {
 
 #[test]
 fn journey_14_mixing_in_depth() {
-    use loopcraft_project::{Target, loudness};
+    use jam_project::{Target, loudness};
     let (mut rig, dir, answers) = start_answering("journey14", |_| {});
     // A kick on one and three, hats on every second step, each on a mixer track of its own.
     for step in [0, 8] {
@@ -793,7 +793,7 @@ fn by_keys(rig: &mut Rig, bar: &str, entry: &str, letter: &str) {
 
 #[test]
 fn journey_15_recording_with_its_options() {
-    use loopcraft_engine::recopts::LeadIn;
+    use jam_engine::recopts::LeadIn;
     let (mut rig, dir) = start("journey15", |_| {});
     let options = |rig: &Rig| rig.app().session.record;
     let beat = |rig: &Rig| 60.0 / f64::from(rig.app().session.project.tempo);
@@ -887,7 +887,7 @@ fn journey_15_recording_with_its_options() {
     assert!(pass.windows(2).all(|pair| pair[0].0 < pair[1].0 && pair[0].1 >= pair[1].1), "a fall, in order: {points:?}");
     assert!(pass.windows(2).skip(2).all(|pair| pair[1].0 - pair[0].0 >= 24), "thinned to a sixteenth: {points:?}");
     let held = &automation[0].points[points.len() - 2];
-    assert!(held.mode == loopcraft_project::CurveMode::Hold && pass[pass.len() - 1].1 < pass[0].1 - 0.2, "{points:?}");
+    assert!(held.mode == jam_project::CurveMode::Hold && pass[pass.len() - 1].1 < pass[0].1 - 0.2, "{points:?}");
     // The whole pass is one undo step.
     chord(&mut rig, "ctrl", "Z");
     assert!(rig.app().session.project.automation.is_empty(), "{}", rig.app().status);
@@ -896,7 +896,7 @@ fn journey_15_recording_with_its_options() {
 
 #[test]
 fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
-    use loopcraft_engine::templates::TEMPLATES;
+    use jam_engine::templates::TEMPLATES;
     let (mut rig, dir) = start("journey16", |session| session.view.welcome = true);
     let welcome = |rig: &mut Rig| {
         if !rig.app().session.view.welcome {
@@ -979,7 +979,7 @@ fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
     finish_jobs(&mut rig);
     let wav = std::fs::read_dir(&dir).unwrap().filter_map(|entry| Some(entry.ok()?.path())).find(|path| path.extension().is_some_and(|ext| ext == "wav"));
     let (_, _, secs) = read_wav(&wav.unwrap_or_else(|| panic!("no export: {}", rig.app().status)));
-    let two_bars = loopcraft_audio::song_secs(&project(&rig), 768.0);
+    let two_bars = jam_audio::song_secs(&project(&rig), 768.0);
     assert!(secs >= two_bars - 0.01 && secs <= two_bars + 4.1, "{secs} s for two bars of {two_bars} s");
     // Made a loop marker instead, playback goes back to the start from it.
     rig.pick(rig.rect("playlist.marker0").center(), "playlist.marker.menu", "loop");
@@ -1185,7 +1185,7 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
     let (wav, mid) = (dir.join("sounds").join("tone.wav"), dir.join("beat.mid"));
     write_tone(&wav, 1.0);
     {
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         session.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
         session.execute("file.exportMidi", &json!({"path": mid.to_str().unwrap(), "what": "pattern"})).unwrap();
     }
@@ -1328,7 +1328,7 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
 fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     use crate::Panel;
     let dir = crate::rig::sandbox("journey19");
-    let mut session = loopcraft_engine::Session::default();
+    let mut session = jam_engine::Session::default();
     session.execute("file.openDemo", &json!({})).unwrap();
     // The windows layout, chosen in the View menu, as Dock all windows lays it out.
     session.execute("view.layout", &json!({"tiled": false})).unwrap();
@@ -1338,7 +1338,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let front = |rig: &Rig| rig.app().dock.order.last().copied();
     // As it starts: the playlist fills the workspace, the channel rack floats in front of it, the mixer is closed.
     let v = view(&rig);
-    assert!(v.layout == loopcraft_engine::views::Layout::Windows && !v.floating.playlist && v.floating.channel_rack && !v.mixer && v.playlist);
+    assert!(v.layout == jam_engine::views::Layout::Windows && !v.floating.playlist && v.floating.channel_rack && !v.mixer && v.playlist);
     assert_eq!(front(&rig), Some(Panel::Rack));
 
     // A window key brings a covered window forward, hides the one in front, and shows a hidden one in front.
@@ -1531,7 +1531,7 @@ fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
     walk(&mut rig, "", "Tab", "settings.keyboard.playlist.cursorStartLater");
     rig.key("Enter");
     rig.key("Q");
-    assert_eq!(loopcraft_engine::prefs::shortcut_of("playlist.cursorStartLater"), "Q");
+    assert_eq!(jam_engine::prefs::shortcut_of("playlist.cursorStartLater"), "Q");
     rig.key("Escape");
     rig.key("Escape");
     assert!(rig.app().session.view.settings.is_none(), "{}", on(&rig));

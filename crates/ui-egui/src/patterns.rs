@@ -7,7 +7,7 @@ use egui::{Rect, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::theme as t;
-use crate::{LoopcraftApp, widgets};
+use crate::{JamApp, widgets};
 
 const MENU: &str = "pattern.picker.menu";
 /// The entries of a line's menu that run a command on its pattern: label (its item id is that in
@@ -24,7 +24,7 @@ const ITEMS: [(&str, &str); 6] = [
 const FIND: [(&str, &str); 2] = [("Find next empty", "pattern.nextEmpty"), ("Find next empty (no naming)", "pattern.nextEmptyNoName")];
 
 /// The list that drops down from the selector's button, and the menu of the line right-clicked in it.
-pub fn picker(app: &mut LoopcraftApp, button: &egui::Response) {
+pub fn picker(app: &mut JamApp, button: &egui::Response) {
     let project = app.session.project.clone();
     let menu = button.id.with(MENU);
     let mut act: Option<(&str, Value)> = None;

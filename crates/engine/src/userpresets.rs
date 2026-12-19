@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use loopcraft_project::{Plugin, PluginKind};
+use jam_project::{Plugin, PluginKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -319,7 +319,7 @@ mod tests {
         run(&mut s, "preset.save", json!({"name": "My Kit"})).unwrap();
         s.execute("pads.load", &json!({"pad": 9, "path": "snare.wav"})).unwrap();
         s.execute("pads.clear", &json!({"pad": 4})).unwrap();
-        let tune = 4 * loopcraft_project::drum_pads::STRIDE + loopcraft_project::drum_pads::TUNE;
+        let tune = 4 * jam_project::drum_pads::STRIDE + jam_project::drum_pads::TUNE;
         let kit = |s: &Session| (s.project.channels.last().unwrap().plugin.samples.clone(), s.project.channels.last().unwrap().plugin.get(tune));
         run(&mut s, "preset.apply", json!({"name": "Hats Choke"})).unwrap();
         assert_eq!(kit(&s).0.len(), 10, "{:?}", kit(&s));

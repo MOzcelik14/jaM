@@ -1,11 +1,11 @@
 //! Installed plugins in a project: adding one as a channel's instrument or as a mixer effect,
 //! naming the plugins the host found, and keeping each loaded copy's state with the project when
 //! it is saved. Loading them, and showing their own editors, is the host's
-//! ([`loopcraft_audio::hosted`], the desktop app).
+//! ([`jam_audio::hosted`], the desktop app).
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use loopcraft_project::{Channel, EffectSlot, Format, Hosted, MAX_EFFECTS, Plugin};
+use jam_project::{Channel, EffectSlot, Format, Hosted, MAX_EFFECTS, Plugin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -143,7 +143,7 @@ pub(crate) fn mark(s: &mut Session, n: &Value, p: &Value) -> Result<Value> {
 
 fn rescan(s: &mut Session, _: &Value) -> Result<Value> {
     if !start_scan(s.prefs().workspace.plugin_folders) {
-        return Err(Error::BadParam("this build of LoopCraft does not look for installed plugins".into()));
+        return Err(Error::BadParam("this build of jaM. does not look for installed plugins".into()));
     }
     Ok(scan_state())
 }
@@ -246,7 +246,7 @@ pub(crate) fn store_states(s: &mut Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loopcraft_project::PluginKind;
+    use jam_project::PluginKind;
 
     fn found(id: &str, instrument: bool) -> Found {
         Found { format: Format::Clap, path: "c:/plugins/maker.clap".into(), id: id.into(), name: id.to_uppercase(), vendor: "Maker".into(), instrument }
@@ -293,7 +293,7 @@ mod tests {
         s.execute("options.plugins", &json!({"installed": 0, "hidden": false})).unwrap();
         s.execute("options.plugins", &json!({"installed": 1, "favorite": false})).unwrap();
 
-        let dir = std::env::temp_dir().join(format!("loopcraft-plugin-folder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-plugin-folder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let folder = dir.to_string_lossy().into_owned();
         assert_eq!(s.execute("plugin.folders", &json!({"add": folder})).unwrap()["folders"], json!([folder]));

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, Slicing};
-use loopcraft_project::{Plugin, ROOT_KEY, slicer};
+use jam_dsp::{AudioBuffer, Slicing};
+use jam_project::{Plugin, ROOT_KEY, slicer};
 
 use crate::SampleBank;
 

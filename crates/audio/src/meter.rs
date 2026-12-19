@@ -1,7 +1,7 @@
 //! The Maximizer, the Peak Controller, the Loudness Meter and the Tuner: what measures the sound,
 //! and the limiter and the controller that act on a measurement.
 //!
-//! Loudness is measured as ITU-R BS.1770-4 says (`loopcraft_dsp::loudness` holds the
+//! Loudness is measured as ITU-R BS.1770-4 says (`jam_dsp::loudness` holds the
 //! K-weighting, shared with the audio editor): both sides through the weighting, their mean
 //! squares summed over blocks of 400 ms that start every 100 ms, and for the integrated figure the
 //! blocks under -70 LUFS and those more than 10 LU under the mean of the rest left out (here
@@ -14,9 +14,9 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
-use loopcraft_dsp::loudness::{GATE, Section, k_weighting, lufs};
-use loopcraft_dsp::{db_to_gain, gain_to_db, settle};
-use loopcraft_project::{Plugin, loudness as ld, maximizer as mx, peak_controller as pk, tuner as tn};
+use jam_dsp::loudness::{GATE, Section, k_weighting, lufs};
+use jam_dsp::{db_to_gain, gain_to_db, settle};
+use jam_project::{Plugin, loudness as ld, maximizer as mx, peak_controller as pk, tuner as tn};
 
 use crate::more::Ctx;
 

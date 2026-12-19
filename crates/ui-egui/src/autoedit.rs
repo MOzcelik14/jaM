@@ -7,13 +7,13 @@
 //! it is in the playlist.
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_engine::autoedit::{Tool, readout};
-use loopcraft_project::{AutomationClip, ClipSource, LFO_BEATS, LFO_HZ_RANGE, LfoShape, Project, STEP};
+use jam_engine::autoedit::{Tool, readout};
+use jam_project::{AutomationClip, ClipSource, LFO_BEATS, LFO_HZ_RANGE, LfoShape, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::autocurve::{self, Frame, Hit};
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, widgets};
+use crate::{JamApp, widgets};
 
 const SIZE: egui::Vec2 = vec2(940.0, 430.0);
 const PROPS: egui::Vec2 = vec2(430.0, 236.0);
@@ -57,10 +57,10 @@ enum Drag {
     Line(u32, f32),
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let project = app.session.project.clone();
     let shown = app.session.view.automation.clone();
-    type Body = fn(&mut LoopcraftApp, &mut Ui, &Project, usize, &AutomationClip);
+    type Body = fn(&mut JamApp, &mut Ui, &Project, usize, &AutomationClip);
     let windows: [(Option<usize>, &str, &str, &str, egui::Vec2, Body); 2] = [
         (shown.clip, "autoedit", "Automation editor", "automation.edit", SIZE, editor),
         (shown.props, "autoprops", "Automation clip", "automation.props", PROPS, properties),
@@ -126,7 +126,7 @@ fn position(project: &Project, tick: u32) -> String {
     format!("bar {} · beat {} · +{}", tick / bar + 1, tick % bar / beat + 1, tick % bar % beat)
 }
 
-fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, auto: &AutomationClip) {
+fn editor(app: &mut JamApp, ui: &mut Ui, project: &Project, clip: usize, auto: &AutomationClip) {
     let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
@@ -213,7 +213,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     }
 
     let (memory, key) = (resp.id.with("drag"), app.drag_key("autoedit"));
-    let draw = |app: &mut LoopcraftApp, points: Value| app.exec("automation.draw", json!({"automation": clip, "points": points, "drag": key}));
+    let draw = |app: &mut JamApp, points: Value| app.exec("automation.draw", json!({"automation": clip, "points": points, "drag": key}));
     if resp.drag_started_by(PointerButton::Primary)
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
     {
@@ -370,7 +370,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
     }
     let labels = |parts: &[f32]| parts.iter().map(|part| percent(*part)).collect::<Vec<_>>();
     let (tolerances, scales) = (labels(&TOLERANCES), labels(&SCALES));
-    let pick = |app: &mut LoopcraftApp, id: &str, key: Rect, shown: &str, options: &[String], current: Option<usize>, hint: &str| {
+    let pick = |app: &mut JamApp, id: &str, key: Rect, shown: &str, options: &[String], current: Option<usize>, hint: &str| {
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         widgets::dropdown(app, ui, &format!("autoedit.{id}"), key, shown, &options, current, hint)
     };
@@ -413,13 +413,13 @@ fn knob_hz(at: f32) -> f32 {
     LFO_HZ_RANGE.0 * (LFO_HZ_RANGE.1 / LFO_HZ_RANGE.0).powf(at.clamp(0.0, 1.0))
 }
 
-fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, auto: &AutomationClip) {
+fn properties(app: &mut JamApp, ui: &mut Ui, project: &Project, clip: usize, auto: &AutomationClip) {
     let (rect, _) = ui.allocate_exact_size(PROPS, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let inner = rect.shrink(PAD);
     let lfo = auto.lfo;
-    let set = |app: &mut LoopcraftApp, params: Value| app.exec("automation.lfo", of(clip, params));
+    let set = |app: &mut JamApp, params: Value| app.exec("automation.lfo", of(clip, params));
 
     // What the song hears, over the drawn curve: the whole clip at a glance.
     let well = Rect::from_min_size(inner.min, vec2(inner.width(), 72.0));
@@ -456,7 +456,7 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
     // Rate, depth and phase, each under its name and over its value.
     let dials = Rect::from_min_max(pos2(inner.left(), row.bottom() + GAP), inner.max);
     let cell = |n: f32| Rect::from_min_size(pos2(dials.left() + 132.0 * n, dials.top()), vec2(124.0, dials.height()));
-    let dial = |app: &mut LoopcraftApp, n: f32, id: &str, name: &str, at: f32, default: f32, shown: String, hint: &str| {
+    let dial = |app: &mut JamApp, n: f32, id: &str, name: &str, at: f32, default: f32, shown: String, hint: &str| {
         let cell = cell(n);
         p.text(cell.center_top() + vec2(0.0, 7.0), Align2::CENTER_CENTER, name, font(11.0), t::TEXT_DIM());
         p.text(cell.center_bottom() - vec2(0.0, 7.0), Align2::CENTER_CENTER, shown, font(11.0), t::TEXT());
@@ -487,8 +487,8 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
-    use loopcraft_project::{AutoPoint, CurveMode};
+    use jam_engine::Session;
+    use jam_project::{AutoPoint, CurveMode};
 
     use super::*;
     use crate::rig::Rig;
@@ -503,7 +503,7 @@ mod tests {
         fn paced(step: f32) -> Self;
         fn clip(&self) -> &AutomationClip;
         fn ticks(&self) -> Vec<u32>;
-        fn state(&self) -> &loopcraft_engine::autoedit::State;
+        fn state(&self) -> &jam_engine::autoedit::State;
         fn in_editor(&self, tick: f32, level: f32) -> Pos2;
         fn in_playlist(&self, tick: f32, level: f32) -> Pos2;
     }
@@ -524,7 +524,7 @@ mod tests {
             self.clip().points.iter().map(|pt| pt.tick).collect()
         }
 
-        fn state(&self) -> &loopcraft_engine::autoedit::State {
+        fn state(&self) -> &jam_engine::autoedit::State {
             &self.h.state().session.view.automation
         }
 
@@ -547,7 +547,7 @@ mod tests {
     /// short of room it writes what fits and stops at the last of it.
     #[test]
     fn the_pencil_writes_each_line_crossed_as_far_as_the_curve_has_room() {
-        let all = |_: u32, _: u32| loopcraft_project::MAX_POINTS;
+        let all = |_: u32, _: u32| jam_project::MAX_POINTS;
         let ticks = |points: &[[f64; 2]]| points.iter().map(|p| p[0] as u32).collect::<Vec<_>>();
         let (points, end, short) = pencil((0, 0.0), (96, 1.0), 24, all);
         assert_eq!((ticks(&points), end, short), (vec![24, 48, 72, 96, 0], (96, 1.0), false));

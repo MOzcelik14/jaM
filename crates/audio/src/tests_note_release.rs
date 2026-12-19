@@ -2,7 +2,7 @@
 //! the instruments with a release stage, and leaves one without a release sounding as it did.
 
 use super::*;
-use loopcraft_project::{Channel, Clip, Note, Plugin, PluginKind};
+use jam_project::{Channel, Clip, Note, Plugin, PluginKind};
 
 const SR: u32 = 24000;
 

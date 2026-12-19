@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use loopcraft_audio::FxRender;
-use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_dsp::edit::{self, Edit};
+use jam_audio::FxRender;
+use jam_audiofile::{WavFormat, encode_wav};
+use jam_dsp::AudioBuffer;
+use jam_dsp::edit::{self, Edit};
 use serde_json::{Value, json};
 
 use crate::jobs::{Job, Output, Progress, Stage};
@@ -32,7 +32,7 @@ pub const BUDGET: usize = 1 << 25;
 /// What one step of the chain does.
 #[derive(Clone)]
 pub(crate) enum Op {
-    /// An edit of `loopcraft_dsp::edit` over the frames `from..to`.
+    /// An edit of `jam_dsp::edit` over the frames `from..to`.
     Edit(Edit, usize, usize),
     /// `audio` in place of the frames `from..to` or, `mix`ed, added in from `from`.
     Paste { from: usize, to: usize, audio: Arc<AudioBuffer>, mix: bool },
@@ -262,7 +262,7 @@ impl BatchJob {
     fn process(&self, file: &Path) -> std::result::Result<String, String> {
         let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
         let bytes = crate::read_file(file).map_err(|e| e.to_string())?;
-        let mut audio = loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| e.to_string())?;
+        let mut audio = jam_audiofile::decode(bytes, ext.as_deref()).map_err(|e| e.to_string())?;
         for e in &self.edits {
             audio = edit::apply(&audio, *e, 0, usize::MAX);
         }
@@ -373,7 +373,7 @@ mod tests {
         while w.undo().is_some() {}
         // Five steps up (+1, -1, +1, -1, +1): one decibel louder than the file.
         let gain = w.current().channels[0][10] / ramp(100).channels[0][10];
-        assert!((gain - loopcraft_dsp::db_to_gain(1.0)).abs() < 1e-4, "{gain}");
+        assert!((gain - jam_dsp::db_to_gain(1.0)).abs() < 1e-4, "{gain}");
     }
 
     #[test]
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!([100, 300, 800].map(|at| moves(Op::Edit(Edit::Delete, 200, 400), at)), [100, 200, 600]);
         assert_eq!([100, 300, 800].map(|at| moves(Op::Edit(Edit::Trim, 200, 400), at)), [0, 100, 200]);
         assert_eq!([100, 300, 800].map(|at| moves(Op::Edit(Edit::InsertSilence(50), 200, 200), at)), [100, 350, 850]);
-        assert_eq!([100, 300, 800].map(|at| moves(Op::Edit(Edit::Stretch(2.0, loopcraft_dsp::Quality::Tonal), 200, 400), at)), [100, 400, 1000]);
+        assert_eq!([100, 300, 800].map(|at| moves(Op::Edit(Edit::Stretch(2.0, jam_dsp::Quality::Tonal), 200, 400), at)), [100, 400, 1000]);
         assert_eq!([100, 300, 999].map(|at| moves(Op::Edit(Edit::Resample(16000), 0, 0), at)), [200, 600, 1998]);
         assert_eq!(moves(Op::Edit(Edit::Reverse, 200, 400), 300), 300);
         let clip = Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![vec![0.1; 10]] });

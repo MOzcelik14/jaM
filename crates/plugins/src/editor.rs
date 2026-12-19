@@ -744,7 +744,7 @@ mod x11 {
                 .check()?;
                 conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
                 conn.change_property8(PropMode::REPLACE, id, display.name, display.utf8, title.as_bytes())?;
-                conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"loopcraft-plugin\0LoopCraft\0")?;
+                conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"jam-plugin\0jaM.\0")?;
                 conn.change_property32(PropMode::REPLACE, id, display.protocols, AtomEnum::ATOM, &[display.delete])?;
                 let owner = OWNER.load(Ordering::Acquire);
                 if owner != 0 {
@@ -1005,7 +1005,7 @@ mod cocoa {
         // SAFETY: NSObject has no subclassing requirements; the delegate adds no `Drop`.
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
-        #[name = "LoopcraftPluginEditorDelegate"]
+        #[name = "JamPluginEditorDelegate"]
         #[ivars = Arc<AtomicBool>]
         struct Delegate;
 

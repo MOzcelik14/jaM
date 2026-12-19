@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use loopcraft_audio::PlayMode;
-use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{Clip, ClipSource, Project};
+use jam_audio::PlayMode;
+use jam_audiofile::{WavFormat, encode_wav};
+use jam_project::{Clip, ClipSource, Project};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history, num, text, tick};
@@ -103,7 +103,7 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     let made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
         let sample_rate = rate(p);
         let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
-        let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
+        let seconds = jam_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
         crate::package::check_length(s, seconds, sample_rate)?;
         let project = (*s.project).clone();
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))
@@ -188,7 +188,7 @@ fn bounce(s: &mut Session, p: &Value, id: &'static str, label: String, chosen: &
     params["expect"] = json!(chosen);
     jobs::run(s, &params, label, Some(id), |s| {
         let sample_rate = rate(p);
-        let seconds = loopcraft_audio::song_secs(&s.project, f64::from(end)) - loopcraft_audio::song_secs(&s.project, f64::from(start));
+        let seconds = jam_audio::song_secs(&s.project, f64::from(end)) - jam_audio::song_secs(&s.project, f64::from(start));
         crate::package::check_length(s, seconds + f64::from(tail(p)), sample_rate)?;
         let mut project = (*s.project).clone();
         // Only the chosen clips sound; automation plays on as it does in the song.
@@ -205,16 +205,16 @@ fn bounce(s: &mut Session, p: &Value, id: &'static str, label: String, chosen: &
 
 /// Keeps bounced `audio` as a file (`name`) and puts an audio clip of it at `start` on `track`,
 /// as long as the span it was rendered of and what rang on after it. Returns what `record.import` does.
-fn place(s: &mut Session, p: &Value, audio: loopcraft_dsp::AudioBuffer, name: &str, track: usize, (start, end): (u32, u32)) -> Result<Value> {
+fn place(s: &mut Session, p: &Value, audio: jam_dsp::AudioBuffer, name: &str, track: usize, (start, end): (u32, u32)) -> Result<Value> {
     let path = s.keep_wav(&audio, |n| format!("{name} {n}.wav"))?;
     let seconds = audio.frames() as f64 / f64::from(audio.sample_rate.max(1));
-    let body = loopcraft_audio::song_secs(&s.project, f64::from(end)) - loopcraft_audio::song_secs(&s.project, f64::from(start));
+    let body = jam_audio::song_secs(&s.project, f64::from(end)) - jam_audio::song_secs(&s.project, f64::from(start));
     // (With no tail asked for, the clip is the span to the tick.)
-    let rang = if tail(p) > 0.0 { ((seconds - body) / loopcraft_audio::ticks_to_secs(&s.project, 1)).ceil().max(0.0) as u32 } else { 0 };
+    let rang = if tail(p) > 0.0 { ((seconds - body) / jam_audio::ticks_to_secs(&s.project, 1)).ceil().max(0.0) as u32 } else { 0 };
     s.add_sample(&path, audio);
     let placed = sub(s, "record.import", &json!({"path": path, "tick": start, "track": track, "insert": null}))?;
     if let Some(clip) = placed["clip"].as_u64().and_then(|i| s.edit().clips.get_mut(i as usize)) {
-        clip.len = (end - start).saturating_add(rang).clamp(1, loopcraft_project::MAX_TICK);
+        clip.len = (end - start).saturating_add(rang).clamp(1, jam_project::MAX_TICK);
     }
     Ok(placed)
 }
@@ -375,7 +375,7 @@ fn purge_audio(s: &mut Session, _: &Value) -> Result<Value> {
     let unused: Vec<u32> = project
         .channels
         .iter()
-        .filter(|c| c.plugin.kind == loopcraft_project::PluginKind::Sampler)
+        .filter(|c| c.plugin.kind == jam_project::PluginKind::Sampler)
         .filter(|c| !project.patterns.iter().any(|pat| pat.notes.get(&c.id).is_some_and(|n| !n.is_empty())))
         .filter(|c| !project.all_clips().any(|clip| clip.source == ClipSource::Audio { channel: c.id }))
         .map(|c| c.id)
@@ -458,7 +458,7 @@ mod tests {
     use super::*;
 
     fn saved_session(name: &str) -> (Session, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("loopcraft-bounce-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-bounce-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() }, dir)
     }
@@ -499,7 +499,7 @@ mod tests {
 
     /// The song as it plays, with three seconds for what rings on after it.
     fn played(s: &Session) -> Vec<f32> {
-        loopcraft_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Song, 3.0).channels.swap_remove(0)
+        jam_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Song, 3.0).channels.swap_remove(0)
     }
 
     #[test]
@@ -546,7 +546,7 @@ mod tests {
         // reverb's tail as far as a render follows one (it calls a block under -80 dB silence).
         let now = played(&s);
         let off = |frames: usize| heard.iter().zip(&now).take(frames).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        let song = (loopcraft_audio::ticks_to_secs(&before, 768) * 44100.0) as usize;
+        let song = (jam_audio::ticks_to_secs(&before, 768) * 44100.0) as usize;
         assert!(
             heard.len().min(now.len()) > song + 44100 && off(song) < 1e-6 && off(usize::MAX) < 3e-4,
             "frozen playback is off by {} and {}",
@@ -589,7 +589,7 @@ mod tests {
             lens
         };
         let (cut, rung) = (lens(&mut s, json!({"clips": [0], "sample_rate": 8000})), lens(&mut s, json!({"clips": [0], "sample_rate": 8000, "tail": 5})));
-        let bar = (loopcraft_audio::ticks_to_secs(&s.project, 384) * 8000.0) as usize;
+        let bar = (jam_audio::ticks_to_secs(&s.project, 384) * 8000.0) as usize;
         assert!(cut.0 == 384 && cut.1.abs_diff(bar) < 2, "with no tail, the span: {cut:?}");
         assert!(rung.0 > 384 + 96 && rung.1 > bar + 4000 && rung.1 <= bar + 5 * 8000 + 1024, "the reverb rings on: {rung:?}");
         // Dry, there is no reverb to ring.

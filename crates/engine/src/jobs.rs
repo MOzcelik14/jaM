@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use loopcraft_audio::{Offline, PlayMode, SampleBank};
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{ClipSource, Project};
+use jam_audio::{Offline, PlayMode, SampleBank};
+use jam_dsp::AudioBuffer;
+use jam_project::{ClipSource, Project};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -125,8 +125,8 @@ pub(crate) struct Source {
     pub bank: Arc<SampleBank>,
     pub sample_rate: u32,
     pub mode: PlayMode,
-    /// `None` renders the whole as [`loopcraft_audio::render_offline`] does, `Some` a span as
-    /// [`loopcraft_audio::render_span`] does.
+    /// `None` renders the whole as [`jam_audio::render_offline`] does, `Some` a span as
+    /// [`jam_audio::render_span`] does.
     pub span: Option<Option<(u32, u32)>>,
     /// The longest tail, in seconds.
     pub tail: f32,

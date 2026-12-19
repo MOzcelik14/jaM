@@ -26,8 +26,8 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, Impulse, Noise, resample};
-use loopcraft_project::{Plugin, PluginKind, Project, convolution as cv};
+use jam_dsp::{AudioBuffer, Impulse, Noise, resample};
+use jam_project::{Plugin, PluginKind, Project, convolution as cv};
 
 use crate::SampleBank;
 
@@ -129,7 +129,7 @@ pub fn unplayable_impulse(audio: &AudioBuffer) -> Option<String> {
 /// another: 8 MiB of them. (Its taps run to the end of what is heard, which the decay bounds.)
 const MAX_TABLE: u64 = 1 << 21;
 
-/// The coefficients the resampler (`loopcraft_dsp::resample`) tables to go `from` one rate `to`
+/// The coefficients the resampler (`jam_dsp::resample`) tables to go `from` one rate `to`
 /// another: a row of taps per phase, when there are no more than its 4096 phases, and none when
 /// it works each frame's taps out as it goes. Its own sums, mirrored here: 16 zero crossings a
 /// side, stretched by the ratio going down.

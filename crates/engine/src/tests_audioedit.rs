@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{Channel, ClipSource, Plugin, PluginKind, drum_pads, sampler};
+use jam_dsp::AudioBuffer;
+use jam_project::{Channel, ClipSource, Plugin, PluginKind, drum_pads, sampler};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -12,7 +12,7 @@ use crate::Session;
 /// A session "saved" in its own temporary folder, a sampler channel on a second of stereo tone at
 /// 8 kHz that is no file, and the editor open on it.
 fn session(name: &str) -> (Session, PathBuf, usize) {
-    let dir = std::env::temp_dir().join(format!("loopcraft-audiochain-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-audiochain-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut s = Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() };
     s.jobs.sliced = true;
@@ -296,10 +296,7 @@ fn markers_make_a_slicer_on_a_file_that_keeps_them() {
     let channel = made["channel"].as_u64().unwrap() as usize;
     let slicer = &s.project.channels[channel];
     let path = made["path"].as_str().unwrap().to_string();
-    assert_eq!(
-        (slicer.plugin.kind, slicer.plugin.get(loopcraft_project::slicer::MODE), slicer.plugin.sample.as_str()),
-        (PluginKind::Slicer, 2.0, path.as_str())
-    );
+    assert_eq!((slicer.plugin.kind, slicer.plugin.get(jam_project::slicer::MODE), slicer.plugin.sample.as_str()), (PluginKind::Slicer, 2.0, path.as_str()));
     assert_eq!((made["slices"].as_u64(), s.channel, s.project.channels.len()), (Some(4), channel, rack + 1));
     assert!(path.ends_with("vocal slices 1.wav") && files(&dir) == 1, "{path}");
     // The edit stays in the editor, and the sampler keeps its file.
@@ -308,7 +305,7 @@ fn markers_make_a_slicer_on_a_file_that_keeps_them() {
     assert_eq!(s.slice_frames(&s.project.channels[channel].plugin), [(0, 2000), (2000, 4000), (4000, 6000), (6000, 7000)]);
     // The markers are in the file: read again, it is cut the same.
     let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(loopcraft_audiofile::wav_markers(&bytes), [2000, 4000, 6000]);
+    assert_eq!(jam_audiofile::wav_markers(&bytes), [2000, 4000, 6000]);
     let mut fresh = Session::default();
     fresh.execute("channel.add", &json!({"kind": "slicer", "sample": path})).unwrap();
     fresh.execute("channel.param", &json!({"param": "mode", "value": 2})).unwrap();
@@ -335,8 +332,8 @@ fn a_slicer_from_markers_keeps_peaks_over_full_scale_and_joins_the_group_shown()
     assert_eq!(s.project.channels[made["channel"].as_u64().unwrap() as usize].group, "Vox");
     // Read back from the file: the same samples, peaks and all, and the cue.
     let bytes = std::fs::read(made["path"].as_str().unwrap()).unwrap();
-    assert_eq!(loopcraft_audiofile::wav_markers(&bytes), [4000]);
-    let back = loopcraft_audiofile::decode(bytes, Some("wav")).unwrap();
+    assert_eq!(jam_audiofile::wav_markers(&bytes), [4000]);
+    let back = jam_audiofile::decode(bytes, Some("wav")).unwrap();
     assert!(back.channels == [loud] && back.channels[0].iter().any(|x| *x > 1.4));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -348,8 +345,7 @@ fn a_slicer_file_too_large_to_load_again_is_foreseen_before_it_is_written() {
     for (frames, channels, cues) in [(1, 1, 1), (8000, 2, 3), (4001, 3, 67)] {
         let audio = AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; frames]; channels] };
         let cued: Vec<usize> = (1..=cues).collect();
-        let written =
-            loopcraft_audiofile::mark_wav(loopcraft_audiofile::encode_wav(&audio, loopcraft_audiofile::WavFormat::Float32), &cued).unwrap().len() as u64;
+        let written = jam_audiofile::mark_wav(jam_audiofile::encode_wav(&audio, jam_audiofile::WavFormat::Float32), &cued).unwrap().len() as u64;
         let foreseen = float_wav_bytes(frames, channels, cues);
         assert!(foreseen >= written && foreseen - written <= 1024, "{frames}×{channels}, {cues} cues: {written} written, {foreseen} foreseen");
     }
@@ -362,7 +358,7 @@ fn a_slicer_file_too_large_to_load_again_is_foreseen_before_it_is_written() {
 #[test]
 fn a_slicer_file_is_refused_for_too_many_frames_or_bytes_and_never_written_empty() {
     use crate::audioedit::{float_wav_bytes, float_wav_unfit};
-    let most = loopcraft_audiofile::MAX_FRAMES;
+    let most = jam_audiofile::MAX_FRAMES;
     // An hour of mono resampled from 48 to 96 kHz: under the byte limit, over the decoder's frames.
     let hour = 3600 * 96_000;
     assert!(float_wav_bytes(hour, 1, 3) < crate::MAX_FILE_BYTES);
@@ -372,7 +368,7 @@ fn a_slicer_file_is_refused_for_too_many_frames_or_bytes_and_never_written_empty
     assert_eq!(float_wav_unfit(8000, 2, 3), None);
     // Audio the encoder makes nothing of is an error, and no file is left behind.
     let (s, dir, _) = session("slicer-empty");
-    let made = s.keep_marked_wav(&AudioBuffer::default(), &[1], loopcraft_audiofile::WavFormat::Float32, |n| format!("empty {n}.wav"));
+    let made = s.keep_marked_wav(&AudioBuffer::default(), &[1], jam_audiofile::WavFormat::Float32, |n| format!("empty {n}.wav"));
     assert!(made.is_err() && files(&dir) == 0, "{made:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -380,7 +376,7 @@ fn a_slicer_file_is_refused_for_too_many_frames_or_bytes_and_never_written_empty
 #[test]
 fn no_more_markers_go_to_a_slicer_than_it_has_keys_for() {
     let (mut s, dir, _) = session("slicer-keys");
-    let keys = loopcraft_audio::SLICE_KEYS;
+    let keys = jam_audio::SLICE_KEYS;
     for n in 1..=keys {
         run(&mut s, "audio.marker", json!({"at": n * 100}));
     }
@@ -420,10 +416,10 @@ fn a_playlist_selection_keeps_float_peaks_after_reopening() {
     let (mut s, dir, _) = session("playlist-float");
     s.add_sample("vocal.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.25, -1.5, 1.5, 0.25]] });
     run(&mut s, "audio.select", json!({"from": 1, "to": 3}));
-    let preview = loopcraft_dsp::edit::cut(&shown(&s), 1, 3);
+    let preview = jam_dsp::edit::cut(&shown(&s), 1, 3);
     let sent = run(&mut s, "audio.toPlaylist", json!({}));
     let path = sent["path"].as_str().unwrap();
-    assert_eq!(loopcraft_audiofile::decode(std::fs::read(path).unwrap(), Some("wav")).unwrap(), preview);
+    assert_eq!(jam_audiofile::decode(std::fs::read(path).unwrap(), Some("wav")).unwrap(), preview);
     let song = dir.join("song.loopproj");
     run(&mut s, "file.save", json!({"path": song}));
     let mut reopened = Session::default();
@@ -442,7 +438,7 @@ fn the_selection_goes_to_the_playlist_as_heard_on_a_clip_of_its_own() {
     run(&mut s, "audio.envelope", json!({"points": [[0, 0], [8000, -12]]}));
     run(&mut s, "audio.select", json!({"from": 2000, "to": 6000}));
     // What is sent is what the editor plays.
-    let preview = loopcraft_dsp::edit::cut(&loopcraft_dsp::edit::envelope(&shown(&s), &s.view.audio_editor.envelope), 2000, 6000);
+    let preview = jam_dsp::edit::cut(&jam_dsp::edit::envelope(&shown(&s), &s.view.audio_editor.envelope), 2000, 6000);
     assert_eq!(run(&mut s, "audio.preview", json!({})), json!({"playing": true, "from": 2000, "to": 6000}));
 
     let sent = run(&mut s, "audio.toPlaylist", json!({}));
@@ -455,7 +451,7 @@ fn the_selection_goes_to_the_playlist_as_heard_on_a_clip_of_its_own() {
     assert_eq!((placed.source.clone(), placed.start, placed.len), (ClipSource::Audio { channel: new.id }, 0, 48));
     assert_eq!(**s.sample(&path).unwrap(), preview);
     // The file holds the exact preview samples.
-    let disk = loopcraft_audiofile::decode(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+    let disk = jam_audiofile::decode(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
     assert_eq!((disk.frames(), disk.channels.len(), disk.sample_rate), (4000, 2, 8000));
     assert_eq!(disk, preview);
     // The source is as it was, and the edits and the envelope are still in the editor.
@@ -468,7 +464,7 @@ fn the_selection_goes_to_the_playlist_as_heard_on_a_clip_of_its_own() {
     assert_eq!((s.project.channels.len(), s.project.clips.len(), s.editor_pending()), (rack, clips, true));
     run(&mut s, "edit.redo", json!({}));
     assert_eq!((s.project.channels.len(), s.project.clips.len()), (rack + 1, clips + 1));
-    let render = |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0);
+    let render = |s: &Session| jam_audio::render_offline(s.project.clone(), s.bank(), 8000, jam_audio::PlayMode::Song, 0.0);
     let loud = |audio: &AudioBuffer| audio.channels[0][..4000].iter().map(|x| x * x).sum::<f32>() / 4000.0;
     assert!(loud(&render(&s)) > 1e-4);
 
@@ -528,14 +524,14 @@ fn the_tempo_of_a_loop_is_found_and_set_as_the_samplers_and_a_selection_is_measu
 
 #[test]
 fn a_folder_is_processed_into_another_and_its_files_are_never_written_over() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-batch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-batch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let folder = dir.join("loops");
     std::fs::create_dir_all(folder.join("sub")).unwrap();
     let tone = |rate: u32, level: f32| {
         let mut x: Vec<f32> = (0..rate as usize).map(|n| (n as f32 * 0.07).sin() * level).collect();
         x[..rate as usize / 10].fill(0.0);
-        loopcraft_audiofile::encode_wav(&AudioBuffer { sample_rate: rate, channels: vec![x.clone(), x] }, loopcraft_audiofile::WavFormat::Float32)
+        jam_audiofile::encode_wav(&AudioBuffer { sample_rate: rate, channels: vec![x.clone(), x] }, jam_audiofile::WavFormat::Float32)
     };
     std::fs::write(folder.join("a.wav"), tone(44100, 0.2)).unwrap();
     std::fs::write(folder.join("b.wav"), tone(22050, 0.5)).unwrap();
@@ -549,9 +545,9 @@ fn a_folder_is_processed_into_another_and_its_files_are_never_written_over() {
     let out = dir.join("loops processed");
     assert_eq!((done["count"].as_u64(), done["files"].as_array().unwrap().len(), done["skipped"].as_array().unwrap().len()), (Some(3), 2, 1), "{done}");
     for name in ["a.wav", "b.wav"] {
-        let audio = loopcraft_audiofile::decode(std::fs::read(out.join(name)).unwrap(), Some("wav")).unwrap();
+        let audio = jam_audiofile::decode(std::fs::read(out.join(name)).unwrap(), Some("wav")).unwrap();
         assert_eq!((audio.sample_rate, audio.channels.len()), (48000, 1));
-        assert!((audio.peak() - loopcraft_dsp::db_to_gain(-1.0)).abs() < 0.01 && audio.channels[0][0].abs() > 1e-4, "{name}: trimmed and normalised");
+        assert!((audio.peak() - jam_dsp::db_to_gain(-1.0)).abs() < 0.01 && audio.channels[0][0].abs() > 1e-4, "{name}: trimmed and normalised");
     }
     assert_eq!(["a.wav", "b.wav"].map(|f| std::fs::read(folder.join(f)).unwrap()).to_vec(), originals, "the originals are as they were");
     // Again: new names beside the first ones, in the background, a file a step.

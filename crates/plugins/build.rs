@@ -10,7 +10,7 @@ fn main() {
     if !windows_msvc {
         return;
     }
-    match cc::Build::new().file("src/guard.c").try_compile("loopcraft_plugin_guard") {
+    match cc::Build::new().file("src/guard.c").try_compile("jam_plugin_guard") {
         Ok(()) => println!("cargo::rustc-cfg=guarded"),
         Err(e) => println!("cargo:warning=no C compiler for the plugin crash guard ({e}): a plugin that crashes takes the app with it"),
     }

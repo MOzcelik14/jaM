@@ -6,10 +6,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
-use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, OGG_BITRATES, WavFormat, dither, encode_flac, encode_mp3, encode_ogg, encode_wav, mark_wav, zip};
-use loopcraft_dsp::{AudioBuffer, db_to_gain};
-use loopcraft_project::{ClipSource, Plugin, Project};
+use jam_audio::{PlayMode, song_secs, ticks_to_secs};
+use jam_audiofile::{MP3_BITRATES, MP3_RATES, OGG_BITRATES, WavFormat, dither, encode_flac, encode_mp3, encode_ogg, encode_wav, mark_wav, zip};
+use jam_dsp::{AudioBuffer, db_to_gain};
+use jam_project::{ClipSource, Plugin, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -504,7 +504,7 @@ fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
     let io = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
     let bytes = read_package(Path::new(path), limit).map_err(|e| io(&e))?;
     let mut archive = zip::open_validated(&bytes).map_err(|e| io(&e))?;
-    let json = archive.read(PROJECT_ENTRY).map_err(|e| io(&e))?.ok_or_else(|| io(&format_args!("not a LoopCraft package (no {PROJECT_ENTRY} inside)")))?;
+    let json = archive.read(PROJECT_ENTRY).map_err(|e| io(&e))?.ok_or_else(|| io(&format_args!("not a jaM. package (no {PROJECT_ENTRY} inside)")))?;
     let mut project: Project = serde_json::from_slice(&json).map_err(|e| io(&format_args!("the packaged project is damaged: {e}")))?;
     drop(json);
     let stem = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("package");
@@ -538,18 +538,18 @@ fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
 mod tests {
     use std::sync::Arc;
 
-    use loopcraft_audio::render_span;
-    use loopcraft_project::{Plugin, PluginKind};
+    use jam_audio::render_span;
+    use jam_project::{Plugin, PluginKind};
 
     use super::*;
-    use loopcraft_project::{Channel, Clip, Pattern};
+    use jam_project::{Channel, Clip, Pattern};
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("loopcraft-package-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-package-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -824,7 +824,7 @@ mod tests {
         run(&mut s, "file.openDemo", json!({}));
         let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
         let params = |name: &str, bits: Option<u32>| json!({"path": at(name), "mode": "pattern", "bits": bits, "sample_rate": 22050, "tail": 0.5});
-        let decode = |name: &str| loopcraft_audiofile::decode(std::fs::read(at(name)).unwrap(), name.rsplit('.').next()).unwrap();
+        let decode = |name: &str| jam_audiofile::decode(std::fs::read(at(name)).unwrap(), name.rsplit('.').next()).unwrap();
         let wav = run(&mut s, "file.export", params("p.wav", Some(16)));
         let flac = run(&mut s, "file.exportFlac", params("p.flac", Some(16)));
         assert!(flac["peak"].as_f64().unwrap() > 0.05 && flac["frames"] == wav["frames"] && flac["seconds"] == wav["seconds"], "{flac}");
@@ -871,7 +871,7 @@ mod tests {
         let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
         let options = json!({"mode": "loop", "sample_rate": 32000, "tail_mode": "cut"});
         let wav = read(export(&mut s, "file.export", &dir.join("l.wav"), &[options.clone(), json!({"bits": 32})])["path"].as_str().unwrap());
-        let delay = loopcraft_audiofile::MP3_DELAY;
+        let delay = jam_audiofile::MP3_DELAY;
         let (mut size, mut last) = (0, 0.0);
         // The depth and dither of the other formats are not MP3's: they are passed over, not refused.
         for (kbps, extra) in
@@ -917,7 +917,7 @@ mod tests {
     }
 
     fn read(path: &str) -> AudioBuffer {
-        loopcraft_audiofile::decode(std::fs::read(path).unwrap(), path.rsplit('.').next()).unwrap()
+        jam_audiofile::decode(std::fs::read(path).unwrap(), path.rsplit('.').next()).unwrap()
     }
 
     #[test]
@@ -1063,7 +1063,7 @@ mod tests {
                     .chain(&stems)
                     .zip(want)
                     .map(|((name, bytes), want)| {
-                        let audio = loopcraft_audiofile::decode(bytes.clone(), Some("wav")).unwrap();
+                        let audio = jam_audiofile::decode(bytes.clone(), Some("wav")).unwrap();
                         assert_eq!(halves(&audio), *want, "{layout}: {name}");
                         (audio.frames(), data(bytes))
                     })

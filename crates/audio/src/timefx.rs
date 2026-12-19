@@ -6,7 +6,7 @@
 
 use std::f32::consts::TAU;
 
-use loopcraft_project::{Plugin, shaper as sh, stutter as st};
+use jam_project::{Plugin, shaper as sh, stutter as st};
 
 use crate::more::Ctx;
 

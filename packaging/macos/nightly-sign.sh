@@ -2,8 +2,8 @@
 # Trusted signing step for the macOS Nightly, the stable release's macOS signing route
 # (import-cert.sh, then package.sh's codesign, notarytool and stapler steps):
 #
-#   nightly-sign.sh --arch aarch64 --input /abs/loopcraft-<version>-macos-aarch64-nightly.zip \
-#                   --output /abs/<dir>/loopcraft-<version>-macos-aarch64-nightly.zip
+#   nightly-sign.sh --arch aarch64 --input /abs/jam-<version>-macos-aarch64-nightly.zip \
+#                   --output /abs/<dir>/jam-<version>-macos-aarch64-nightly.zip
 #
 # Input: the unsigned archive nightly.sh made. Output: the same bundle signed with the Developer ID and
 # hardened runtime, notarized, with the ticket stapled into the bundle, zipped without extended
@@ -47,8 +47,8 @@ mac_nightly_require_secrets
 [[ "$(uname -s)" == Darwin ]] || mac_nightly_die 'signing needs macOS (codesign, notarytool, stapler)'
 
 BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-WORK="$(mktemp -d "${BASE%/}/loopcraft-nightly-sign.XXXXXX")"
-KEYCHAIN="$WORK/loopcraft-signing.keychain-db"
+WORK="$(mktemp -d "${BASE%/}/jam-nightly-sign.XXXXXX")"
+KEYCHAIN="$WORK/jam-signing.keychain-db"
 cleanup() {
   if [[ -e "$KEYCHAIN" ]]; then security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || rm -f -- "$KEYCHAIN"; fi
   rm -rf -- "$WORK"
@@ -59,11 +59,11 @@ imported="$(GITHUB_ENV='' RUNNER_TEMP="$WORK" DIST="$WORK/dist" bash "$HERE/impo
 IDENTITY="$(sed -n 's/^MACOS_SIGN_IDENTITY=//p' <<<"$imported")"
 [[ "$IDENTITY" =~ ^[0-9A-F]{40}$ ]] || mac_nightly_die 'import-cert.sh did not import a signing identity'
 KEYCHAIN="$(sed -n 's/^MACOS_KEYCHAIN=//p' <<<"$imported")"
-[[ "$KEYCHAIN" == "$WORK"/* && -f "$KEYCHAIN" && ! -L "$KEYCHAIN" && "$KEYCHAIN" == */loopcraft-signing.keychain-db ]] \
+[[ "$KEYCHAIN" == "$WORK"/* && -f "$KEYCHAIN" && ! -L "$KEYCHAIN" && "$KEYCHAIN" == */jam-signing.keychain-db ]] \
   || mac_nightly_die 'import-cert.sh did not keep its keychain in this run'
 mac_nightly_identity_is_team "$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -F " $IDENTITY " || true)" "$IDENTITY" "$APPLE_TEAM_ID" \
   || mac_nightly_die "the imported identity is not a Developer ID Application of team $APPLE_TEAM_ID"
-echo "==> LoopCraft Nightly $VERSION for macOS ($ARCH), identity: $IDENTITY"
+echo "==> jaM. Nightly $VERSION for macOS ($ARCH), identity: $IDENTITY"
 
 mac_nightly_check_zip_entries "$INPUT"
 ditto -x -k --norsrc --noextattr "$INPUT" "$WORK/payload"
@@ -106,7 +106,7 @@ staple() {
   done
 }
 
-sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/LoopCraft"
+sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/jaM."
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
 ditto -c -k --keepParent "$APP" "$WORK/notarize.zip"

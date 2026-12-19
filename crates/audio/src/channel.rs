@@ -1,10 +1,10 @@
-//! The channel functions every instrument shares ([`loopcraft_project::ChannelSettings`]): one
+//! The channel functions every instrument shares ([`jam_project::ChannelSettings`]): one
 //! note a channel is given becomes the notes its instrument plays. Written and live notes use
 //! the same layer traversal and instrument expansion. Which sounding notes a new one ends
 //! (mono, cut groups, the polyphony limit) is decided
 //! as its voice starts ([`cuts`]).
 
-use loopcraft_project::{Channel, Note, STEP, Tick, division};
+use jam_project::{Channel, Note, STEP, Tick, division};
 
 /// The most notes one note becomes: steps of an arpeggio times echoes, over all layered channels.
 pub const MAX_EVENTS: usize = 128;
@@ -19,17 +19,17 @@ pub struct Played {
     pub pan: f32,
     /// Semitones off the key.
     pub fine: f32,
-    /// What the note adds to its instrument's filter cutoff and resonance ([`loopcraft_project::Note::cutoff`]).
+    /// What the note adds to its instrument's filter cutoff and resonance ([`jam_project::Note::cutoff`]).
     pub cutoff: f32,
     pub resonance: f32,
-    /// How long it takes to let go ([`loopcraft_project::Note::release`]).
+    /// How long it takes to let go ([`jam_project::Note::release`]).
     pub release: f32,
     /// Ticks; infinite for a key that is held down.
     pub len: f64,
     /// What a random arpeggio is drawn from: the same note makes the same arpeggio every time.
     pub seed: u32,
     /// A portamento note: it glides in from the pitch its channel played before it
-    /// ([`loopcraft_project::Note::porta`]).
+    /// ([`jam_project::Note::porta`]).
     pub porta: bool,
 }
 

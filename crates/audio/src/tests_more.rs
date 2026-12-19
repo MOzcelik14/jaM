@@ -2,7 +2,7 @@
 //! shifters, the stereo imager and the spectrum analyser.
 
 use super::*;
-use loopcraft_project::{
+use jam_project::{
     Channel, EffectSlot, Note, ParamDesc, Plugin, PluginKind, ROOT_KEY, STEP, analyser as an, bass_line as bass, convolution as cv, drum_machine as kit,
     freq_shifter as fs, imager as im, pitch_shifter as ps,
 };
@@ -248,7 +248,7 @@ fn convolution_reverb_plays_its_impulse_response_and_the_tail_follows_the_decay(
     let half = through(reverb(&[(cv::MIX, 0.5)]), &impulse(8820));
     assert!((half[0] - (0.5 + plain[0] * 0.5)).abs() < 1e-6 && (half[4000] - plain[4000] * 0.5).abs() < 1e-6);
     let noise = {
-        let mut noise = loopcraft_dsp::Noise::default();
+        let mut noise = jam_dsp::Noise::default();
         (0..44100).map(|_| noise.next() * 0.25).collect::<Vec<f32>>()
     };
     let band = |set: &[(usize, f32)], hz: f32| {
@@ -302,7 +302,7 @@ fn impulse_responses_are_made_ahead_of_the_audio_and_follow_the_project_and_the_
 #[test]
 fn a_convolution_reverb_plays_the_file_it_is_given_and_falls_back_without_it() {
     // A stereo response at 22.05 kHz: an echo after 0.1 s on the left, after 0.2 s on the right, then a second of noise.
-    let mut noise = loopcraft_dsp::Noise::default();
+    let mut noise = jam_dsp::Noise::default();
     let mut side = |at: usize| {
         (0..26460)
             .map(|i| {
@@ -451,11 +451,11 @@ fn a_smart_disabled_convolution_reverb_sounds_the_same_and_wakes_without_a_ghost
     assert!(smart.effects_asleep() == 0 && a.iter().any(|s| s.abs() > 0.05) && apart < 1e-4, "{apart}");
 }
 
-/// Prints what the convolution reverb costs: `cargo test --release -p loopcraft-audio convolution_cost -- --ignored --nocapture`.
+/// Prints what the convolution reverb costs: `cargo test --release -p jam-audio convolution_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn convolution_cost() {
-    let mut noise = loopcraft_dsp::Noise::default();
+    let mut noise = jam_dsp::Noise::default();
     let input: Vec<f32> = (0..10 * 44100).map(|_| noise.next() * 0.1).collect();
     for decay in [1.0, 1.8, 4.0] {
         let slot = EffectSlot { plugin: reverb(&[(cv::DECAY, decay)]), ..EffectSlot::default() };
@@ -486,7 +486,7 @@ fn spectrum_around(x: &[f32], hz: f32, width: f32) -> (f32, f32) {
     for (i, (re, s)) in re.iter_mut().zip(x).enumerate() {
         *re = s * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / SIZE as f32).cos());
     }
-    loopcraft_dsp::Fft::new(SIZE).forward(&mut re, &mut im);
+    jam_dsp::Fft::new(SIZE).forward(&mut re, &mut im);
     let bins = || re.iter().zip(&im).take(SIZE / 2).enumerate().map(|(bin, (re, im))| (bin as f32 * SR / SIZE as f32, re * re + im * im));
     let total: f32 = bins().map(|(_, power)| power).sum();
     (bins().map(|(at, power)| at * power).sum::<f32>() / total, bins().filter(|(at, _)| (at - hz).abs() <= width).map(|(_, power)| power).sum::<f32>() / total)

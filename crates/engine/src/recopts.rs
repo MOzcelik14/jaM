@@ -10,9 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-pub use loopcraft_audio::LeadIn;
-use loopcraft_audio::{Renderer, ticks_to_secs};
-use loopcraft_project::{ClipSource, MAX_TICK, Note, Project, ROOT_KEY, STEP, Tick};
+pub use jam_audio::LeadIn;
+use jam_audio::{Renderer, ticks_to_secs};
+use jam_project::{ClipSource, MAX_TICK, Note, Project, ROOT_KEY, STEP, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -977,7 +977,7 @@ mod tests {
 
         // A step like any other: the graph editor edits it, and the edit is in the saved file.
         run(&mut s, "step.set", json!({"step": 2, "velocity": 0.25, "pitch": -12}));
-        let dir = std::env::temp_dir().join(format!("loopcraft-record-steps-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-record-steps-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = run(&mut s, "file.save", json!({"path": dir.join("steps").to_str().unwrap()}))["path"].as_str().unwrap().to_string();
         run(&mut s, "file.new", json!({}));
@@ -1474,6 +1474,6 @@ mod tests {
         run(&mut s, "options.precount", json!({}));
         assert_eq!(run(&mut s, "tools.recordAudio", json!({}))["playing"], true);
         assert!(s.record_audio && s.live.armed && s.song_mode);
-        assert_eq!(s.with_renderer(|r| (r.playing, r.leading(), r.mode)), (true, LeadIn::Count, loopcraft_audio::PlayMode::Song));
+        assert_eq!(s.with_renderer(|r| (r.playing, r.leading(), r.mode)), (true, LeadIn::Count, jam_audio::PlayMode::Song));
     }
 }

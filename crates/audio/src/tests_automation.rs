@@ -2,9 +2,7 @@
 //! heard, read the same on every render, and written in place without an allocation.
 
 use super::*;
-use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, CurveMode, EffectSlot, Lfo, LfoShape, Note, Plugin, PluginKind, STEP, Send,
-};
+use jam_project::{AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, CurveMode, EffectSlot, Lfo, LfoShape, Note, Plugin, PluginKind, STEP, Send};
 
 const SR: u32 = 24000;
 

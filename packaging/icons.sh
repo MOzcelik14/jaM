@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate every app icon file from assets/app-icon/loopcraft.svg (the canonical vector).
+# Regenerate every app icon file from assets/app-icon/jam.svg (the canonical vector).
 #
 # Needs: resvg (brew install resvg / cargo install resvg) and cargo. The .ico and .icns are
 # packed by `cargo xtask ico` / `cargo xtask icns`, so this runs on any OS. The outputs are
@@ -9,8 +9,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="$ROOT/assets/app-icon"
-SVG="$DIR/loopcraft.svg"
-ID="ai.storyteller.loopcraft"
+SVG="$DIR/jam.svg"
+ID="com.prism.jam"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -25,9 +25,9 @@ sed -e 's|<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">|<svg xm
   -e 's|</svg>[[:space:]]*$|</g></svg>|' "$SVG" >"$MAC"
 grep -q 'viewBox="0 0 1024 1024"' "$MAC" || { echo "error: unexpected <svg> header in $SVG" >&2; exit 1; }
 
-render "$SVG" 1024 "$DIR/loopcraft-1024.png"
-# Runtime window/Dock icon on macOS (apps/loopcraft/src/main.rs embeds it).
-render "$MAC" 512 "$DIR/loopcraft-macos-512.png"
+render "$SVG" 1024 "$DIR/jam-1024.png"
+# Runtime window/Dock icon on macOS (apps/jam/src/main.rs embeds it).
+render "$MAC" 512 "$DIR/jam-macos-512.png"
 
 # Linux hicolor theme (the 256 px one is also the runtime icon on Windows and Linux).
 for s in 16 24 32 48 64 128 256 512; do
@@ -36,9 +36,9 @@ for s in 16 24 32 48 64 128 256 512; do
 done
 mkdir -p "$DIR/hicolor/scalable/apps"
 # The lighter 1024 px trace: the master is too heavy for a scalable icon or a favicon.
-cp "$DIR/loopcraft-small.svg" "$DIR/hicolor/scalable/apps/$ID.svg"
+cp "$DIR/jam-small.svg" "$DIR/hicolor/scalable/apps/$ID.svg"
 # The web app's favicon (trunk copies it into the site).
-cp "$DIR/loopcraft-small.svg" "$ROOT/apps/loopcraft-web/favicon.svg"
+cp "$DIR/jam-small.svg" "$ROOT/apps/jam-web/favicon.svg"
 
 # Windows .ico (edge to edge) and macOS .icns (Apple grid).
 ICO_PNGS=()
@@ -53,9 +53,9 @@ for s in 16 32 64 128 256 512 1024; do
 done
 # cygpath: a native Windows cargo needs Windows paths for the temp files (Git Bash).
 native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
-ICO_ARGS=("$(native "$DIR/loopcraft.ico")")
+ICO_ARGS=("$(native "$DIR/jam.ico")")
 for p in "${ICO_PNGS[@]}"; do ICO_ARGS+=("$(native "$p")"); done
-ICNS_ARGS=("$(native "$DIR/loopcraft.icns")")
+ICNS_ARGS=("$(native "$DIR/jam.icns")")
 for p in "${ICNS_PNGS[@]}"; do ICNS_ARGS+=("$(native "$p")"); done
 (cd "$ROOT" && cargo run -q -p xtask -- ico "${ICO_ARGS[@]}" && cargo run -q -p xtask -- icns "${ICNS_ARGS[@]}")
 echo "icons written to $DIR"

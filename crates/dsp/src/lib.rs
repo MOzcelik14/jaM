@@ -1,4 +1,4 @@
-//! DSP primitives shared by LoopCraft's instruments and effects. Pure math, no allocation in
+//! DSP primitives shared by jaM.'s instruments and effects. Pure math, no allocation in
 //! per-sample paths, no dependencies. Every algorithm here is a textbook one (polyBLEP oscillators,
 //! TPT state-variable filter, Linkwitz-Riley crossover, RBJ biquads, Schroeder/Moorer reverb,
 //! feed-forward compressor, WSOLA time-stretching, the radix-2 FFT, partitioned convolution, a

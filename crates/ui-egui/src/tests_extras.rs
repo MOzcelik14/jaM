@@ -2,7 +2,7 @@
 //! favourites, tags, Back and Collapse all; the shared menu row; and the Stop button's menu.
 
 use egui::{Rect, pos2, vec2};
-use loopcraft_engine::{Session, library};
+use jam_engine::{Session, library};
 use serde_json::json;
 
 use crate::rig::{Rig, scratch_data};
@@ -59,7 +59,7 @@ fn a_right_button_drag_deletes_every_clip_it_crosses_in_one_undo_step() {
     let mut session = Session::default();
     // Ten seconds of a tone, for an audio clip with a gain handle.
     let tone = (0..80_000).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
-    session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![tone] });
+    session.add_sample("take.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![tone] });
     let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
     for (track, start) in [(0, 0), (0, 384), (0, 768), (1, 384)] {
         session.execute("playlist.addClip", &json!({"track": track, "start": start})).unwrap();

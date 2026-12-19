@@ -6,10 +6,10 @@
 
 use egui::accesskit::{Node, Role};
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_project::Rgb;
+use jam_project::Rgb;
 
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, focus};
+use crate::{JamApp, focus};
 
 /// The least a control's hit area measures either way, where its neighbours leave it the room.
 pub const MIN_HIT: f32 = 20.0;
@@ -17,7 +17,7 @@ pub const MIN_HIT: f32 = 20.0;
 /// Interaction for a painted control: registers `id` for automation and shows `hint` on hover.
 /// The control can take the keyboard ([`focus`]), and assistive technology is told of it as a
 /// button named by the hint's leading words; [`access`] says more.
-pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
+pub fn hit(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
     let hint = crate::i18n::tr(hint);
     app.register_in(ui, id, rect);
     let resp = ui.interact(rect, egui::Id::unique(id), sense);
@@ -39,7 +39,7 @@ pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, 
 /// its own units. `tell` runs only while a screen reader is listening, so what it formats costs
 /// nothing otherwise. What it sets replaces what `hit` and the helper that drew the control set.
 /// In the frame that answers `ui.widgets` it runs too, and the value it tells is noted for agents.
-pub fn access(app: &LoopcraftApp, ui: &Ui, id: egui::Id, tell: impl FnOnce(&mut Node)) {
+pub fn access(app: &JamApp, ui: &Ui, id: egui::Id, tell: impl FnOnce(&mut Node)) {
     let reading = app.focus.reading;
     let value = if app.focus.heard {
         ui.ctx().accesskit_node_builder(id, |node| {
@@ -63,7 +63,7 @@ pub fn access(app: &LoopcraftApp, ui: &Ui, id: egui::Id, tell: impl FnOnce(&mut 
 /// tree, so their names say only what they are within it ("Volume" in the group "Kick, channel 1").
 /// `salt` tells it from its siblings; `name` runs only while a screen reader is listening. The
 /// group lays nothing out: `ui` goes on where it was, and automation ids are the controls' own.
-pub fn group(app: &LoopcraftApp, ui: &mut Ui, salt: egui::Id, rect: Rect, name: impl FnOnce() -> String) -> Ui {
+pub fn group(app: &JamApp, ui: &mut Ui, salt: egui::Id, rect: Rect, name: impl FnOnce() -> String) -> Ui {
     let group = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect));
     // The tree knows a `Ui` by its unique id.
     access(app, &group, group.unique_id(), |node| {
@@ -103,17 +103,17 @@ where
 
 /// A tool window as all of them are: a fixed size, a title bar with a close button, kept on the
 /// workspace, starting `at`. Returns whether it stays open: its close button closes it, and so
-/// does Escape while it is the window in front ([`LoopcraftApp::escaped`]). On a workspace too
+/// does Escape while it is the window in front ([`JamApp::escaped`]). On a workspace too
 /// small for it (a large interface scale, a small app window) its body scrolls.
 pub fn window(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ctx: &egui::Context,
     id: egui::Id,
     title: &str,
     at: Pos2,
     workspace: Rect,
     frame: egui::Frame,
-    body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
+    body: impl FnOnce(&mut JamApp, &mut Ui),
 ) -> bool {
     let mut open = true;
     app.focus.window(id);
@@ -147,7 +147,7 @@ pub fn window(
 /// A read-out that is no control: registered as `id` so that agents find it, and told to
 /// assistive technology as a line of text, `name` and the `value` it shows. `hint` says what it
 /// measures.
-pub fn readout(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, name: &str, value: &str, hint: &str) {
+pub fn readout(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, name: &str, value: &str, hint: &str) {
     let resp = hit(app, ui, id, rect, Sense::hover(), hint);
     access(app, ui, resp.id, |node| {
         // (Text that is no control's name is a label, and a label's text is its value.)
@@ -161,7 +161,7 @@ pub fn readout(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, name: &str
 /// A hint that names the shortcut of the command `id` as the user has it bound: `Undo (Ctrl+Z)`,
 /// or the label alone when the command has none.
 pub fn shortcut_hint(label: &str, id: &str) -> String {
-    match loopcraft_engine::prefs::shortcut_of(id).as_str() {
+    match jam_engine::prefs::shortcut_of(id).as_str() {
         "" => label.to_string(),
         shortcut => format!("{label} ({shortcut})"),
     }
@@ -169,14 +169,14 @@ pub fn shortcut_hint(label: &str, id: &str) -> String {
 
 /// An entry of an open menu that agents can click as `<menu>.<item>`; choosing it closes the
 /// menu. Greyed out unless `enabled`.
-pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
+pub fn menu_item(app: &mut JamApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
     let label = crate::i18n::tr(label);
     menu_entry(app, ui, menu, item, label, MenuRow::new(label), enabled)
 }
 
 /// [`menu_item`] for an entry that is more than its label (a shortcut, a tick, lettering of its
 /// own): `row` is drawn as it comes, and `label` is what the keyboard finds it by.
-pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, row: MenuRow<'_>, enabled: bool) -> bool {
+pub fn menu_entry(app: &mut JamApp, ui: &mut Ui, menu: &str, item: &str, label: &str, row: MenuRow<'_>, enabled: bool) -> bool {
     let label = crate::i18n::tr(label);
     let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
@@ -198,7 +198,7 @@ pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, l
 /// (`ScrollArea::show_rows`): a [`menu_item`] whose keyboard the list moves itself
 /// ([`focus::Menu::Row`]). Lay it out under an id of the row's own (`Ui::push_id`), so that it
 /// keeps the keyboard as the list scrolls. Returns its response.
-pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str) -> Response {
+pub fn list_item(app: &mut JamApp, ui: &mut Ui, menu: &str, item: &str, label: &str) -> Response {
     let row = menu_row(ui, MenuRow::new(label), Sense::click());
     app.register_in(ui, &format!("{menu}.{item}"), row.rect);
     access(app, ui, row.id, |node| node.set_role(Role::MenuItem));
@@ -211,7 +211,7 @@ pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 
 /// The entry `entry` of an open menu opens a submenu (it is what [`sub_menu`] gave back there):
 /// registers it as `id`, and tells the keyboard of it.
-pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
+pub fn submenu(app: &mut JamApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     let label = crate::i18n::tr(label);
     app.register_in(ui, id, entry.rect);
     app.focus.entry(entry, label, focus::Menu::Sub);
@@ -339,8 +339,8 @@ pub fn menu_header(ui: &mut Ui, text: &str) {
 /// in [`menu_scroll`] with the entries above it, so that a long list can be reached. Returns the `plugin` that
 /// `plugin.addInstalled` takes for the one clicked: its format, path and id, which still name it
 /// if a scan replaces the list in between.
-pub fn installed_instruments(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str) -> Option<serde_json::Value> {
-    let offered: Vec<_> = loopcraft_engine::hosting::offered().into_iter().filter(|(_, f)| f.instrument).collect();
+pub fn installed_instruments(app: &mut JamApp, ui: &mut Ui, menu: &str) -> Option<serde_json::Value> {
+    let offered: Vec<_> = jam_engine::hosting::offered().into_iter().filter(|(_, f)| f.instrument).collect();
     if offered.is_empty() {
         return None;
     }
@@ -399,7 +399,7 @@ pub const SWATCHES: [Rgb; 12] = [
 
 /// The "Color…" entry of the right-click menu `menu`: a grid of the [`SWATCHES`] (`<menu>.color<n>`)
 /// with a dot on the `current` one. Returns the one picked, as the `#rrggbb` the commands take.
-pub fn color_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, current: Rgb, hint: &str) -> Option<String> {
+pub fn color_menu(app: &mut JamApp, ui: &mut Ui, menu: &str, current: Rgb, hint: &str) -> Option<String> {
     let mut picked = None;
     let entry = sub_menu(ui, "Color…", |ui| {
         let (grid, _) = ui.allocate_exact_size(vec2(6.0 * 24.0 - 4.0, 2.0 * 24.0 - 4.0), Sense::hover());
@@ -518,7 +518,7 @@ pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
 /// (from the middle when its default is the middle, as a pan's is), round a disc with a pointer.
 /// Returns the new value while dragged; double-click resets.
 /// Mouse-wheel delta for tweaking a normalised parameter (`0..=1`), respecting user preferences.
-pub(crate) fn wheel_tweak(app: &LoopcraftApp, ui: &Ui, resp: &Response, value: f32) -> Option<f32> {
+pub(crate) fn wheel_tweak(app: &JamApp, ui: &Ui, resp: &Response, value: f32) -> Option<f32> {
     if !resp.hovered() || resp.dragged() {
         return None;
     }
@@ -535,13 +535,13 @@ pub(crate) fn wheel_tweak(app: &LoopcraftApp, ui: &Ui, resp: &Response, value: f
     Some((value + step).clamp(0.0, 1.0))
 }
 
-pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
+pub fn knob(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
     knob_with_direction::<true>(app, ui, id, rect, value, default, hint)
 }
 
 /// The direction of rotation affects the pointer and its drag; slider actions use the value's own scale.
 pub fn knob_with_direction<const CLOCKWISE_INCREASES: bool>(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ui: &Ui,
     id: &str,
     rect: Rect,
@@ -625,7 +625,7 @@ fn lamp_near(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level
 }
 
 /// A small on/off light. Returns the click response.
-pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint: &str) -> Response {
+pub fn led(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint: &str) -> Response {
     // The lamp is small; what answers to the pointer around it is not.
     let resp = hit(app, ui, id, rect.expand2(((egui::Vec2::splat(MIN_HIT) - rect.size()) / 2.0).max(egui::Vec2::ZERO)), Sense::click(), hint);
     access(app, ui, resp.id, |node| {
@@ -689,7 +689,7 @@ pub enum Icon {
     Search,
 }
 
-pub use loopcraft_engine::views::Tool;
+pub use jam_engine::views::Tool;
 
 /// The glyph of an editor's tool.
 pub fn tool_icon(tool: Tool) -> Icon {
@@ -747,7 +747,7 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
 /// the press. Escape calls it off: it sweeps no more, but holds the press until it is let go. One
 /// sweep at a time: a press while one is held waits for it to be let go in the same frame, or is
 /// let be. A frame its editor is not shown in, or the window losing focus, lets it go. (A frame
-/// carries no more than one release: `LoopcraftApp::pace_input`.)
+/// carries no more than one release: `JamApp::pace_input`.)
 #[derive(Clone, Default)]
 pub struct Sweep {
     held: Option<Held>,
@@ -1340,7 +1340,7 @@ pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color3
 }
 
 /// A toolbar button with an icon (two thirds of the key's height): a key that lights when `active`.
-pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
+pub fn icon_button(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), active);
@@ -1364,7 +1364,7 @@ fn bare_face(p: &egui::Painter, rect: Rect, resp: &Response, active: bool) -> f3
 
 /// A key that is its glyph alone until the pointer comes to it (a face shows) or it is on (it
 /// lights): the keys of a capsule and of a window's title bar.
-pub fn bare_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
+pub fn bare_button(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     let near = bare_face(p, rect, &resp, active);
@@ -1377,7 +1377,7 @@ pub fn bare_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
 
 /// A key in an editor's tool strip with its glyph (when it has one; the caller paints a caption),
 /// lit while `active`.
-pub fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, glyph: Option<Icon>, active: bool, hint: &str) -> Response {
+pub fn strip_button(app: &mut JamApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, glyph: Option<Icon>, active: bool, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     // The strip's keys are their glyphs until the pointer comes or they light.
     let near = bare_face(p, rect, &resp, active);
@@ -1393,7 +1393,7 @@ pub fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str
 }
 
 /// A push button with a caption, lit when `active`. Returns whether it was clicked.
-pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, caption: &str, active: bool, hint: &str) -> bool {
+pub fn text_button(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, caption: &str, active: bool, hint: &str) -> bool {
     let caption = crate::i18n::tr(caption);
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
@@ -1412,7 +1412,7 @@ pub fn caret(p: &egui::Painter, centre: Pos2, color: Color32) {
 
 /// A drop-down showing `shown`: a click lists `options` with the `current` one marked, and the
 /// one picked is returned. Each entry registers as `<id>.<n>`.
-pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, options: &[&str], current: Option<usize>, hint: &str) -> Option<usize> {
+pub fn dropdown(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, shown: &str, options: &[&str], current: Option<usize>, hint: &str) -> Option<usize> {
     let shown = crate::i18n::tr(shown);
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
@@ -1444,7 +1444,7 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
 
 /// A thin scroll bar in `rail` (lying down when it is wider than tall): the thumb is the `page` on
 /// screen, `at` into the `total`. Returns where dragging the thumb or clicking the rail puts `at`.
-pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rail: Rect, at: f32, page: f32, total: f32, hint: &str) -> Option<f32> {
+pub fn scrollbar(app: &mut JamApp, ui: &Ui, p: &egui::Painter, id: &str, rail: Rect, at: f32, page: f32, total: f32, hint: &str) -> Option<f32> {
     let resp = hit(app, ui, id, rail, Sense::click_and_drag(), hint);
     let lying = rail.width() > rail.height();
     let (from, len) = if lying { (rail.left(), rail.width().max(1.0)) } else { (rail.top(), rail.height().max(1.0)) };
@@ -1491,7 +1491,7 @@ pub const LINE: f32 = 24.0;
 
 /// A scrolling list of `count` lines in `area`; `line` paints the nth into its rect. Only the
 /// lines on screen are laid out.
-pub fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: usize, mut line: impl FnMut(&mut LoopcraftApp, &Ui, usize, Rect)) {
+pub fn list(app: &mut JamApp, ui: &mut Ui, id: &str, area: Rect, count: usize, mut line: impl FnMut(&mut JamApp, &Ui, usize, Rect)) {
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
     ui.set_clip_rect(area);
     ui.spacing_mut().item_spacing.y = 0.0;

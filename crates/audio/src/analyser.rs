@@ -5,7 +5,7 @@
 
 use std::f32::consts::TAU;
 
-use loopcraft_dsp::Fft;
+use jam_dsp::Fft;
 
 /// Samples per transform: bins of about 21 Hz at 44.1 kHz.
 pub(crate) const SIZE: usize = 2048;
@@ -41,9 +41,9 @@ impl Analyser {
         &self.levels
     }
 
-    /// Lets levels that have fallen away be nothing ([`loopcraft_dsp::settle`]).
+    /// Lets levels that have fallen away be nothing ([`jam_dsp::settle`]).
     pub fn settle(&mut self, floor: f32) -> bool {
-        loopcraft_dsp::settle(&mut self.levels, floor)
+        jam_dsp::settle(&mut self.levels, floor)
     }
 
     /// Takes in the next sample. A level rises at once and falls back by `smoothing` (0..1).

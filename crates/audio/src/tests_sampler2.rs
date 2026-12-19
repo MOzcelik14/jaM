@@ -6,7 +6,7 @@
 
 use std::f32::consts::TAU;
 
-use loopcraft_project::{Channel, Plugin, PluginKind, sampler as sm};
+use jam_project::{Channel, Plugin, PluginKind, sampler as sm};
 
 use super::bench::{looping, solo};
 use super::tests::biggest_step;

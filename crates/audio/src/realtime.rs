@@ -19,7 +19,7 @@
 
 use std::sync::{Arc, Mutex, TryLockError};
 
-use loopcraft_project::{Bars, ClipSource, EffectSlot, Plugin, PluginKind, Project, Target};
+use jam_project::{Bars, ClipSource, EffectSlot, Plugin, PluginKind, Project, Target};
 
 use crate::fx::{FxChain, kinds};
 use crate::more::Envelope;

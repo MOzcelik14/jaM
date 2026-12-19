@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use loopcraft_project::Project;
+use jam_project::Project;
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, no_history};
@@ -36,18 +36,16 @@ pub fn set_data_dir(dir: PathBuf) {
 
 /// Where the recovery copy lives: the folder given to [`set_data_dir`], else the platform's
 /// per-user data folder.
-/// LoopCraft's per-user data folder.
+/// jaM.'s per-user data folder.
 pub(crate) fn data_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     DATA_DIR
         .with(|data| data.clone())
         // A test never touches the real user folder, nor another test's.
         .or_else(scope::folder)
-        .or_else(|| var("LOCALAPPDATA").map(|d| d.join("LoopCraft")))
-        .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("loopcraft")))
-        .or_else(|| {
-            var("HOME").map(|h| if cfg!(target_os = "macos") { h.join("Library/Application Support/LoopCraft") } else { h.join(".local/share/loopcraft") })
-        })
+        .or_else(|| var("LOCALAPPDATA").map(|d| d.join("jaM.")))
+        .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("jam")))
+        .or_else(|| var("HOME").map(|h| if cfg!(target_os = "macos") { h.join("Library/Application Support/jaM.") } else { h.join(".local/share/jam") }))
 }
 
 fn path() -> Option<PathBuf> {

@@ -31,12 +31,12 @@ jobs:
       - name: Build release binary
         env:
           CRAFT_I18N_REQUIRED: "1"
-        run: cargo build --release -p loopcraft
+        run: cargo build --release -p jam
       - name: Package tarball
         run: |
           VER="${GITHUB_REF_NAME#v}"
           mkdir -p dist/stage
-          cp target/release/loopcraft dist/stage/jam
+          cp target/release/jam dist/stage/jam
           chmod +x dist/stage/jam
           tar -czf "dist/jam-${VER}-linux-x86_64.tar.gz" -C dist/stage jam
       - uses: actions/upload-artifact@v4
@@ -54,13 +54,13 @@ jobs:
       - name: Build release binary
         env:
           CRAFT_I18N_REQUIRED: "1"
-        run: cargo build --release -p loopcraft
+        run: cargo build --release -p jam
       - name: Package zip
         shell: pwsh
         run: |
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
-          Copy-Item target/release/loopcraft.exe dist/stage/jam.exe
+          Copy-Item target/release/jam.exe dist/stage/jam.exe
           Compress-Archive -Path dist/stage/jam.exe -DestinationPath "dist/jam-${ver}-windows-x86_64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:

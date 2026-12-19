@@ -3,19 +3,19 @@
 //! clock do, and what goes to the MIDI output port.
 //!
 //! What is linked, what waits for a controller and which switches are on is the engine's to say
-//! (`loopcraft_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
+//! (`jam_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
-use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
-use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
+use jam_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
+use jam_midi::sync::{Cue, Follower, Rate, SyncMessage};
+use jam_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
 use crate::theme as t;
 use crate::widgets::{self, LINE};
-use crate::{LoopcraftApp, piano};
+use crate::{JamApp, piano};
 
 const PAD: f32 = 12.0;
 const REMOTE: egui::Vec2 = vec2(400.0, 270.0);
@@ -82,7 +82,7 @@ fn spans(project: &Project, song: bool, pattern: usize) -> Vec<Span> {
     out
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// MIDI output, once a frame: with Options ▸ Enable MIDI output the notes that the playing
     /// pattern or song starts and ends go to the output port, each channel on the MIDI channel of
     /// its place in the rack. The output host is told where the transport is ([`Cue`]) and times
@@ -155,7 +155,7 @@ impl LoopcraftApp {
 
 /// The controllers that moved on the MIDI inputs this frame, each where it stands by now: with
 /// remote control on, a linked one moves its parameter, and one that was waited for is linked.
-pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
+pub(crate) fn moved(app: &mut JamApp, controls: &[MidiControl]) {
     if !app.session.controllers.switches.midi_remote {
         return;
     }
@@ -185,7 +185,7 @@ pub(crate) struct Route {
 }
 
 impl Routing {
-    pub(crate) fn new(app: &LoopcraftApp) -> Self {
+    pub(crate) fn new(app: &JamApp) -> Self {
         Routing { controllers: app.session.controllers.clone(), links: app.session.project.controllers.clone(), learned: 0 }
     }
 
@@ -209,7 +209,7 @@ impl Routing {
 
 /// What an external clock sent: with Follow external MIDI clock on the transport starts, stops and
 /// moves where it says, and takes the tempo worked out from when its clocks came.
-pub(crate) fn clocked(app: &mut LoopcraftApp, message: SyncMessage, micros: u64) {
+pub(crate) fn clocked(app: &mut JamApp, message: SyncMessage, micros: u64) {
     if !app.session.controllers.switches.midi_clock_in {
         // Switched on again, the tempo is worked out afresh and answered.
         app.controllers.follower = Follower::default();
@@ -229,7 +229,7 @@ pub(crate) fn clocked(app: &mut LoopcraftApp, message: SyncMessage, micros: u64)
 }
 
 /// Says in the hint bar what the controllers are waited for, and what the one that came now moves.
-fn announce(app: &mut LoopcraftApp) {
+fn announce(app: &mut JamApp) {
     let session = &app.session;
     let waiting = session.controllers.learning.len();
     let before = std::mem::replace(&mut app.controllers.waiting, waiting);
@@ -246,18 +246,18 @@ fn announce(app: &mut LoopcraftApp) {
 
 /// A tool window as the others are: a fixed size, a title bar with a close button, somewhere to start.
 fn window(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ctx: &egui::Context,
     title: &str,
     at: egui::Pos2,
     workspace: Rect,
     frame: egui::Frame,
-    body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
+    body: impl FnOnce(&mut JamApp, &mut Ui),
 ) -> bool {
     widgets::window(app, ctx, egui::Id::unique(("controllers", title)), title, at, workspace, frame, body)
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     announce(app);
     if app.session.view.remote_control && !window(app, ctx, "Remote control", workspace.min + vec2(60.0, 60.0), workspace, frame, remote) {
         app.session.view.remote_control = false;
@@ -294,7 +294,7 @@ fn well(ui: &mut Ui, size: egui::Vec2) -> Rect {
 
 /// The links, each with the controller, what it moves and a button to remove it; above them the
 /// two switches and what is waiting for a controller.
-fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
+fn remote(app: &mut JamApp, ui: &mut Ui) {
     let area = well(ui, REMOTE);
     let (switches, rest) = area.split_top_bottom_at_y(area.top() + LINE);
     let (state, list) = rest.split_top_bottom_at_y(rest.top() + LINE + 4.0);
@@ -356,7 +356,7 @@ fn force(rect: Rect, at: Option<egui::Pos2>) -> f32 {
 }
 
 /// The pads and the keys. Returns the note the pointer holds and how hard it was pressed.
-fn touch(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(u8, f32)> {
+fn touch(app: &mut JamApp, ui: &mut Ui) -> Option<(u8, f32)> {
     let side = 4.0 * PAD_SIZE + 3.0 * GAP;
     let white_keys = f32::from(OCTAVES) * 7.0;
     let area = well(ui, vec2(side + white_keys * WHITE_W + PAD + 2.0 * (PAD + 8.0), side + 2.0 * (PAD + 8.0)));
@@ -364,7 +364,7 @@ fn touch(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(u8, f32)> {
     let mut pressed = None;
     // A key or pad: registered, and noted when the pointer is on it. A click that came and went
     // within one frame still plays.
-    let mut key = |app: &mut LoopcraftApp, id: String, rect: Rect, note: u8| {
+    let mut key = |app: &mut JamApp, id: String, rect: Rect, note: u8| {
         let hint = format!("{}: plays the selected channel, harder the lower you press", piano::key_name(note));
         let resp = widgets::hit(app, ui, &id, rect, Sense::click(), &hint);
         if resp.is_pointer_button_down_on() || resp.clicked() {
@@ -418,11 +418,11 @@ mod tests {
     use std::collections::BTreeSet;
     use std::rc::Rc;
 
-    use loopcraft_engine::Session;
-    use loopcraft_project::{ControllerLink, PITCH_BEND, PPQ, Target};
+    use jam_engine::Session;
+    use jam_project::{ControllerLink, PITCH_BEND, PPQ, Target};
     use serde_json::Value;
 
-    use loopcraft_midi::sync::{CLOCK, CONTINUE, Master, START, STOP};
+    use jam_midi::sync::{CLOCK, CONTINUE, Master, START, STOP};
 
     use super::*;
     use crate::Transport;
@@ -489,12 +489,12 @@ mod tests {
     #[test]
     fn a_controller_is_learned_from_the_midi_input_and_moves_its_parameter() {
         let feed = Feed::default();
-        let mut app = LoopcraftApp::new(Session::default()).with_midi_input(Box::new(feed.clone()));
-        let turn = |app: &mut LoopcraftApp, messages: &[[u8; 3]]| {
+        let mut app = JamApp::new(Session::default()).with_midi_input(Box::new(feed.clone()));
+        let turn = |app: &mut JamApp, messages: &[[u8; 3]]| {
             feed.0.borrow_mut().extend_from_slice(messages);
             app.midi_input();
         };
-        let volume = |app: &LoopcraftApp| app.session.project.channels[0].volume;
+        let volume = |app: &JamApp| app.session.project.channels[0].volume;
         let was = volume(&app);
 
         // Remote control is off: a controller is not heard, and a note still plays.
@@ -521,7 +521,7 @@ mod tests {
         app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
         turn(&mut app, &[[0xE2, 0x7F, 0x7F]]);
         assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo });
-        assert_eq!(app.session.project.tempo, loopcraft_project::TEMPO_RANGE.1);
+        assert_eq!(app.session.project.tempo, jam_project::TEMPO_RANGE.1);
         turn(&mut app, &[[0xB1, 7, 127]]);
         assert_eq!(volume(&app), 0.0, "controller 7 on another MIDI channel is not the linked one");
 
@@ -533,7 +533,7 @@ mod tests {
 
     /// The audio device plays `frames` (at 48 kHz, as the output's clock moves on) and the next
     /// frame of the app sends its MIDI.
-    fn advance(app: &mut LoopcraftApp, sent: &Sent, frames: usize) {
+    fn advance(app: &mut JamApp, sent: &Sent, frames: usize) {
         let (playing, tick) = app.session.with_renderer(|r| {
             r.render(&mut vec![0.0; frames * 2]);
             (r.playing, r.pos_ticks())
@@ -557,8 +557,8 @@ mod tests {
     #[test]
     fn the_midi_output_gets_the_clock_and_each_note_of_the_playing_pattern_once() {
         let sent = Sent::default();
-        let mut app = LoopcraftApp::new(Session::default()).with_midi_output(Box::new(sent.clone()));
-        let run = |app: &mut LoopcraftApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
+        let mut app = JamApp::new(Session::default()).with_midi_output(Box::new(sent.clone()));
+        let run = |app: &mut JamApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
         // 120 BPM at 48 kHz: 250 frames a tick, a quarter note every half second, a bar in two.
         run(&mut app, "transport.tempo", json!({"bpm": 120}));
         run(&mut app, "note.add", json!({"channel": 0, "start": 0, "key": 60, "len": 24, "vel": 1.0}));
@@ -629,8 +629,8 @@ mod tests {
 
     #[test]
     fn an_external_clock_starts_the_transport_and_sets_the_tempo() {
-        let mut app = LoopcraftApp::new(Session::default());
-        let clock = |app: &mut LoopcraftApp, from: u64, n: u64| {
+        let mut app = JamApp::new(Session::default());
+        let clock = |app: &mut JamApp, from: u64, n: u64| {
             for i in 0..n {
                 clocked(app, SyncMessage::Clock, from + i * 1_000_000 / 56);
             }
@@ -654,21 +654,21 @@ mod tests {
     fn the_touch_controller_plays_and_records_through_the_selected_channel() {
         let mut session = Session::default();
         session.view.browser = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
         h.state_mut().exec("view.touchController", json!({}));
         h.state_mut().exec("view.remoteControl", json!({}));
         h.state_mut().exec("controller.link", json!({"target": {"type": "tempo"}, "cc": 1}));
         h.run_steps(3);
-        let place = |h: &egui_kittest::Harness<'_, LoopcraftApp>, id: &str| {
+        let place = |h: &egui_kittest::Harness<'_, JamApp>, id: &str| {
             h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1
         };
-        let button = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, at: egui::Pos2, pressed: bool| {
+        let button = |h: &mut egui_kittest::Harness<'_, JamApp>, at: egui::Pos2, pressed: bool| {
             h.event(egui::Event::PointerMoved(at));
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run_steps(3);
         };
-        let voices = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.state().session.with_renderer(|r| r.voice_count());
+        let voices = |h: &egui_kittest::Harness<'_, JamApp>| h.state().session.with_renderer(|r| r.voice_count());
 
         // A pad sounds while it is held, harder the lower it is pressed; step edit writes it down.
         h.state_mut().exec("options.stepEdit", json!({}));

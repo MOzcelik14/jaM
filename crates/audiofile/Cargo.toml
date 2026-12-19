@@ -1,6 +1,6 @@
 [package]
-name = "loopcraft-audiofile"
-description = "LoopCraft audio file I/O: decode WAV/AIFF/FLAC/MP3/Ogg/AAC/M4A/ALAC/CAF/MKV/WebM, encode WAV/FLAC/MP3/Ogg Vorbis (via craft-libs)"
+name = "jam-audiofile"
+description = "jaM. audio file I/O: decode WAV/AIFF/FLAC/MP3/Ogg/AAC/M4A/ALAC/CAF/MKV/WebM, encode WAV/FLAC/MP3/Ogg Vorbis (via craft-libs)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-loopcraft-dsp = { workspace = true }
+jam-dsp = { workspace = true }
 # Encoding delegates to craft-libs (WAV, AIFF, FLAC, MP3).
 craft-audio = { workspace = true }
 # SoundFont 2 parsing delegates to craft-sf2.

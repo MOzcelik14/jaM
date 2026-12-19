@@ -17,12 +17,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::{library, presets, userpresets};
-use loopcraft_project::{PluginKind, Project};
+use jam_engine::{library, presets, userpresets};
+use jam_project::{PluginKind, Project};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{DragPayload, LoopcraftApp, widgets};
+use crate::{DragPayload, JamApp, widgets};
 
 /// The tabs: the name in their ids, what assistive technology calls them, their glyphs and hints.
 const TABS: [(&str, &str, widgets::Icon, &str); 5] = [
@@ -188,7 +188,7 @@ struct Basis {
     listed: u64,
     tab: usize,
     closed: Vec<&'static str>,
-    theme: loopcraft_engine::Theme,
+    theme: jam_engine::Theme,
 }
 
 /// The files one search found. The walk through the folders is made once, when the query or the
@@ -369,7 +369,7 @@ fn channel_for(path: &str, kind: &str) -> Value {
     json!({"kind": plugin.id(), "sample": path, "name": Path::new(path).file_stem().and_then(|stem| stem.to_str())})
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// Takes the file at `path` into the project by its kind (`library::kind_of`), opened in the
     /// browser or dropped on the window: a project opens, a MIDI file opens its import dialog, a
     /// SoundFont gets a player channel and audio a sampler.
@@ -569,7 +569,7 @@ impl Tree {
 
 /// The Favourites tab: the files starred, then the instruments, effects, presets and automation clips, in the
 /// order they were starred, each as the other tabs show it.
-fn starred(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Vec<String>) -> Vec<Node> {
+fn starred(app: &mut JamApp, st: &mut State, favorites: &[String], roots: Vec<String>) -> Vec<Node> {
     let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed: Vec::new(), tags: library::tags(), filter: st.filter.clone() };
     for path in favorites {
         tree.file("favorite", 0, file_name(path), path, library::kind_of(Path::new(path)));
@@ -597,7 +597,7 @@ fn starred(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: 
 }
 
 /// The files a search for `query` (trimmed, in lower case) finds in the folders `roots`.
-fn find(app: &mut LoopcraftApp, query: &str, roots: Vec<String>) -> Found {
+fn find(app: &mut JamApp, query: &str, roots: Vec<String>) -> Found {
     let reply = app.exec("browser.search", json!({"query": query, "limit": MAX_FOUND})).unwrap_or_default();
     let (files, truncated) = (entries(&reply["matches"]), reply["truncated"] == true);
     Found { query: query.to_string(), roots, files, truncated }
@@ -609,7 +609,7 @@ fn file_name(path: &str) -> &str {
 
 /// The tree for the open tab: built when what it shows changes, not every frame. A search asks
 /// the engine as it goes, so its tree is built each time.
-fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec<Node>> {
+fn tree(app: &mut JamApp, st: &mut State, favorites: &[String]) -> Arc<Vec<Node>> {
     let roots = library::folders();
     let (tab, closed) = (app.browser_tab, app.browser_closed.clone());
     if !st.query.trim().is_empty() {
@@ -621,7 +621,7 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec
         selected: [session.pattern, session.channel, session.insert],
         editing: session.view.automation.clip,
         history: session.history(),
-        prefs: loopcraft_engine::prefs::revision(),
+        prefs: jam_engine::prefs::revision(),
         favorites: favorites.to_vec(),
         items: library::favorite_items(),
         tags: library::tags(),
@@ -643,7 +643,7 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec
 
 /// Builds the tree for the tab `tab` with the sections `closed` closed; with a search on or tags
 /// chosen, only what matches.
-fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Vec<String>, tab: usize, closed: Vec<&'static str>) -> Vec<Node> {
+fn build(app: &mut JamApp, st: &mut State, favorites: &[String], roots: Vec<String>, tab: usize, closed: Vec<&'static str>) -> Vec<Node> {
     if tab == FAVOURITES {
         return starred(app, st, favorites, roots);
     }
@@ -724,7 +724,7 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
         ] {
             let (icon, tint) = look(generators);
             if tree.folder(key, 1, title, tint) {
-                for kind in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator() == generators) {
+                for kind in jam_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator() == generators) {
                     let params = json!({"kind": kind.id()});
                     let name = crate::workspace::kind_label(kind);
                     tree.leaf(format!("browser.plugin.{}", kind.id()), 2, icon, &name, tint, false, Kind::Run { command, params, menu });
@@ -796,7 +796,7 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
 /// down a pixel while pressed; `cursor` rings the row the keyboard is on and `star` marks a
 /// favourite. A row that can be starred shows its star under the pointer, to click
 /// (`<row>.star`).
-fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: bool, hint: &str) -> egui::Response {
+fn row(app: &mut JamApp, ui: &mut Ui, node: &Node, cursor: bool, star: bool, hint: &str) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let payload = node.payload();
     let sense = match node.kind {
@@ -848,7 +848,7 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
 /// starred has Add to (or Remove from) favourites, and every row that is a thing has Tags, a
 /// submenu that ticks the user's tags on it (`<id>.menu.tags.<tag>`) and makes new ones
 /// (`<id>.menu.tags.new`).
-fn menu(app: &mut LoopcraftApp, resp: &egui::Response, node: &Node, favorite: bool, tags: &BTreeMap<String, Vec<String>>) -> Option<&'static str> {
+fn menu(app: &mut JamApp, resp: &egui::Response, node: &Node, favorite: bool, tags: &BTreeMap<String, Vec<String>>) -> Option<&'static str> {
     let star: &[&str] = match node.star() {
         Some(_) if favorite => &[UNSTAR],
         Some(_) => &[STAR],
@@ -911,7 +911,7 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, node: &Node, favorite: bo
 /// Opens the system file manager on a file, selected where the platform can do that.
 pub(crate) fn reveal(path: &str) -> std::io::Result<()> {
     // A test's state is its own, and the desktop is not part of it: nothing opens there.
-    if loopcraft_engine::scope::isolated() {
+    if jam_engine::scope::isolated() {
         return Ok(());
     }
     let (program, args) = if cfg!(windows) {
@@ -931,7 +931,7 @@ pub(crate) fn reveal(path: &str) -> std::io::Result<()> {
 }
 
 /// Reads a folder into the tree and reports whether its listing was truncated. An unreadable folder closes.
-fn list(app: &mut LoopcraftApp, path: &str) -> bool {
+fn list(app: &mut JamApp, path: &str) -> bool {
     let Some(listed) = app.exec("browser.list", json!({"path": path})) else {
         app.browser_listing.edit().remove(path);
         return false;
@@ -975,7 +975,7 @@ fn neighbours(listed: &mut Vec<Entry>, target: &Path) {
 /// Opens the folder `path` is in, in the Files tree: the search and the tags are cleared, the
 /// folders from the added one down to it are read, and the file is selected and brought into view.
 /// A file gone, or no longer in any added folder, leaves the browser as it is and says so.
-fn browse(app: &mut LoopcraftApp, st: &mut State, path: &str) {
+fn browse(app: &mut JamApp, st: &mut State, path: &str) {
     let target = Path::new(path);
     let mut dir = library::folders().into_iter().filter(|root| target.starts_with(root)).max_by_key(|root| Path::new(root).components().count());
     if let Some(rest) = dir.as_ref().and_then(|root| target.strip_prefix(root).ok())
@@ -1038,7 +1038,7 @@ fn browse(app: &mut LoopcraftApp, st: &mut State, path: &str) {
 
 /// Auditions an audio or MIDI file and keeps what it said about itself for the hint bar: a MIDI
 /// file what it holds (tracks, notes, length, tempo), an audio file its decode.
-fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
+fn preview(app: &mut JamApp, st: &mut State, path: &str) {
     st.info = app.exec("browser.preview", json!({"path": path})).map(|info| {
         if let Some(summary) = info["summary"].as_str() {
             return (path.to_string(), summary.to_string());
@@ -1052,7 +1052,7 @@ fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
     });
 }
 
-fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act) {
+fn file(app: &mut JamApp, st: &mut State, path: &str, kind: &str, act: Act) {
     match act {
         Act::Open | Act::Menu("Add as new channel" | "Import" | "Open") => {
             app.exec("browser.stopPreview", json!({}));
@@ -1073,7 +1073,7 @@ fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act
 }
 
 /// Does to a row what a click, a key or its menu asked for.
-fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
+fn apply(app: &mut JamApp, st: &mut State, node: &Node, act: Act) {
     // Whether a folder that is `open` should be after `act`.
     let wanted = |open: bool| match act {
         Act::Expand => true,
@@ -1133,7 +1133,7 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
 
 /// The search field, in the well `well` of the footer: typing narrows the tree, Esc or the cross
 /// clears it. Returns whether it has the keyboard.
-fn search(app: &mut LoopcraftApp, ui: &mut Ui, well: Rect, st: &mut State, hovered: bool) -> bool {
+fn search(app: &mut JamApp, ui: &mut Ui, well: Rect, st: &mut State, hovered: bool) -> bool {
     let id = egui::Id::unique("browser.search");
     let p = ui.painter().clone();
     widgets::sunken(&p, well, 1.0, t::INSET_DARK());
@@ -1246,7 +1246,7 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 /// The panel about the file selected, in `panel`: its title, date, size and path (the path wraps).
-fn about(app: &mut LoopcraftApp, ui: &Ui, panel: Rect, st: &mut State, path: &str) {
+fn about(app: &mut JamApp, ui: &Ui, panel: Rect, st: &mut State, path: &str) {
     if st.about.as_ref().is_none_or(|(of, ..)| of != path) {
         let meta = std::fs::metadata(path).ok();
         let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
@@ -1270,7 +1270,7 @@ fn about(app: &mut LoopcraftApp, ui: &Ui, panel: Rect, st: &mut State, path: &st
 
 /// The options key's menu (`browser.options.menu.<item>`): which tab shows, Collapse all, Back,
 /// Add a folder and Clear the tags. Returns what was chosen.
-fn options(app: &mut LoopcraftApp, ui: &mut Ui, st: &State) -> Option<&'static str> {
+fn options(app: &mut JamApp, ui: &mut Ui, st: &State) -> Option<&'static str> {
     let menu = "browser.options.menu";
     let mut chosen = None;
     widgets::menu_header(ui, "Show");
@@ -1293,7 +1293,7 @@ fn options(app: &mut LoopcraftApp, ui: &mut Ui, st: &State) -> Option<&'static s
     chosen
 }
 
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
+pub fn show(app: &mut JamApp, ui: &mut Ui, rect: Rect) {
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, t::BROWSER());
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
@@ -1526,9 +1526,9 @@ mod tests {
 
     #[test]
     fn the_tree_that_is_kept_follows_what_it_shows() {
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| JamApp::new(jam_engine::Session::default()));
         // The rows of the tree as the last frame kept it: (id, whether it is the current one).
-        let rows = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>| {
+        let rows = |h: &mut egui_kittest::Harness<'_, JamApp>| {
             h.run_steps(2);
             let kept = h.ctx.data(|d| d.get_temp::<State>(State::id())).and_then(|st| st.tree).expect("a tree is kept between frames");
             kept.1.iter().map(|node| (node.id.clone(), node.current)).collect::<Vec<_>>()
@@ -1561,10 +1561,10 @@ mod tests {
     #[test]
     fn search_takes_the_keyboard_and_the_arrows_walk_the_rows() {
         // On the tiled desk, where the rack, the mixer and the playlist are all in sight to drop onto.
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         crate::rig::tiled(&mut session);
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(session));
-        let state = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.ctx.data(|d| d.get_temp::<State>(State::id())).unwrap_or_default();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| JamApp::new(session));
+        let state = |h: &egui_kittest::Harness<'_, JamApp>| h.ctx.data(|d| d.get_temp::<State>(State::id())).unwrap_or_default();
         h.run_steps(3);
 
         // Typing in the search field narrows the tree and plays nothing on the typing keyboard.
@@ -1601,7 +1601,7 @@ mod tests {
         }
 
         // A SoundFont in an added folder: its menu has no preview, and opening it adds a channel that plays it.
-        let dir = std::env::temp_dir().join(format!("loopcraft-ui-browser-sf2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-ui-browser-sf2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Keys.sf2"), b"RIFF").unwrap();
         // A tenth of a second of 16-bit mono, for the drags further down.
@@ -1619,7 +1619,7 @@ mod tests {
         h.state_mut().browser_tab = 3;
         h.run_steps(3);
         // A click on the row whose id ends in `tail`.
-        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, tail: &str, button: egui::PointerButton| {
+        let click = |h: &mut egui_kittest::Harness<'_, JamApp>, tail: &str, button: egui::PointerButton| {
             let at = h.state().widgets.iter().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'")).1.center();
             h.event(egui::Event::PointerMoved(at));
             for pressed in [true, false] {
@@ -1642,14 +1642,14 @@ mod tests {
         let project = &h.state().session.project;
         let added = project.channels.last().unwrap();
         assert_eq!(project.channels.len(), channels + 1);
-        assert_eq!((added.name.as_str(), added.plugin.kind), ("Keys", loopcraft_project::PluginKind::SoundFont));
+        assert_eq!((added.name.as_str(), added.plugin.kind), ("Keys", jam_project::PluginKind::SoundFont));
         assert!(added.plugin.sample.ends_with("Keys.sf2"), "{}", added.plugin.sample);
 
         // Rows drag out of the browser. The press, the way there a frame at a time, and the release.
-        let rect = |h: &egui_kittest::Harness<'_, LoopcraftApp>, tail: &str| {
+        let rect = |h: &egui_kittest::Harness<'_, JamApp>, tail: &str| {
             h.state().widgets.iter().rev().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no control '…{tail}'")).1
         };
-        let drag = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, tail: &str, onto: &str, off_centre: egui::Vec2| {
+        let drag = |h: &mut egui_kittest::Harness<'_, JamApp>, tail: &str, onto: &str, off_centre: egui::Vec2| {
             let (from, to) = (rect(h, tail).center(), rect(h, onto).center() + off_centre);
             h.event(egui::Event::PointerMoved(from));
             h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -1663,7 +1663,7 @@ mod tests {
             h.run_steps(3);
             assert!(h.state().drag.is_none());
         };
-        let names = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.state().session.project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let names = |h: &egui_kittest::Harness<'_, JamApp>| h.state().session.project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
         // An audio file let go between the second and third rows is a new sampler channel there.
         drag(&mut h, "Boom.wav", "rack.1.name", vec2(0.0, 14.0));
         assert_eq!(names(&h), ["Kick", "Clap", "Boom", "Hat", "Snare", "Keys"]);
@@ -1683,7 +1683,7 @@ mod tests {
         let project = h.state().session.project.clone();
         let (clip, take) = (project.clips.last().unwrap(), project.channels.last().unwrap());
         assert_eq!((project.channels.len(), take.name.as_str(), clip.track, clip.start), (9, "Boom", 2, 192));
-        assert_eq!(clip.source, loopcraft_project::ClipSource::Audio { channel: take.id });
+        assert_eq!(clip.source, jam_project::ClipSource::Audio { channel: take.id });
         // Outside any panel that takes it, a drag does nothing.
         drag(&mut h, "Boom.wav", "browser.search", egui::Vec2::ZERO);
         assert_eq!(h.state().session.project.channels.len(), 9);
@@ -1695,7 +1695,7 @@ mod tests {
         drag(&mut h, "browser.pattern0", "playlist.track4.name", vec2(ruler.left() + 4.1 * beat - track.center().x, 0.0));
         let project = h.state().session.project.clone();
         let clip = project.clips.last().unwrap();
-        assert_eq!((clip.track, clip.start, &clip.source), (4, 384, &loopcraft_project::ClipSource::Pattern { index: 0 }));
+        assert_eq!((clip.track, clip.start, &clip.source), (4, 384, &jam_project::ClipSource::Pattern { index: 0 }));
         drag(&mut h, "browser.plugin.reverb", "mixer.2.volume", egui::Vec2::ZERO);
         let project = h.state().session.project.clone();
         assert_eq!(project.mixer[2].effects.iter().map(|fx| fx.plugin.kind).collect::<Vec<_>>(), [PluginKind::Reverb]);
@@ -1715,7 +1715,7 @@ mod tests {
     #[test]
     fn automation_clips_are_listed_searched_starred_and_dragged_onto_the_playlist() {
         crate::rig::scratch_data();
-        let mut session = loopcraft_engine::Session::default();
+        let mut session = jam_engine::Session::default();
         session.execute("automation.add", &json!({"target": {"type": "insert-volume", "insert": 2}, "name": "Fade in"})).unwrap();
         let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
         assert!(rig.has("browser.folder.automation") && rig.has("browser.automation0"));
@@ -1745,7 +1745,7 @@ mod tests {
         let project = rig.app().session.project.clone();
         let clip = project.clips.last().unwrap();
         assert_eq!(project.clips.len(), clips + 1);
-        assert_eq!((clip.track, clip.start, &clip.source), (4, 384, &loopcraft_project::ClipSource::Automation { index: 0 }));
+        assert_eq!((clip.track, clip.start, &clip.source), (4, 384, &jam_project::ClipSource::Automation { index: 0 }));
         assert_eq!(rig.app().session.history().0.len(), steps + 1);
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.clips.len(), clips);
@@ -1753,7 +1753,7 @@ mod tests {
         rig.send("ui.drag", json!({"from": "browser.automation0", "to": "playlist.track3.name"}));
         let project = rig.app().session.project.clone();
         let clip = project.clips.last().unwrap();
-        assert_eq!((project.clips.len(), clip.track, clip.start, &clip.source), (clips + 1, 3, 0, &loopcraft_project::ClipSource::Automation { index: 0 }));
+        assert_eq!((project.clips.len(), clip.track, clip.start, &clip.source), (clips + 1, 3, 0, &jam_project::ClipSource::Automation { index: 0 }));
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.clips.len(), clips);
         // Anywhere on a track's header: below the name of a tall track, too.
@@ -1765,7 +1765,7 @@ mod tests {
         rig.send("ui.drag", json!({"from": "browser.automation0", "to": [below.x, below.y]}));
         let project = rig.app().session.project.clone();
         let clip = project.clips.last().unwrap();
-        assert_eq!((project.clips.len(), clip.track, &clip.source), (clips + 1, 5, &loopcraft_project::ClipSource::Automation { index: 0 }));
+        assert_eq!((project.clips.len(), clip.track, &clip.source), (clips + 1, 5, &jam_project::ClipSource::Automation { index: 0 }));
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.clips.len(), clips);
         // And in the strip between the header and the grid.
@@ -1812,7 +1812,7 @@ mod tests {
         }
         let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
         let (first, second, ride) = (text(drums.join("kick.wav")), text(acoustic.join("kick.wav")), text(acoustic.join("ride.wav")));
-        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let mut rig = crate::rig::Rig::with(jam_engine::Session::default(), 1.0 / 60.0);
         rig.run("browser.addFolder", json!({"path": text(root.clone())}));
         // Both kicks tagged and the tree narrowed to the tag, then searched for: two results, the nearer first.
         for kick in [&first, &second] {

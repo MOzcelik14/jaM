@@ -4,7 +4,7 @@
 
 use std::f64::consts::TAU;
 
-use loopcraft_project::{Channel, Clip, Plugin, PluginKind, osc3, sampler};
+use jam_project::{Channel, Clip, Plugin, PluginKind, osc3, sampler};
 
 use super::tests::{biggest_step, kit};
 use super::tests_realtime::{OFFLINE, PINNED, busy};

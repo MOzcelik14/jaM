@@ -1,4 +1,4 @@
-//! The LoopCraft command engine. A [`Session`] owns the project, its undo history, the audio
+//! The jaM. command engine. A [`Session`] owns the project, its undo history, the audio
 //! renderer and the serde view state. Every user-visible action is a registered [`Command`]; menus,
 //! shortcuts, the CLI, the control channel and MCP all dispatch the same commands by id through
 //! [`Session::execute`]. Nothing here depends on a UI toolkit.
@@ -6,10 +6,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use loopcraft_audio::{PlayMode, Renderer, SampleBank};
-pub use loopcraft_audio::{SPECTRUM_BINS, Snapshot};
-use loopcraft_dsp::{AudioBuffer, SoundFont};
-use loopcraft_project::{Plugin, PluginKind, Project};
+use jam_audio::{PlayMode, Renderer, SampleBank};
+pub use jam_audio::{SPECTRUM_BINS, Snapshot};
+use jam_dsp::{AudioBuffer, SoundFont};
+use jam_project::{Plugin, PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -116,10 +116,10 @@ pub const PROJECT_EXTENSION: &str = "loopproj";
 
 pub const LINKS: &[(&str, &str, &str)] = &[
     ("help.discord", "Join us on Discord", "https://discord.gg/artcraft"),
-    ("help.website", "LoopCraft website", "https://getartcraft.com/apps/loopcraft"),
+    ("help.website", "jaM. website", "https://getartcraft.com/apps/loopcraft"),
     ("help.artcraft", "ArtCraft", "https://getartcraft.com/"),
     ("help.apps", "All Crafting Apps", "https://getartcraft.com/apps"),
-    ("help.github", "LoopCraft on GitHub", "https://github.com/storytold/loopcraft"),
+    ("help.github", "jaM. on GitHub", "https://github.com/storytold/loopcraft"),
     ("help.index", "Help index", "https://github.com/storytold/loopcraft#readme"),
     ("help.whatsNew", "What's new", "https://github.com/storytold/loopcraft/releases"),
     ("help.tutorials", "Tutorials", "https://github.com/storytold/loopcraft/tree/main/docs/manual"),
@@ -371,13 +371,13 @@ pub struct Session {
     /// The revision the recovery copy holds.
     pub(crate) autosaved: Option<u64>,
     /// Notes cut or copied in the piano roll.
-    pub(crate) clipboard: Vec<loopcraft_project::Note>,
+    pub(crate) clipboard: Vec<jam_project::Note>,
     /// The steps of a channel rack row taken by `step.copyRow`.
-    pub(crate) steps: Vec<loopcraft_project::Note>,
+    pub(crate) steps: Vec<jam_project::Note>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
     /// The effect slot copied in the mixer.
-    pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
+    pub(crate) effect_clip: Option<jam_project::EffectSlot>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
     /// What scripts answered, and the macro being recorded (View ▸ Script output).
@@ -445,7 +445,7 @@ impl Session {
             log: std::collections::VecDeque::new(),
             scripts: scripts::Console::default(),
             rack_held: Held::default(),
-            render_limit: loopcraft_audio::MAX_RENDER_FRAMES,
+            render_limit: jam_audio::MAX_RENDER_FRAMES,
             keep_recent: false,
             jobs: jobs::Jobs::default(),
             editing: audiochain::Editing::default(),
@@ -539,7 +539,7 @@ impl Session {
 
     /// Seconds from the start of what plays (the pattern, or the song with its tempo automation) to `tick`.
     pub fn secs_at(&self, tick: f64) -> f64 {
-        if self.song_mode { loopcraft_audio::song_secs(&self.project, tick) } else { tick * loopcraft_audio::ticks_to_secs(&self.project, 1) }
+        if self.song_mode { jam_audio::song_secs(&self.project, tick) } else { tick * jam_audio::ticks_to_secs(&self.project, 1) }
     }
 
     /// Decodes every file a plugin plays (audio, a SoundFont for its player, a convolution
@@ -557,11 +557,11 @@ impl Session {
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
             let loaded = crate::read_file(path).map_err(|e| e.to_string()).and_then(|bytes| {
                 if font {
-                    loopcraft_audiofile::parse_sf2(&bytes).map(|parsed| self.add_soundfont(path, parsed))
+                    jam_audiofile::parse_sf2(&bytes).map(|parsed| self.add_soundfont(path, parsed))
                 } else {
                     // The markers a WAV file holds are where a Slicer in Markers mode cuts it.
-                    let markers = loopcraft_audiofile::wav_markers(&bytes);
-                    loopcraft_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_marked_sample(path, buf, markers))
+                    let markers = jam_audiofile::wav_markers(&bytes);
+                    jam_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_marked_sample(path, buf, markers))
                 }
                 .map_err(|e| e.to_string())
             });
@@ -582,8 +582,8 @@ impl Session {
         for path in plugins.iter().filter(|p| p.kind == PluginKind::Convolution).flat_map(Plugin::files) {
             let told = format!("{path}: ");
             let why = self.bank.get(path).and_then(|audio| {
-                loopcraft_audio::unplayable_impulse(audio)
-                    .or_else(|| loopcraft_audio::impulse_rate_problem(audio.sample_rate, rate).map(|why| format!("{why}; the synthesised space plays")))
+                jam_audio::unplayable_impulse(audio)
+                    .or_else(|| jam_audio::impulse_rate_problem(audio.sample_rate, rate).map(|why| format!("{why}; the synthesised space plays")))
             });
             if let Some(why) = why
                 && !problems.iter().any(|p| p.starts_with(&told))
@@ -604,7 +604,7 @@ impl Session {
     pub fn add_marked_sample(&mut self, name: &str, buf: AudioBuffer, mut markers: Vec<usize>) {
         let bank = Arc::make_mut(&mut self.bank);
         // The Slicer cuts at the transients: they are found here, once, not while notes play.
-        bank.onsets.insert(name.to_string(), loopcraft_dsp::onsets(&buf).into());
+        bank.onsets.insert(name.to_string(), jam_dsp::onsets(&buf).into());
         markers.sort_unstable();
         markers.dedup();
         if markers.is_empty() {
@@ -757,7 +757,7 @@ impl Session {
         // among tracks like it: an undo of the step disarms.
         if !Arc::ptr_eq(&before, &self.project)
             && *before == *self.project
-            && loopcraft_project::same_effects(&before, &self.project)
+            && jam_project::same_effects(&before, &self.project)
             && self.view.arrange.armed == armed
         {
             self.project = before.clone();
@@ -815,7 +815,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert, "inserts": self.inserts()},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": jam_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
             "controllers": &self.controllers,
             "view": &self.view,

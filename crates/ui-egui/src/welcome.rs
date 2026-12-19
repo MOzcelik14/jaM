@@ -10,11 +10,11 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use egui::{Align2, Key, Rect, Ui, pos2, vec2};
-use loopcraft_engine::{LINKS, prefs, songs, templates};
+use jam_engine::{LINKS, prefs, songs, templates};
 use serde_json::{Value, json};
 
 use crate::theme as t;
-use crate::{LoopcraftApp, pickers, settings, widgets};
+use crate::{JamApp, pickers, settings, widgets};
 
 const SIZE: egui::Vec2 = vec2(840.0, 420.0);
 const HEAD: f32 = 44.0;
@@ -87,7 +87,7 @@ fn hint(entry: &Entry) -> Cow<'static, str> {
 
 /// Does what the line stands for. The window has done its part once a project opens, or the
 /// question about unsaved work is up.
-fn go(app: &mut LoopcraftApp, ctx: &egui::Context, entry: &Entry) {
+fn go(app: &mut JamApp, ctx: &egui::Context, entry: &Entry) {
     let before = app.session.project.clone();
     match &entry.go {
         Go::Run(command, params) => app.invoke_with(command, params.clone()),
@@ -119,7 +119,7 @@ fn moved(at: (usize, usize), (across, down): (isize, isize), lens: [usize; 3]) -
     (column, at.1.saturating_add_signed(down).min(last))
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     if !app.session.view.welcome {
         return;
     }
@@ -146,7 +146,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 }
 
 /// Paints the window and returns the line that was clicked.
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, columns: &[Vec<Entry>; 3], at: (usize, usize)) -> Option<(usize, usize)> {
+fn body(app: &mut JamApp, ui: &mut Ui, columns: &[Vec<Entry>; 3], at: (usize, usize)) -> Option<(usize, usize)> {
     let area = pickers::well(ui, SIZE);
     let p = ui.painter().clone();
     p.text(area.left_top(), Align2::LEFT_TOP, "jaM.", t::display(26.0), t::ACCENT());
@@ -191,7 +191,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, columns: &[Vec<Entry>; 3], at: (usi
 
     let foot = Rect::from_min_max(pos2(area.left() + 6.0, area.bottom() - 20.0), area.max);
     let shown = json!({"show_welcome": prefs::welcome(false)});
-    settings::toggle(app, ui, "welcome.onStart", foot, "show_welcome", &shown, crate::i18n::tr("Show this window when LoopCraft starts without a project"));
+    settings::toggle(app, ui, "welcome.onStart", foot, "show_welcome", &shown, crate::i18n::tr("Show this window when jaM. starts without a project"));
     widgets::label(&p, foot.with_min_x(foot.left() + 28.0), crate::i18n::tr("Show welcome on start"), 12.0, t::TEXT());
     clicked
 }

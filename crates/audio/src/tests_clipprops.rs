@@ -1,5 +1,5 @@
 use super::*;
-use loopcraft_project::{AudioProps, Channel, Clip, Plugin, PluginKind};
+use jam_project::{AudioProps, Channel, Clip, Plugin, PluginKind};
 
 const RATE: usize = 8000;
 

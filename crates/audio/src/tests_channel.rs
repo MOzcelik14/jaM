@@ -2,7 +2,7 @@
 
 use super::channel::{Event, MAX_EVENTS, Played, Tone, cuts, expand, start};
 use super::*;
-use loopcraft_project::{Channel, ChannelSettings, EffectSlot, Note, Plugin, PluginKind, STEP, drum, sampler as sm};
+use jam_project::{Channel, ChannelSettings, EffectSlot, Note, Plugin, PluginKind, STEP, drum, sampler as sm};
 
 const SR: u32 = 24000;
 
@@ -233,7 +233,7 @@ fn hz(buf: &AudioBuffer, from: f64, to: f64) -> f64 {
 }
 
 fn near(hz: f64, key: u8) -> bool {
-    (hz / f64::from(loopcraft_dsp::note_hz(f32::from(key))) - 1.0).abs() < 0.01
+    (hz / f64::from(jam_dsp::note_hz(f32::from(key))) - 1.0).abs() < 0.01
 }
 
 #[test]
@@ -554,7 +554,7 @@ fn a_plucked_string_under_its_lowest_pitch_glides_in_from_the_pitch_heard_before
         went += (string(&r).unwrap().0 - before.0).rem_euclid(before.1);
     }
     let start = went / 10.0 * SR as f32 / string(&r).unwrap().2;
-    assert!((start / loopcraft_dsp::note_hz(96.0) - 1.0).abs() < 0.01, "at C7: {start} Hz");
+    assert!((start / jam_dsp::note_hz(96.0) - 1.0).abs() < 0.01, "at C7: {start} Hz");
     assert!(heard.channels[0].iter().any(|s| *s != 0.0), "and heard");
 }
 
@@ -698,7 +698,7 @@ fn a_legato_note_that_starts_in_place_of_a_voice_that_ran_out_cuts_off_its_cut_g
     // of a block of 1000 or 250 frames) or just after, legato, after the sample has run out,
     // starts a voice of its own, and cuts the tone off there, whatever the size of the blocks.
     // The controller lets go of the tone there too.
-    use loopcraft_project::envelope_controller as ev;
+    use jam_project::envelope_controller as ev;
     for start in [48, 49] {
         let (p, bank) = short_sample(SR / 5, 50.0, vec![]);
         let mut sampled = Channel { volume: 0.0, ..p.channels.into_iter().next().unwrap_or_default() };
@@ -734,7 +734,7 @@ fn a_legato_note_whose_voice_a_restarted_note_cut_off_starts_its_own() {
     // a legato note of the tone's at that frame (its voice fading out), or a few milliseconds
     // later, finds no voice held and starts one of its own, in any size of block. The controller
     // holds on through that note.
-    use loopcraft_project::envelope_controller as ev;
+    use jam_project::envelope_controller as ev;
     for start in [49, 50] {
         let (p, bank) = short_sample(SR / 5, 50.0, vec![]);
         let mut sampled = Channel { volume: 0.0, ..p.channels.into_iter().next().unwrap_or_default() };
@@ -942,7 +942,7 @@ fn a_portamento_note_glides_in_from_where_the_note_before_it_got_to() {
     )]);
     let out = render(&p);
     let start = hz(&out, 0.502, 0.53);
-    let (low, high) = (loopcraft_dsp::note_hz(62.0), loopcraft_dsp::note_hz(66.0));
+    let (low, high) = (jam_dsp::note_hz(62.0), jam_dsp::note_hz(66.0));
     assert!(f64::from(low) < start && start < f64::from(high), "from where A4 was: {start} Hz");
 }
 

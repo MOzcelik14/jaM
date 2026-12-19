@@ -22,7 +22,7 @@
 //! all muted but the last.
 //!
 //! Rate. A take from an input at another rate than the output is resampled to the output's when
-//! it is kept (`loopcraft_dsp::resample`: a windowed sinc), so every file of a project plays
+//! it is kept (`jam_dsp::resample`: a windowed sinc), so every file of a project plays
 //! without being interpolated on the way. An output that came back at a higher rate during a long
 //! take may ask for more frames than a file is read back with: the take is kept at half that rate,
 //! or half again ([`kept_rate`]).
@@ -37,15 +37,15 @@
 //! memory while it runs; it is read back once when it is kept, cut and corrected as above, written
 //! as its own file, and the unfinished one goes. A cancelled take leaves no file; one that could
 //! not be kept for want of disk stays where it is, said so. A take is at most
-//! [`longest_take_secs`] long: what LoopCraft reads back of a file at the output's rate.
+//! [`longest_take_secs`] long: what jaM. reads back of a file at the output's rate.
 
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
-use loopcraft_audio::song_secs;
-use loopcraft_audiofile::{WavFormat, encode_wav, mark_wav, try_encode_wav};
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{ClipSource, Project, Tick, sampler};
+use jam_audio::song_secs;
+use jam_audiofile::{WavFormat, encode_wav, mark_wav, try_encode_wav};
+use jam_dsp::AudioBuffer;
+use jam_project::{ClipSource, Project, Tick, sampler};
 use serde_json::{Value, json};
 
 use crate::commands::{CORE, Command, cmd, flag, free_track, index, missing, no_history, num, path_of, tick};
@@ -116,18 +116,18 @@ pub struct Take {
     pub rate: u32,
 }
 
-/// The longest take, in seconds, at the output's `rate`: as long as a file LoopCraft reads back
+/// The longest take, in seconds, at the output's `rate`: as long as a file jaM. reads back
 /// whole is once it has been brought to that rate.
 pub fn longest_take_secs(rate: f32) -> f64 {
-    loopcraft_audiofile::MAX_FRAMES as f64 / f64::from(rate.max(1.0))
+    jam_audiofile::MAX_FRAMES as f64 / f64::from(rate.max(1.0))
 }
 
 /// The rate `frames` at `from` Hz are kept at when `wanted` is asked for (0: their own): halved
-/// until LoopCraft reads the file back ([`loopcraft_audiofile::MAX_FRAMES`]).
+/// until jaM. reads the file back ([`jam_audiofile::MAX_FRAMES`]).
 fn kept_rate(frames: usize, from: u32, wanted: u32) -> u32 {
     let mut rate = if wanted == 0 { from } else { wanted };
     let at = |rate: u32| (frames as u64).saturating_mul(u64::from(rate)) / u64::from(from.max(1));
-    while rate > 1 && at(rate) > loopcraft_audiofile::MAX_FRAMES as u64 {
+    while rate > 1 && at(rate) > jam_audiofile::MAX_FRAMES as u64 {
         rate /= 2;
     }
     rate
@@ -225,7 +225,7 @@ impl TakeFile {
         if wanted < interleaved.len() {
             self.out = None;
             self.trouble.get_or_insert_with(|| {
-                format!("the take reached {} minutes, the longest LoopCraft keeps: what came after was not recorded", (self.longest / 60.0) as u64)
+                format!("the take reached {} minutes, the longest jaM. keeps: what came after was not recorded", (self.longest / 60.0) as u64)
             });
         }
     }
@@ -527,7 +527,7 @@ impl Session {
             };
             let piece = AudioBuffer { sample_rate: audio.sample_rate, channels: piece };
             let rate = kept_rate(piece.frames(), piece.sample_rate, take.rate);
-            let kept = if rate == piece.sample_rate { piece } else { loopcraft_dsp::resample(&piece, rate) };
+            let kept = if rate == piece.sample_rate { piece } else { jam_dsp::resample(&piece, rate) };
             let path = self.keep_wav(&kept, |n| name.as_ref().map_or_else(|| format!("Take {n}.wav"), |name| format!("{name} take {n}.wav")))?;
             // Saves decoding it again, and replaces audio the bank may still hold under a reused name.
             self.add_sample(&path, kept);
@@ -553,7 +553,7 @@ impl Session {
     /// [`Session::keep_wav`] in `format`, with a cue point at each of `markers` (frames) in the
     /// file. Audio the encoder makes nothing of is an error, and no file.
     pub(crate) fn keep_marked_wav(&self, audio: &AudioBuffer, markers: &[usize], format: WavFormat, name: impl Fn(u32) -> String) -> Result<String> {
-        let unmade = |e: loopcraft_audiofile::Error| Error::Io(format!("the WAV file could not be made: {e}"));
+        let unmade = |e: jam_audiofile::Error| Error::Io(format!("the WAV file could not be made: {e}"));
         let wav = mark_wav(try_encode_wav(audio, format).map_err(unmade)?, markers).map_err(unmade)?;
         self.keep_bytes(&wav, name)
     }
@@ -588,13 +588,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{ClipSource, PluginKind};
+    use jam_project::{ClipSource, PluginKind};
 
     use super::*;
 
     /// A session whose project is "saved" in its own temporary folder.
     fn session(name: &str) -> (Session, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("loopcraft-recording-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-recording-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() }, dir)
     }
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!((audio.sample_rate, audio.frames(), file.trouble()), (48000, 1000, None));
         assert!(audio.channels[0].iter().zip(played.iter().step_by(2)).all(|(a, b)| a == b) && audio.channels[1][999] == played[1999]);
         // Any reader reads it as the WAV it is.
-        let decoded = loopcraft_audiofile::decode(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+        let decoded = jam_audiofile::decode(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
         assert_eq!(decoded.channels, audio.channels);
         drop(file);
         assert!(!path.exists(), "let go, it leaves nothing behind");
@@ -681,7 +681,7 @@ mod tests {
             let frames = (longest_take_secs(48000.0) * f64::from(from)) as usize;
             let rate = kept_rate(frames, from, wanted);
             let kept = frames as u64 * u64::from(rate) / u64::from(from);
-            assert!(rate >= 48000 && kept <= loopcraft_audiofile::MAX_FRAMES as u64, "{from} Hz for {wanted}: {rate}");
+            assert!(rate >= 48000 && kept <= jam_audiofile::MAX_FRAMES as u64, "{from} Hz for {wanted}: {rate}");
         }
     }
 
@@ -700,14 +700,14 @@ mod tests {
         assert_eq!(ch.plugin.get(sampler::ONE_SHOT), 0.0);
         assert_eq!(out["path"], ch.plugin.sample.as_str());
         let clip = s.project.clips.last().unwrap();
-        let second = (1.0 / loopcraft_audio::ticks_to_secs(&s.project, 1)).ceil() as u32;
+        let second = (1.0 / jam_audio::ticks_to_secs(&s.project, 1)).ceil() as u32;
         assert_eq!((clip.track, clip.start, clip.len), (1, 384, second), "on the first track with no clips, one second long");
         assert_eq!(clip.source, ClipSource::Audio { channel: ch.id });
 
         // The file holds the take, with the unplayable samples made safe.
         let file = dir.join("recordings").join("Take 1.wav");
         assert_eq!(file.to_str().unwrap(), ch.plugin.sample);
-        let disk = loopcraft_audiofile::decode(std::fs::read(&file).unwrap(), Some("wav")).unwrap();
+        let disk = jam_audiofile::decode(std::fs::read(&file).unwrap(), Some("wav")).unwrap();
         assert_eq!((disk.sample_rate, disk.channels.len(), disk.frames()), (48000, 2, 48000));
         audio.channels[0][10] = 0.0;
         audio.channels[1][10] = 1.0;
@@ -889,7 +889,7 @@ mod tests {
         let kept = s.sample(out["path"].as_str().unwrap()).unwrap().clone();
         let loudest = kept.channels[0].iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
         assert_eq!((kept.sample_rate, kept.frames(), loudest), (48000, (44100 - 441) * 160 / 147, 24000));
-        let disk = loopcraft_audiofile::decode(std::fs::read(out["path"].as_str().unwrap()).unwrap(), Some("wav")).unwrap();
+        let disk = jam_audiofile::decode(std::fs::read(out["path"].as_str().unwrap()).unwrap(), Some("wav")).unwrap();
         assert_eq!((disk.sample_rate, disk.frames()), (48000, kept.frames()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -901,7 +901,7 @@ mod tests {
 
     /// Each clip from `from` on: its start, whether it is muted, its length in frames and the frame of the take it begins with.
     fn takes(s: &Session, from: usize) -> Vec<(u32, bool, usize, usize)> {
-        let of = |clip: &loopcraft_project::Clip| {
+        let of = |clip: &jam_project::Clip| {
             let ClipSource::Audio { channel } = clip.source else { panic!("not audio") };
             let kept = s.sample(&s.project.channels.iter().find(|ch| ch.id == channel).unwrap().plugin.sample).unwrap();
             (clip.start, clip.muted, kept.frames(), (kept.channels[0][0] * 1e6).round() as usize)

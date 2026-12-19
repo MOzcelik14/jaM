@@ -22,8 +22,8 @@ pub mod vst3;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use loopcraft_audio::hosted::{self, Loader, Plugin};
-use loopcraft_project::{Format, Hosted};
+use jam_audio::hosted::{self, Loader, Plugin};
+use jam_project::{Format, Hosted};
 
 pub use editor::set_owner;
 

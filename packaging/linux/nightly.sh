@@ -13,23 +13,23 @@ done
 # shellcheck source=../nightly-common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../nightly-common.sh"
 nightly_init linux "$ARCH" x86_64-unknown-linux-gnu
-OUTPUT="$DIST/loopcraft-$VERSION-linux-x86_64-nightly.tar.gz"
+OUTPUT="$DIST/jam-$VERSION-linux-x86_64-nightly.tar.gz"
 [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || nightly_die 'refusing to replace an existing nightly archive'
 nightly_build_gui
 STAGE="$NIGHTLY_WORK/stage"
 mkdir -p "$STAGE"
-cp "$NIGHTLY_GUI" "$STAGE/loopcraft-bin"
-chmod 755 "$STAGE/loopcraft-bin"
+cp "$NIGHTLY_GUI" "$STAGE/jam-bin"
+chmod 755 "$STAGE/jam-bin"
 # An unpacked nightly starts through the canonical shared launcher template
 # (packaging/linux/nightly-launch.sh, rendered from craft-common-actions's
-# scripts/nightly-launcher.sh.in): `loopcraft` starts `loopcraft-bin` beside it on the
+# scripts/nightly-launcher.sh.in): `jam` starts `jam-bin` beside it on the
 # nightly-v1 profile under the Nightly package identity.
-install -m755 "$ROOT/packaging/linux/nightly-launch.sh" "$STAGE/loopcraft"
-cp "$ROOT/assets/app-icon/loopcraft-nightly.png" "$STAGE/loopcraft-nightly.png"
+install -m755 "$ROOT/packaging/linux/nightly-launch.sh" "$STAGE/jam"
+cp "$ROOT/assets/app-icon/jam-nightly.png" "$STAGE/jam-nightly.png"
 nightly_copy_notices "$STAGE"
 # The staged launcher must reach the built flavor, not just the binary it names.
-packed_version="$("$STAGE/loopcraft" --version)" || nightly_die 'the archive launcher could not start the built binary'
-[[ "$packed_version" == "LoopCraft $VERSION (nightly-v1)" ]] || nightly_die 'the archive launcher is not the prepared nightly identity'
+packed_version="$("$STAGE/jam" --version)" || nightly_die 'the archive launcher could not start the built binary'
+[[ "$packed_version" == "jaM. $VERSION (nightly-v1)" ]] || nightly_die 'the archive launcher is not the prepared nightly identity'
 # The private mktemp cwd is the helper authority root, not a CLI path parent.
 (cd "$NIGHTLY_WORK" && python3 "$ROOT/packaging/nightly-archive.py" linux stage archive.tar.gz)
 nightly_publish_archive "$NIGHTLY_WORK/archive.tar.gz" "$OUTPUT"

@@ -4,19 +4,19 @@
 //!
 //! What moves slowly (the LFO, the pitch, the filter's envelope and its coefficients) is worked
 //! out every [`CONTROL`] frames; the level the LFO sets is ramped between. The filters are the
-//! state-variable and the ladder filter of `loopcraft_dsp`; the envelope's exponential curve is
-//! that of [`loopcraft_dsp::Env`], with a hold added.
+//! state-variable and the ladder filter of `jam_dsp`; the envelope's exponential curve is
+//! that of [`jam_dsp::Env`], with a hold added.
 
 use std::f32::consts::TAU;
 
-use loopcraft_dsp::{Ladder, Svf, fract, pan_gains, svf_g};
-use loopcraft_project::{PPQ, Plugin, sampler as sm};
+use jam_dsp::{Ladder, Svf, fract, pan_gains, svf_g};
+use jam_project::{PPQ, Plugin, sampler as sm};
 
 use crate::{cutoff_hz, key_ratio};
 
 /// Frames between two updates of what moves slowly.
 const CONTROL: u8 = 16;
-/// The shortest attack, as [`loopcraft_dsp::Env`] has it: a note never starts on a step.
+/// The shortest attack, as [`jam_dsp::Env`] has it: a note never starts on a step.
 const MIN_ATTACK: f32 = 0.0005;
 /// The ladder filter rounds its input off: it is fed at half level and made up after.
 const LADDER_DRIVE: f32 = 0.5;
@@ -42,7 +42,7 @@ enum Stage {
 }
 
 /// An envelope: attack, hold, decay to the sustain level, release; the decay and the release
-/// exponential (as [`loopcraft_dsp::Env`]'s) or straight lines that arrive on time.
+/// exponential (as [`jam_dsp::Env`]'s) or straight lines that arrive on time.
 #[derive(Clone, Copy)]
 pub(crate) struct Stages {
     stage: Stage,

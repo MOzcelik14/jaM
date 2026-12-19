@@ -1,8 +1,8 @@
-//! Headless UI snapshot: runs the real [`LoopcraftApp`] without a window (egui_kittest + wgpu) and
+//! Headless UI snapshot: runs the real [`JamApp`] without a window (egui_kittest + wgpu) and
 //! writes PNGs, so agents can look at the UI at any time without stealing focus.
 //!
 //! ```text
-//! cargo run -p loopcraft-ui-egui --example snapshot -- [--out ui.png] [--size 1600x900] [--scale 1]
+//! cargo run -p jam-ui-egui --example snapshot -- [--out ui.png] [--size 1600x900] [--scale 1]
 //!     [--empty] [--pick path] [--script steps.jsonl | --step '<json>']... [--stdin]
 //! ```
 //!
@@ -25,14 +25,14 @@ use std::io::Write;
 use std::sync::mpsc;
 
 use egui_kittest::Harness;
-use loopcraft_engine::Session;
-use loopcraft_ui_egui::{ControlRequest, LoopcraftApp};
+use jam_engine::Session;
+use jam_ui_egui::{ControlRequest, JamApp};
 use serde_json::{Value, json};
 
 /// Frames run after each step: enough for queued pointer events (one per frame) to play back.
 const SETTLE_FRAMES: usize = 24;
 
-fn settle(h: &mut Harness<'_, LoopcraftApp>) {
+fn settle(h: &mut Harness<'_, JamApp>) {
     for _ in 0..SETTLE_FRAMES {
         // kittest doesn't call `raw_input_hook`; feed the app's synthetic input ourselves. A frame's
         // events go in together: queued one by one, the harness gives each a frame of its own,
@@ -43,7 +43,7 @@ fn settle(h: &mut Harness<'_, LoopcraftApp>) {
     }
 }
 
-fn snap(h: &mut Harness<'_, LoopcraftApp>, path: &str) -> Result<(), String> {
+fn snap(h: &mut Harness<'_, JamApp>, path: &str) -> Result<(), String> {
     let img = h.render()?;
     img.save(path).map_err(|e| format!("{path}: {e}"))?;
     println!("{}", json!({"snapshot": path, "width": img.width(), "height": img.height()}));
@@ -90,7 +90,7 @@ fn run() -> Result<(), String> {
     }
     let (tx, rx) = mpsc::channel::<ControlRequest>();
     let mut harness = Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).wgpu().build_eframe(move |_cc| {
-        let app = LoopcraftApp::new(session).with_control(rx).with_custom_chrome();
+        let app = JamApp::new(session).with_control(rx).with_custom_chrome();
         match pick {
             Some(path) => app.with_file_picker(Box::new(move |_| Some(path.clone()))),
             None => app,
@@ -132,8 +132,8 @@ fn run() -> Result<(), String> {
 
 fn main() {
     // Scripted runs never touch the user's preferences or recovery copy, nor each other's.
-    let data = std::env::temp_dir().join(format!("loopcraft-snapshot-{}", std::process::id()));
-    loopcraft_engine::autosave::set_data_dir(data.clone());
+    let data = std::env::temp_dir().join(format!("jam-snapshot-{}", std::process::id()));
+    jam_engine::autosave::set_data_dir(data.clone());
     let result = run();
     let _ = std::fs::remove_dir_all(data);
     if let Err(e) = result {

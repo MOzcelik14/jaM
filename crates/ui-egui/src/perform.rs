@@ -15,13 +15,13 @@
 use std::sync::Arc;
 
 use egui::{Align2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use loopcraft_engine::perform::{Grid, LaunchMode, Quantize};
-use loopcraft_project::Project;
+use jam_engine::perform::{Grid, LaunchMode, Quantize};
+use jam_project::Project;
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, focus, midi, pickers, playlist};
+use crate::{JamApp, focus, midi, pickers, playlist};
 
 const PAD: egui::Vec2 = vec2(96.0, 44.0);
 const GAP: f32 = 4.0;
@@ -32,7 +32,7 @@ const SCENE: f32 = 24.0;
 /// What a well puts around what it holds ([`pickers::well`]).
 const WELL: f32 = 40.0;
 
-pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub(crate) fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     if !app.session.perform.on {
         return;
     }
@@ -54,7 +54,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect,
 
 /// A note from a MIDI input on the pads' channel launches the pad it lands on ([`Grid::pad`]) and
 /// lets go of it. Whether the note was the pads': a keyboard plays the others.
-pub(crate) fn midi(app: &mut LoopcraftApp, note: midi::MidiNote) -> bool {
+pub(crate) fn midi(app: &mut JamApp, note: midi::MidiNote) -> bool {
     let perform = &app.session.perform;
     if !perform.on || perform.midi != Some(note.channel) {
         return false;
@@ -66,7 +66,7 @@ pub(crate) fn midi(app: &mut LoopcraftApp, note: midi::MidiNote) -> bool {
 }
 
 /// A key with a glyph and a caption beside it. Whether it was clicked.
-fn key(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, caption: &str, hint: &str) -> bool {
+fn key(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, caption: &str, hint: &str) -> bool {
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     widgets::button_face(p, rect, &resp, t::BUTTON(), false);
@@ -83,7 +83,7 @@ fn ring(p: &egui::Painter, center: egui::Pos2, radius: f32, along: f32, color: e
     p.add(Shape::line((0..=24).map(|i| center + vec2(turn(i).cos(), turn(i).sin()) * radius).collect(), Stroke::new(2.5, color)));
 }
 
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, project: &Project, grid: &Grid) -> Vec<(&'static str, Value)> {
+fn body(app: &mut JamApp, ui: &mut Ui, area: Rect, project: &Project, grid: &Grid) -> Vec<(&'static str, Value)> {
     let (p, perform, mut asked) = (ui.painter().clone(), app.session.perform.clone(), Vec::new());
     let (lanes, tick, now) = (app.heard.lanes.clone(), app.heard.tick, app.now);
 
@@ -244,8 +244,8 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, project: &Project, grid
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
-    use loopcraft_project::PPQ;
+    use jam_engine::Session;
+    use jam_project::PPQ;
 
     use super::*;
     use crate::rig::Rig;

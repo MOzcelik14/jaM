@@ -5,11 +5,11 @@
 //! that outgrows it kills this test, by that name. (Measured when this was written: making this
 //! app and drawing these frames takes some 70 KB.)
 
-use loopcraft_engine::{Session, prefs};
+use jam_engine::{Session, prefs};
 use serde_json::json;
 
 use crate::rig::{Rig, scratch_data};
-use crate::{LoopcraftApp, Panel, PluginTarget};
+use crate::{JamApp, Panel, PluginTarget};
 
 /// A quarter of the stack of the smallest main thread we run on.
 const STACK: usize = 256 * 1024;
@@ -20,10 +20,7 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         scratch_data();
         let mut session = Session::default();
         session.execute("file.openDemo", &json!({})).unwrap();
-        session.add_sample(
-            "tone.wav",
-            loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] },
-        );
+        session.add_sample("tone.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] });
         for kind in ["sampler", "slicer", "granular", "sound-font", "wavetable", "additive", "strings"] {
             session.execute("channel.add", &json!({"kind": kind, "sample": "tone.wav"})).unwrap();
         }
@@ -32,7 +29,7 @@ fn a_frame_with_every_window_open_fits_a_small_stack() {
         }
         session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8]]})).unwrap();
         let channels = session.project.channels.clone();
-        let mut rig = Rig::hosted(session, 0.25, LoopcraftApp::with_custom_chrome);
+        let mut rig = Rig::hosted(session, 0.25, JamApp::with_custom_chrome);
         let app = rig.h.state_mut();
         for (command, params) in [
             ("transport.mode", json!({"mode": "song"})),

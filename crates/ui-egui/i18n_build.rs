@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// Collects `locales/<locale>/loopcraft.tsv` (and `common.tsv`) from `dir`, returning the Rust source
+/// Collects `locales/<locale>/jam.tsv` (and `common.tsv`) from `dir`, returning the Rust source
 /// for `OUT_DIR/craft_i18n.rs`.
 pub fn collect(dir: Option<&Path>, required: bool) -> Result<String, String> {
     let mut source = String::from("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
@@ -46,7 +46,7 @@ pub fn collect(dir: Option<&Path>, required: bool) -> Result<String, String> {
 
     for path in paths {
         println!("cargo::rerun-if-changed={}", path.display());
-        let app = path.join("loopcraft.tsv");
+        let app = path.join("jam.tsv");
         if !app.is_file() {
             continue;
         }
@@ -76,7 +76,7 @@ pub fn collect(dir: Option<&Path>, required: bool) -> Result<String, String> {
             return collect(Some(&manifest), required);
         }
         if required {
-            return Err("no LoopCraft translation catalogs found".into());
+            return Err("no jaM. translation catalogs found".into());
         }
     }
 

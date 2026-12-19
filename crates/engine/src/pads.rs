@@ -8,8 +8,8 @@
 //! shortcut: a sampler one-shot has no envelope, so a pad's attack and decay stay behind when a
 //! kit is split into channels; carry them once the sampler shapes its one-shots too.
 
-use loopcraft_dsp::{db_to_gain, gain_to_db};
-use loopcraft_project::{Channel, Plugin, PluginKind, ROOT_KEY, drum_pads as dp, sampler};
+use jam_dsp::{db_to_gain, gain_to_db};
+use jam_project::{Channel, Plugin, PluginKind, ROOT_KEY, drum_pads as dp, sampler};
 use serde_json::{Map, Value, json};
 
 use crate::commands::{Command, channel_mut, cmd, flag, index, missing, num, path_of, rack_full, remove_channels, room_in_rack};
@@ -142,7 +142,7 @@ fn from_folder(s: &mut Session, p: &Value) -> Result<Value> {
     let io = |e: std::io::Error| Error::Io(format!("{path}: {e}"));
     let audio = |file: &std::path::PathBuf| {
         let ext = file.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-        file.is_file() && ext.is_some_and(|ext| loopcraft_audiofile::EXTENSIONS.contains(&ext.as_str()))
+        file.is_file() && ext.is_some_and(|ext| jam_audiofile::EXTENSIONS.contains(&ext.as_str()))
     };
     let mut files: Vec<String> = std::fs::read_dir(&path)
         .map_err(io)?
@@ -305,10 +305,10 @@ fn from_channels(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_audio::{PlayMode, render_offline};
-    use loopcraft_audiofile::{WavFormat, encode_wav};
-    use loopcraft_dsp::AudioBuffer;
-    use loopcraft_project::Project;
+    use jam_audio::{PlayMode, render_offline};
+    use jam_audiofile::{WavFormat, encode_wav};
+    use jam_dsp::AudioBuffer;
+    use jam_project::Project;
 
     use super::*;
 
@@ -335,7 +335,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("loopcraft-pads-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-pads-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

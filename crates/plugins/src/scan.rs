@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use loopcraft_engine::hosting::Found;
-use loopcraft_project::Format;
+use jam_engine::hosting::Found;
+use jam_project::Format;
 use serde::{Deserialize, Serialize};
 
 use crate::{clap, vst3};
@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_file_the_cache_saw_unchanged_is_not_looked_at_again() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-scan-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-scan-{}", std::process::id()));
         let plugins = dir.join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
         let file = plugins.join("keys.clap");

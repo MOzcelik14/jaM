@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{EffectSlot, Project, Tick};
+use jam_dsp::AudioBuffer;
+use jam_project::{EffectSlot, Project, Tick};
 
 use crate::fx::{FxChain, latency};
 use crate::more::Song;
@@ -308,7 +308,7 @@ impl Offline {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{Plugin, PluginKind, lofi, maximizer};
+    use jam_project::{Plugin, PluginKind, lofi, maximizer};
 
     use super::*;
 

@@ -9,11 +9,11 @@
 //! they work on ride along as a fixed parameter, and Apply runs the command as the playlist does.
 
 use egui::{Rect, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{Dialog, SHAPES};
+use jam_engine::pianoroll::{Dialog, SHAPES};
 use serde_json::{Map, Value, json};
 
 use crate::theme as t;
-use crate::{LoopcraftApp, piano, pickers, widgets};
+use crate::{JamApp, piano, pickers, widgets};
 
 /// The control a parameter gets.
 #[derive(Clone, Copy)]
@@ -254,7 +254,7 @@ fn stored(value: f64, step: f64) -> Value {
 
 /// Opens the dialog of the tool `id` on its defaults, with what `given` says of its parameters
 /// over them.
-pub(crate) fn open(app: &mut LoopcraftApp, id: &str, given: &Value) {
+pub(crate) fn open(app: &mut JamApp, id: &str, given: &Value) {
     let Some(tool) = tool(id) else { return };
     let start = |input: &Input| match *input {
         Input::Number(_, _, start, step) => stored(start, step),
@@ -267,7 +267,7 @@ pub(crate) fn open(app: &mut LoopcraftApp, id: &str, given: &Value) {
     app.session.view.piano.dialog = Some(Dialog { tool: id.to_string(), params });
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(shown) = app.session.view.piano.dialog.clone() else { return };
     let Some(tool) = tool(&shown.tool) else {
         app.session.view.piano.dialog = None;
@@ -301,7 +301,7 @@ fn on_clips(tool: &Tool) -> bool {
 
 /// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:
 /// `Some(true)` to apply, `Some(false)` to leave.
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &mut Map<String, Value>) -> Option<bool> {
+fn body(app: &mut JamApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &mut Map<String, Value>) -> Option<bool> {
     let mut y = area.top();
     for (key, caption, input) in tool.fields {
         if matches!(input, Input::Fixed) {
@@ -378,7 +378,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
 
 /// A row of buttons, one per choice (value, caption), the one `value` is on lit: a click sets
 /// it. Each registers as `<id>.<n>` and says in the hint bar what it sets `caption` to.
-fn pick(app: &mut LoopcraftApp, ui: &Ui, (id, caption): (&str, &str), rect: Rect, value: &mut Value, choices: &[(Value, String)], first: usize) {
+fn pick(app: &mut JamApp, ui: &Ui, (id, caption): (&str, &str), rect: Rect, value: &mut Value, choices: &[(Value, String)], first: usize) {
     let pitch = (rect.width() + 4.0) / choices.len().max(1) as f32;
     for (n, (choice, name)) in choices.iter().enumerate() {
         let at = Rect::from_min_size(rect.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, rect.height()));
@@ -402,7 +402,7 @@ fn lines(ctx: &egui::Context, input: &Input) -> usize {
 
 /// A number set into the dialog, to drag or to type (`<id>`), between a key that lowers it by a
 /// step and one that raises it (`<id>.less`, `<id>.more`). Returns what it was changed to.
-fn number(app: &mut LoopcraftApp, ui: &mut Ui, (id, caption): (&str, &str), rect: Rect, value: f64, (min, max, step): (f64, f64, f64)) -> Option<f64> {
+fn number(app: &mut JamApp, ui: &mut Ui, (id, caption): (&str, &str), rect: Rect, value: f64, (min, max, step): (f64, f64, f64)) -> Option<f64> {
     let well = rect.shrink2(vec2(KEY + 6.0, 0.0));
     widgets::sunken(ui.painter(), well, 3.0, t::INSET_DARK());
     let mut typed = value;
@@ -433,7 +433,7 @@ fn number(app: &mut LoopcraftApp, ui: &mut Ui, (id, caption): (&str, &str), rect
 mod tests {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
     use serde_json::json;
 
     use super::{Input, PROPS, PROPS_MANY, TOOLS};

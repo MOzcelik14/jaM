@@ -10,7 +10,7 @@
 //! to the frame: the block is cut there ([`Renderer::advance`]), what the clip before had started
 //! is let go there, and the next clip's first notes start there.
 
-use loopcraft_project::perform::{LaunchMode, Quantize};
+use jam_project::perform::{LaunchMode, Quantize};
 
 use crate::{PlayMode, Renderer};
 

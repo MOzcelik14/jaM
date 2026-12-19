@@ -7,12 +7,12 @@
 use std::collections::VecDeque;
 
 use egui::{Align2, Color32, Painter, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_project::MASTER_PITCH;
+use jam_project::MASTER_PITCH;
 use serde_json::json;
 
 use crate::i18n::{tr, trf};
 use crate::theme as t;
-use crate::{LoopcraftApp, widgets};
+use crate::{JamApp, widgets};
 
 /// The readings the graph keeps, one 2 px column each, and how far apart they are taken.
 pub const READINGS: usize = 30;
@@ -53,7 +53,7 @@ impl LoadMeter {
         if now - self.taken >= EVERY_SECS {
             self.taken = now;
             self.push(load);
-            self.memory = loopcraft_engine::memory_mb();
+            self.memory = jam_engine::memory_mb();
         }
     }
 
@@ -73,7 +73,7 @@ fn cents(cents: f32) -> String {
     if cents == 0.0 { tr("0 cents").into() } else { trf("{cents} cents", &[("cents", &format!("{cents:+.0}"))]) }
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// The master pitch knob, in the middle of `slot`: an octave either way from the middle,
     /// ticked along its travel. A double-click puts every note back at its own pitch.
     pub(crate) fn master_pitch(&mut self, ui: &Ui, slot: Rect) {
@@ -150,7 +150,7 @@ impl LoopcraftApp {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
     use serde_json::json;
 
     use super::*;

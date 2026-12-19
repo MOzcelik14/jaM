@@ -12,7 +12,7 @@ version_schema: semver
 release: 1
 section: sound
 priority: optional
-maintainer: ${LOOPCRAFT_MAINTAINER}
+maintainer: ${JAM_MAINTAINER}
 vendor: Learning Machines LLC
 homepage: https://getartcraft.com/apps/loopcraft
 license: MIT OR Apache-2.0
@@ -21,7 +21,7 @@ description: |-
   A step sequencer and piano roll for writing parts, a playlist for arranging
   them and a mixer with effects for finishing them; built-in synthesisers and a
   sampler; MIDI import and export; WAV export.
-  Includes loopcraft-cli, a headless renderer, command runner and MCP server.
+  Includes jam-cli, a headless renderer, command runner and MCP server.
 
 # The binaries link glibc, libgcc_s and ALSA (cpal) directly. Windowing (X11/Wayland, xkbcommon)
 # and the GPU (Vulkan, EGL/GL) are loaded at runtime with dlopen, so they aren't ELF NEEDED
@@ -83,8 +83,8 @@ contents:
     type: tree
   # Debian's zsh reads vendor-completions, not /usr/share/zsh/site-functions as Fedora's and
   # openSUSE's do (its debian/rules sets --enable-additional-fpath).
-  - src: /usr/share/zsh/site-functions/_loopcraft-cli
-    dst: /usr/share/zsh/vendor-completions/_loopcraft-cli
+  - src: /usr/share/zsh/site-functions/_jam-cli
+    dst: /usr/share/zsh/vendor-completions/_jam-cli
     type: symlink
     packager: deb
 

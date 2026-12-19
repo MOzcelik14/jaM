@@ -3,8 +3,8 @@
 //! project, the sound the renderer makes). `listen` stands in for the sound card.
 
 use egui::pos2;
-use loopcraft_engine::Session;
-use loopcraft_project::{ClipSource, Project, STEP};
+use jam_engine::Session;
+use jam_project::{ClipSource, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::rig::{Rig, sandbox};
@@ -312,8 +312,8 @@ pub(super) fn brightness(sound: &(Vec<f32>, f64), from: f64, len: f64) -> f32 {
 
 #[test]
 fn journey_3_mixing_routing_effects_presets_sidechain_and_automation() {
-    use loopcraft_engine::userpresets;
-    use loopcraft_project::PluginKind;
+    use jam_engine::userpresets;
+    use jam_project::PluginKind;
     let (mut rig, dir) = start("journey3", |_| {});
     for step in [0, 4, 8, 12] {
         rig.click(&format!("rack.0.step{step}"));
@@ -532,12 +532,7 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
         }
     }
     let set = audio(&rig, 0).audio;
-    assert_eq!(
-        (set.gain, set.curve_in, set.curve_out),
-        (-6.0, loopcraft_project::FadeCurve::SCurve, loopcraft_project::FadeCurve::SCurve),
-        "{}",
-        rig.app().status
-    );
+    assert_eq!((set.gain, set.curve_in, set.curve_out), (-6.0, jam_project::FadeCurve::SCurve, jam_project::FadeCurve::SCurve), "{}", rig.app().status);
     rig.double_click("playlist.clip0.gain");
 
     // A second clip of the sound (the menu's Duplicate), dragged back over the first, and Ctrl+F:
@@ -652,7 +647,7 @@ pub(super) fn taken(rig: &Rig) -> Vec<(u32, u8, u32)> {
 
 #[test]
 fn journey_5_recording_from_the_typing_keyboard() {
-    use loopcraft_engine::recopts::LeadIn;
+    use jam_engine::recopts::LeadIn;
     let (mut rig, dir) = start("journey5", |_| {});
     let options = |rig: &Rig| rig.app().session.record;
 
@@ -680,7 +675,7 @@ fn journey_5_recording_from_the_typing_keyboard() {
     for _ in 0..3 {
         rig.click("snap");
     }
-    assert!(options(&rig).step_edit && !options(&rig).precount && rig.app().session.view.snap == loopcraft_engine::views::Snap::Beat);
+    assert!(options(&rig).step_edit && !options(&rig).precount && rig.app().session.view.snap == jam_engine::views::Snap::Beat);
     for key in ["Z", "C", "Period", "B"] {
         rig.key(key);
     }
@@ -889,7 +884,7 @@ fn journey_6_the_keyboard_alone() {
 
     // Every dialog and tool window that has a key opens by it and closes by Escape, and the
     // transport keys work again at once: no window keeps the keyboard.
-    let open: [(&str, &str, fn(&loopcraft_engine::View) -> bool); 4] = [
+    let open: [(&str, &str, fn(&jam_engine::View) -> bool); 4] = [
         ("", "F8", |view| view.tools.picker.is_some()),
         ("ctrl", "F8", |view| view.tools.picker.is_some()),
         ("ctrl", "R", |view| view.export.is_some()),
@@ -1161,7 +1156,7 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
             rig.key("F7");
             rig.click("panel.playlist.tab");
             // The tool windows and dialogs, one at a time, each opened from its menu and closed by Escape.
-            let windows: [(&str, &str, fn(&loopcraft_engine::View) -> bool); 10] = [
+            let windows: [(&str, &str, fn(&jam_engine::View) -> bool); 10] = [
                 ("file", "", |view| view.export.is_some()),
                 ("options", "options.audio", |view| view.settings.is_some()),
                 ("options", "options.files", |view| view.workspace.is_some()),
@@ -1215,7 +1210,7 @@ fn tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale(
         // (As the app starts: with the browser taking its part of the window.)
         session.view.browser = true;
         let wave = (0..8000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect();
-        session.add_sample("pad.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave] });
+        session.add_sample("pad.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave] });
     });
     // An interface scale of 200% in a 1920×1080 window leaves half as many points to lay out in.
     let size = egui::vec2(960.0, 540.0);

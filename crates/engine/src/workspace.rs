@@ -6,13 +6,13 @@
 //! A backup is the project file as it was before a save replaced it, or a recovery copy autosave
 //! wrote of a project that has a file, kept in the backup folder under the project's name and the
 //! time that version was written. The engine has no clock: the time is the written file's own
-//! modification time, as the file system reports it. Only the backups LoopCraft lists as made for a
+//! modification time, as the file system reports it. Only the backups jaM. lists as made for a
 //! project file ([`MADE`]) count against its limit, so nothing else is ever removed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use loopcraft_project::{Clip, PluginKind, Project};
+use jam_project::{Clip, PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -200,7 +200,7 @@ fn window(s: &mut Session, p: &Value, window: Window) -> Result<Value> {
 
 // ---- files and backups ----
 
-/// LoopCraft's per-user data folder: preferences, the recovery copy, templates and backups.
+/// jaM.'s per-user data folder: preferences, the recovery copy, templates and backups.
 pub fn data_folder() -> Option<PathBuf> {
     autosave::data_dir()
 }
@@ -239,7 +239,7 @@ pub struct Backup {
     seq: u64,
 }
 
-/// A backup LoopCraft made, as listed in [`MADE`].
+/// A backup jaM. made, as listed in [`MADE`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Made {
     /// The project file it is a copy of ([`identity`]).
@@ -295,9 +295,9 @@ pub fn backups() -> Vec<Backup> {
     found
 }
 
-/// The list of the backups LoopCraft made, in the backup folder. Only those are ever removed, and
+/// The list of the backups jaM. made, in the backup folder. Only those are ever removed, and
 /// only while they are as they were made: a file saved there under the same name is someone's own.
-const MADE: &str = "loopcraft-backups.json";
+const MADE: &str = "jam-backups.json";
 
 /// One project file, however its path is spelled: the name the file system gives it.
 fn identity(path: &str) -> String {
@@ -353,7 +353,7 @@ pub(crate) fn keep_backup(path: &str, saved: Option<u64>, write: impl FnOnce(&Pa
     // is then never removed); a lock file would close that.
     let list = dir.join(MADE);
     let mut made: Vec<Made> = crate::read_file(&list).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    // What is gone, or no longer as it was made, is not LoopCraft's to remove.
+    // What is gone, or no longer as it was made, is not jaM.'s to remove.
     made.retain(|m| is_backup_name(&m.name) && print(&dir.join(&m.name)) == Some(m.print));
     let id = identity(path);
     let made_now = print(&dir.join(&name)).ok_or_else(|| format!("{name} went missing"))?;
@@ -406,7 +406,7 @@ fn restore(s: &mut Session, p: &Value) -> Result<Value> {
     let name = name.ok_or_else(|| Error::BadParam("'name' (a backup's file name: see file.backups) is required".into()))?;
     let path = backup_folder().map(|dir| dir.join(name)).filter(|path| path.is_file()).ok_or_else(|| Error::NotFound(format!("backup '{name}'")))?;
     let bytes = crate::read_file(&path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{name} is not a LoopCraft project: {e}")))?;
+    let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{name} is not a jaM. project: {e}")))?;
     let warnings = s.replace_project(project, None);
     // Untitled and unsaved: saving asks where to, so it cannot silently replace the file it is a copy of.
     s.dirty = true;

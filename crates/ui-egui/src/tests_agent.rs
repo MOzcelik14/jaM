@@ -3,12 +3,12 @@
 //! close and confirm, the view state `engine.inspect` shows, and recording against the harness clock.
 
 use egui::{Pos2, pos2};
-use loopcraft_engine::Session;
-use loopcraft_project::STEP;
+use jam_engine::Session;
+use jam_project::STEP;
 use serde_json::json;
 
 use crate::rig::{Rig, sandbox};
-use crate::{LoopcraftApp, PluginTarget, mixer};
+use crate::{JamApp, PluginTarget, mixer};
 
 /// The harness's own pace: a quarter of a second from one frame to the next.
 const PACE: f32 = 0.25;
@@ -92,7 +92,7 @@ fn a_double_click_does_what_the_hints_promise() {
 #[test]
 fn drawing_and_dragging_follow_the_visible_pitch_after_a_partial_row_scroll() {
     let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view = jam_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
     session.execute("note.add", &json!({"start": 96, "len": 48, "key": 72})).unwrap();
     session.view.floating.piano_roll = true;
     let mut rig = Rig::windows(session, PACE, |app| app);
@@ -118,9 +118,9 @@ fn drawing_and_dragging_follow_the_visible_pitch_after_a_partial_row_scroll() {
 #[test]
 fn a_double_click_opens_a_notes_properties_and_maximises_the_window() {
     let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    session.view = jam_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
     session.execute("note.add", &json!({"start": 96, "len": 96, "key": 72})).unwrap();
-    let mut rig = Rig::hosted(session, PACE, LoopcraftApp::with_custom_chrome);
+    let mut rig = Rig::hosted(session, PACE, JamApp::with_custom_chrome);
 
     // The view starts out a point a tick with key 84 in the top row.
     let (grid, row) = (rig.rect("piano.grid"), rig.app().session.view.piano.key_height);
@@ -201,7 +201,7 @@ fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
 fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
     let mut rig = rig(bare());
     // Each tool window, opened as its menu item opens it, alone: Escape closes it.
-    let closed: [(&str, fn(&loopcraft_engine::View) -> bool); 10] = [
+    let closed: [(&str, fn(&jam_engine::View) -> bool); 10] = [
         ("view.performanceMonitor", |v| !v.tools.performance),
         ("options.log", |v| !v.tools.log),
         ("view.remoteControl", |v| !v.remote_control),
@@ -243,7 +243,7 @@ fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
     assert!(rig.app().session.view.composer.riff.is_none() && !notes(&rig).is_empty());
 
     // And the export dialog exports: the host's file dialog is asked where to, and the file is written.
-    let file = std::env::temp_dir().join(format!("loopcraft-ui-enter-{}.wav", std::process::id()));
+    let file = std::env::temp_dir().join(format!("jam-ui-enter-{}.wav", std::process::id()));
     let path = file.to_string_lossy().into_owned();
     let mut rig = Rig::hosted(bare(), PACE, move |app| app.with_file_picker(Box::new(move |_| Some(path.clone()))));
     rig.run("channel.step", json!({"channel": 0, "step": 0}));
@@ -298,7 +298,7 @@ fn inspect_shows_the_snap_the_floating_windows_and_the_piano_rolls_switches() {
     }
     let after = view(&mut rig);
     assert_eq!((&after["snap"], &after["floating"]["mixer"], &after["floating"]["playlist"]), (&json!("step"), &json!(true), &json!(false)));
-    let (piano, scale) = (&after["piano"], loopcraft_engine::pianoroll::SCALES[0].0);
+    let (piano, scale) = (&after["piano"], jam_engine::pianoroll::SCALES[0].0);
     assert_eq!((&piano["tool"], &piano["scale"], &piano["root"], &piano["ghosts"]), (&json!("select"), &json!(scale), &json!(1), &json!(false)));
     // Dock all windows puts the mixer back; what the editors are set to stays.
     rig.run("view.arrange", json!({}));
@@ -324,7 +324,7 @@ fn a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead(
     rig.send("ui.drag", json!({"from": "browser.pattern0", "to": "playlist.track2.name"}));
     let project = rig.app().session.project.clone();
     let placed: Vec<_> = project.clips.iter().map(|clip| (clip.track, clip.start, clip.source.clone())).collect();
-    assert_eq!(placed, [(2, 768, loopcraft_project::ClipSource::Pattern { index: 0 })], "{}", rig.app().status);
+    assert_eq!(placed, [(2, 768, jam_project::ClipSource::Pattern { index: 0 })], "{}", rig.app().status);
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn a_pattern_or_a_midi_file_dropped_on_the_piano_roll_lands_on_the_grid_line_in_
     let dir = sandbox("pianodrop");
     std::fs::create_dir_all(&dir).unwrap();
     let mut session = Session::default();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    session.view = jam_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
     for start in [0, 96] {
         session.execute("note.add", &json!({"start": start, "key": 60 + start / 24, "len": 48})).unwrap();
     }
@@ -389,11 +389,11 @@ fn a_pattern_or_a_midi_file_dropped_on_the_piano_roll_lands_on_the_grid_line_in_
 fn what_the_piano_roll_turns_down_does_not_fall_through_to_a_mixer_behind_it() {
     crate::rig::scratch_data();
     let mut session = Session::default();
-    session.view = loopcraft_engine::View { channel_rack: false, playlist: false, mixer: true, piano_roll: true, ..session.view.clone() };
+    session.view = jam_engine::View { channel_rack: false, playlist: false, mixer: true, piano_roll: true, ..session.view.clone() };
     let mut rig = rig(session);
     // Windows: the mixer maximised, the piano roll floating in front of it.
     rig.run("view.layout", json!({"tiled": false}));
-    rig.h.state_mut().session.view.floating = loopcraft_engine::views::Floating { piano_roll: true, ..loopcraft_engine::views::Floating::default() };
+    rig.h.state_mut().session.view.floating = jam_engine::views::Floating { piano_roll: true, ..jam_engine::views::Floating::default() };
     rig.frames(2);
     rig.run("view.pianoRoll", json!({"open": true}));
     // The effects at the top of the Plugins tab, whatever else the plugin database lists.
@@ -430,7 +430,7 @@ fn what_the_piano_roll_turns_down_does_not_fall_through_to_a_mixer_behind_it() {
         let effects = &rig.app().session.project.mixer[*insert].effects;
         assert_eq!(
             (effects.len(), effects.last().map(|fx| fx.plugin.kind)),
-            (had + 1, Some(loopcraft_project::PluginKind::Reverb)),
+            (had + 1, Some(jam_project::PluginKind::Reverb)),
             "under {part}: {}",
             rig.app().status
         );
@@ -439,7 +439,7 @@ fn what_the_piano_roll_turns_down_does_not_fall_through_to_a_mixer_behind_it() {
 
 /// The transport's lead-in and place (to a thousandth of a tick), and whether Record is armed, as
 /// the app last saw them.
-fn transport(rig: &Rig) -> (bool, f64, loopcraft_engine::recopts::LeadIn, bool) {
+fn transport(rig: &Rig) -> (bool, f64, jam_engine::recopts::LeadIn, bool) {
     let app = rig.app();
     (app.transport.playing, (app.transport.tick * 1000.0).round() / 1000.0, app.lead, app.recording)
 }
@@ -467,7 +467,7 @@ fn the_harness_clock_moves_the_playhead_and_notes_are_recorded_against_it() {
 
     // Without a clock the song stands still; with it, a second is two beats.
     rig.run("transport.play", json!({}));
-    assert_eq!(transport(&rig), (true, 0.0, loopcraft_engine::recopts::LeadIn::None, false));
+    assert_eq!(transport(&rig), (true, 0.0, jam_engine::recopts::LeadIn::None, false));
     assert_eq!(advance(&mut rig, 1.0), 192.0);
     assert_eq!(transport(&rig).1, 192.0, "and the app follows");
     rig.run("transport.stop", json!({}));
@@ -491,7 +491,7 @@ fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
     session.execute("options.blendNotes", &json!({"on": false})).unwrap();
     session.execute("options.precount", &json!({"on": true})).unwrap();
     let mut rig = rig(session);
-    use loopcraft_engine::recopts::LeadIn;
+    use jam_engine::recopts::LeadIn;
 
     // One bar (two seconds) is counted in: the song waits at its start, and what is played is not kept.
     rig.run("transport.record", json!({}));
@@ -524,7 +524,7 @@ fn a_count_in_of_two_bars_in_three_four_waits_six_beats_and_keeps_nothing_played
     session.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
     session.execute("pattern.timeSignature", &json!({"name": "3/4"})).unwrap();
     let mut rig = rig(session);
-    use loopcraft_engine::recopts::LeadIn;
+    use jam_engine::recopts::LeadIn;
 
     // The count-in switch's right-click menu chooses the bars, and turns it on.
     let switch = rig.rect("options.precount").center();
@@ -559,7 +559,7 @@ fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     for _ in 0..3 {
         rig.click("snap");
     }
-    assert_eq!(rig.app().session.view.snap, loopcraft_engine::views::Snap::Beat);
+    assert_eq!(rig.app().session.view.snap, jam_engine::views::Snap::Beat);
     rig.key("Z");
     assert!(notes(&rig).is_empty(), "only with Record armed");
     rig.run("transport.record", json!({}));
@@ -579,8 +579,8 @@ fn choose(rig: &mut Rig, path: &[&str]) {
 
 #[test]
 fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_plugin_window() {
-    use loopcraft_engine::userpresets;
-    use loopcraft_project::PluginKind;
+    use jam_engine::userpresets;
+    use jam_project::PluginKind;
     let dir = sandbox("presets");
     let mut session = bare();
     session.execute("channel.add", &json!({"kind": "pluck"})).unwrap();
@@ -750,7 +750,7 @@ fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first(
     rig.click("menu.file.recent.1");
     assert!(rig.has("confirm.dontsave") && tempo(&rig) == 77.0);
     rig.click("confirm.dontsave");
-    assert_eq!((tempo(&rig), loopcraft_engine::prefs::recent_projects()), (100.0, vec![at("first.loopproj"), at("second.loopproj")]));
+    assert_eq!((tempo(&rig), jam_engine::prefs::recent_projects()), (100.0, vec![at("first.loopproj"), at("second.loopproj")]));
     // Save writes the open project first: the one chosen opens over saved work.
     dirty(&mut rig);
     choose(&mut rig, &["menu.file", "menu.file.sub.recent", "menu.file.recent.1"]);
@@ -772,20 +772,20 @@ fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first(
     std::fs::remove_file(at("first.loopproj")).unwrap();
     choose(&mut rig, &["menu.file", "menu.file.sub.recent", "menu.file.recent.1"]);
     assert!(rig.app().status.contains("taken off the list") && !rig.has("confirm.cancel"), "{}", rig.app().status);
-    assert_eq!(loopcraft_engine::prefs::recent_projects(), [at("second.loopproj")]);
+    assert_eq!(jam_engine::prefs::recent_projects(), [at("second.loopproj")]);
 
     // Settings > General has the switch that reopens the newest on start.
-    assert_eq!(loopcraft_engine::prefs::reopen(), None);
+    assert_eq!(jam_engine::prefs::reopen(), None);
     rig.run("options.general", json!({}));
     rig.click("settings.general.reopen");
-    assert_eq!(loopcraft_engine::prefs::reopen(), Some(at("second.loopproj")));
+    assert_eq!(jam_engine::prefs::reopen(), Some(at("second.loopproj")));
     rig.run("options.reset", json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Shows what `open` sets up, and adds to `gaps` the painted controls on screen that say nothing
 /// in the hint bar.
-fn hints(rig: &mut Rig, gaps: &mut Vec<String>, what: &str, open: impl FnOnce(&mut LoopcraftApp)) {
+fn hints(rig: &mut Rig, gaps: &mut Vec<String>, what: &str, open: impl FnOnce(&mut JamApp)) {
     open(rig.h.state_mut());
     rig.frames(3);
     let widgets = rig.send("ui.widgets", json!({}));
@@ -796,16 +796,16 @@ fn hints(rig: &mut Rig, gaps: &mut Vec<String>, what: &str, open: impl FnOnce(&m
 
 #[test]
 fn every_painted_control_in_every_panel_and_tool_window_has_a_hint() {
-    use loopcraft_engine::{prefs, views, workspace};
+    use jam_engine::{prefs, views, workspace};
     crate::rig::scratch_data();
     let mut session = Session::default();
     session.execute("file.openDemo", &json!({})).unwrap();
-    session.add_sample("tone.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] });
+    session.add_sample("tone.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] });
     for kind in ["sampler", "slicer", "granular", "sound-font", "triple-osc", "wavetable"] {
         session.execute("channel.add", &json!({"kind": kind, "sample": if kind == "sound-font" { "none.sf2" } else { "tone.wav" }})).unwrap();
     }
     let channels = session.project.channels.clone();
-    let sampler = channels.iter().position(|c| c.plugin.kind == loopcraft_project::PluginKind::Sampler && c.plugin.sample == "tone.wav").unwrap();
+    let sampler = channels.iter().position(|c| c.plugin.kind == jam_project::PluginKind::Sampler && c.plugin.sample == "tone.wav").unwrap();
     for kind in ["parametric-eq", "analyser", "loudness", "tuner", "reverb", "compressor"] {
         session.execute("mixer.addEffect", &json!({"insert": 1, "kind": kind})).unwrap();
     }
@@ -813,9 +813,9 @@ fn every_painted_control_in_every_panel_and_tool_window_has_a_hint() {
     session.execute("playlist.addClip", &json!({"track": 9, "start": 0, "audio": sampler})).unwrap();
     session.execute("marker.add", &json!({"tick": 384, "name": "Drop"})).unwrap();
     session.execute("mixer.select", &json!({"insert": 1})).unwrap();
-    let mut rig = Rig::hosted(session, PACE, LoopcraftApp::with_custom_chrome);
+    let mut rig = Rig::hosted(session, PACE, JamApp::with_custom_chrome);
     let mut gaps = Vec::new();
-    let run = |app: &mut LoopcraftApp, id: &str, p: serde_json::Value| drop(app.session.execute(id, &p).unwrap());
+    let run = |app: &mut JamApp, id: &str, p: serde_json::Value| drop(app.session.execute(id, &p).unwrap());
 
     // The main view: every browser tab, both modes, the piano roll, each mixer layout.
     for tab in 0..4 {
@@ -827,7 +827,7 @@ fn every_painted_control_in_every_panel_and_tool_window_has_a_hint() {
         run(app, "transport.stop", json!({}));
         run(app, "view.pianoRoll", json!({"open": true}));
     });
-    for layout in [loopcraft_engine::MixerLayout::Compact, loopcraft_engine::MixerLayout::Wide, loopcraft_engine::MixerLayout::Large] {
+    for layout in [jam_engine::MixerLayout::Compact, jam_engine::MixerLayout::Wide, jam_engine::MixerLayout::Large] {
         hints(&mut rig, &mut gaps, &format!("mixer {layout:?}"), |app| app.session.view.mixer_layout = layout);
     }
     hints(&mut rig, &mut gaps, "floating windows", |app| {
@@ -911,7 +911,7 @@ fn every_painted_control_in_every_panel_and_tool_window_has_a_hint() {
 
 #[test]
 fn the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_something() {
-    use loopcraft_engine::{prefs, songs};
+    use jam_engine::{prefs, songs};
     let dir = sandbox("welcome");
     std::fs::create_dir_all(&dir).unwrap();
     let mut session = Session::default();
@@ -988,7 +988,7 @@ fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
     // A dragged line lands in the place of the one it is let go over, its clip with it.
     let (from, to) = (line(&mut rig, 0), rig.rect("pattern.picker.2").center());
     rig.drag(from, to);
-    assert_eq!((names(&rig).as_str(), &rig.app().session.project.clips[0].source), ("BCA", &loopcraft_project::ClipSource::Pattern { index: 2 }));
+    assert_eq!((names(&rig).as_str(), &rig.app().session.project.clips[0].source), ("BCA", &jam_project::ClipSource::Pattern { index: 2 }));
     rig.key("Escape");
 
     // The menu of a line: colour, move, clone, merge and delete, each on that line's pattern.
@@ -1024,9 +1024,9 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     let kind = |rig: &Rig| rig.app().session.project.markers.first().map(|m| m.kind);
     let at = rig.rect("playlist.marker0").center();
     rig.pick(at, "playlist.marker.menu", "loop");
-    assert_eq!((kind(&rig), rig.app().session.looped(0.0)), (Some(loopcraft_project::MarkerKind::Loop), Some((0, 768))));
+    assert_eq!((kind(&rig), rig.app().session.looped(0.0)), (Some(jam_project::MarkerKind::Loop), Some((0, 768))));
     rig.pick(at, "playlist.marker.menu", "end");
-    assert_eq!(kind(&rig), Some(loopcraft_project::MarkerKind::End));
+    assert_eq!(kind(&rig), Some(jam_project::MarkerKind::End));
     rig.pick(at, "playlist.marker.menu", "delete");
     assert_eq!(kind(&rig), None);
 
@@ -1036,11 +1036,11 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     let at = rig.rect("playlist.marker1").center();
     rig.pick(at, "playlist.marker.menu", "jump.0");
     let marker = rig.app().session.project.markers[1].clone();
-    assert_eq!((marker.kind, marker.to), (loopcraft_project::MarkerKind::Jump, 384));
+    assert_eq!((marker.kind, marker.to), (jam_project::MarkerKind::Jump, 384));
     rig.pick(at, "playlist.marker.menu", "quantize.bar");
-    assert_eq!(rig.app().session.project.jumps, loopcraft_project::perform::Quantize::Bar);
+    assert_eq!(rig.app().session.project.jumps, jam_project::perform::Quantize::Bar);
     rig.pick(at, "playlist.marker.menu", "pause");
-    assert_eq!(rig.app().session.project.markers[1].kind, loopcraft_project::MarkerKind::Pause);
+    assert_eq!(rig.app().session.project.markers[1].kind, jam_project::MarkerKind::Pause);
 
     // The arrangement key: a clone becomes the one shown, its name in the playlist's title.
     rig.click("playlist.arrangement");
@@ -1146,7 +1146,7 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     rig.click("piano.dialog.go");
     finish(&mut rig);
     let clips = rig.app().session.project.clips.clone();
-    assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
+    assert!(clips.len() == 1 && matches!(clips[0].source, jam_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1161,7 +1161,7 @@ fn replace_pattern_from_the_clip_menu_with_or_without_trim() {
         rig.click(&format!("playlist.menu.{menu}"));
         rig.click(&format!("playlist.menu.pattern{index}"));
         let clip = &rig.app().session.project.clips[0];
-        assert_eq!((&clip.source, clip.offset, clip.len), (&loopcraft_project::ClipSource::Pattern { index }, offset, len));
+        assert_eq!((&clip.source, clip.offset, clip.len), (&jam_project::ClipSource::Pattern { index }, offset, len));
     }
 }
 
@@ -1183,7 +1183,7 @@ fn a_long_pattern_chooser_stays_open_when_its_scroll_bar_is_clicked() {
         assert!(rig.has("playlist.menu.pattern1") && rig.rect("playlist.menu.pattern1").top() < first.top(), "{menu}: the chooser stays open, scrolled");
         rig.click("playlist.menu.pattern19");
         let clip = &rig.app().session.project.clips[0];
-        assert_eq!(clip.source, loopcraft_project::ClipSource::Pattern { index: 19 }, "{menu}");
+        assert_eq!(clip.source, jam_project::ClipSource::Pattern { index: 19 }, "{menu}");
         assert!(!rig.has("playlist.menu.pattern19"), "{menu}: choosing a pattern closes the menu");
     }
 }
@@ -1202,7 +1202,7 @@ fn a_move_puts_the_pointer_over_a_control_without_pressing_it() {
 /// The piano roll open on two notes, in the rig.
 fn clipboard_rig() -> Rig {
     let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view = jam_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
     session.execute("note.add", &json!({"start": 0, "len": 48, "key": 60})).unwrap();
     session.execute("note.add", &json!({"start": 96, "len": 48, "key": 64})).unwrap();
     Rig::windows(session, PACE, |app| app)
@@ -1429,7 +1429,7 @@ fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
     session.view.browser = false;
     session.jobs.sliced = true;
     let wave = (0..8000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect::<Vec<f32>>();
-    session.add_sample("pad.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave.clone(), wave] });
+    session.add_sample("pad.wav", jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave.clone(), wave] });
     let mut rig = Rig::windows(session, PACE, |app| app);
     let added = rig.h.state_mut().exec("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"})).unwrap();
     rig.h.state_mut().exec("audio.edit", json!({"channel": added["channel"]})).unwrap();
@@ -1457,7 +1457,7 @@ fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
 /// it: the rig, and the middles of the clip and of the piano roll's grid.
 fn clip_and_notes() -> (Rig, egui::Pos2, egui::Pos2) {
     let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..session.view };
+    session.view = jam_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..session.view };
     session.view.floating.piano_roll = true;
     let mut rig = Rig::windows(session, PACE, |app| app);
     rig.run("channel.step", json!({"channel": 0, "step": 0}));
@@ -1601,7 +1601,7 @@ fn a_paste_with_the_release_that_opens_a_field_goes_to_it() {
 #[test]
 fn only_a_copy_that_took_something_leaves_text_on_the_clipboard() {
     let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view = jam_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
     let mut rig = Rig::windows(session, PACE, |app| app);
     let marked = |rig: &mut Rig, command: &str| {
         rig.h.state_mut().invoke(command);

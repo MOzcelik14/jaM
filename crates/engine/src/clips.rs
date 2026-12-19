@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use loopcraft_audio::ticks_to_secs;
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, CurveMode, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
+use jam_audio::ticks_to_secs;
+use jam_dsp::AudioBuffer;
+use jam_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, CurveMode, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
 use serde_json::{Value, json};
 
 use crate::arrange::{clip_at, clip_list, cut, named_clips, piece, playhead};
@@ -186,7 +186,7 @@ fn chop(s: &mut Session, p: &Value) -> Result<Value> {
     // The sample's transients are kept with it; one that is not there (it was never registered) is looked through here.
     let ClipSource::Audio { channel } = clip.source else { return Err(Error::BadParam(format!("clip {i} is not an audio clip"))) };
     let kept = s.project.channels.iter().find(|c| c.id == channel).and_then(|c| s.bank.onsets.get(&c.plugin.sample)).cloned();
-    let onsets = kept.unwrap_or_else(|| loopcraft_dsp::onsets(audio.buf).into());
+    let onsets = kept.unwrap_or_else(|| jam_dsp::onsets(audio.buf).into());
     let at = |frame: usize| ((frame as f64 - audio.span.0) / audio.per_tick - f64::from(clip.offset)).round() + f64::from(clip.start);
     let inside = |at: &f64| *at > f64::from(clip.start) && *at < f64::from(clip.end());
     let cuts: Vec<Tick> = onsets.iter().filter(|o| o.strength >= floor).map(|o| at(o.frame)).filter(inside).map(|at| at as Tick).collect();
@@ -199,7 +199,7 @@ fn chop(s: &mut Session, p: &Value) -> Result<Value> {
 /// Takes the silent stretches out of an audio clip: what sounds stays where it is, as clips of its own.
 fn strip_silence(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, clip, audio) = forwards(s, p, "strip its silence")?;
-    let floor = loopcraft_dsp::db_to_gain(num(p, "threshold").unwrap_or(-48.0).clamp(-120.0, 0.0) as f32);
+    let floor = jam_dsp::db_to_gain(num(p, "threshold").unwrap_or(-48.0).clamp(-120.0, 0.0) as f32);
     let least = (num(p, "min").unwrap_or(100.0).clamp(1.0, 60_000.0) / 1000.0 * f64::from(audio.buf.sample_rate)).max(1.0) as usize;
     // The frames the clip plays; past the end of the sample it plays nothing.
     let (from, to) = (audio.frame(f64::from(clip.offset)), audio.frame(f64::from(clip.offset) + f64::from(clip.len)));
@@ -393,7 +393,7 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{Channel, Plugin, PluginKind};
+    use jam_project::{Channel, Plugin, PluginKind};
 
     use super::*;
 
@@ -535,8 +535,7 @@ mod tests {
         let (mut s, ch) = session(steady());
         run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 100, "len": 500}));
         run(&mut s, "playlist.clipProps", json!({"clip": 0, "fade_in": 200, "fade_out": 200}));
-        let played =
-            |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), RATE, loopcraft_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
+        let played = |s: &Session| jam_audio::render_offline(s.project.clone(), s.bank(), RATE, jam_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
         let whole = played(&s);
         // Inside the fade in: the first part keeps the fade, which it is too short to finish; the second has the 80 ticks left of it.
         run(&mut s, "playlist.split", json!({"clips": [0], "tick": 220}));
@@ -704,8 +703,7 @@ mod tests {
         for (automation, track, start, len) in [(0, 0, 0, 192), (0, 1, 240, 96), (1, 0, 192, 192)] {
             run(&mut s, "playlist.addClip", json!({"automation": automation, "track": track, "start": start, "len": len}));
         }
-        let played =
-            |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), RATE, loopcraft_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
+        let played = |s: &Session| jam_audio::render_offline(s.project.clone(), s.bank(), RATE, jam_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
         let heard = played(&s);
         let out = run(&mut s, "playlist.mergeAutomation", json!({"clips": [1, 3]}));
         let now = played(&s);
@@ -773,7 +771,7 @@ mod tests {
         let was = s.project.clone();
         run(&mut s, "playlist.mergeAutomation", json!({"clips": [0, 1]}));
         for tick in 0..300 {
-            let (a, b) = (loopcraft_audio::song_secs(&was, f64::from(tick)), loopcraft_audio::song_secs(&s.project, f64::from(tick)));
+            let (a, b) = (jam_audio::song_secs(&was, f64::from(tick)), jam_audio::song_secs(&s.project, f64::from(tick)));
             // (To the f32 rounding of the tempo read at a span's middle: nanoseconds.)
             assert!((a - b).abs() < 1e-6, "{tick}: {a} {b}");
         }

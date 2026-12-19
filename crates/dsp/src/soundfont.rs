@@ -1,5 +1,5 @@
 //! A SoundFont as its player needs it: the pool of samples and, for every preset, the regions a
-//! note can sound. `loopcraft-audiofile` reads `.sf2` files into this and the audio engine plays
+//! note can sound. `jam-audiofile` reads `.sf2` files into this and the audio engine plays
 //! it; nothing here knows the file format.
 
 use std::sync::Arc;

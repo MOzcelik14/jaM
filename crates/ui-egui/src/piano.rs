@@ -16,14 +16,14 @@
 use std::collections::HashSet;
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped, stretched};
-use loopcraft_engine::{Held, gridkeys, prefs};
-use loopcraft_project::{MAX_TICK, Note, Project, STEP};
+use jam_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped, stretched};
+use jam_engine::{Held, gridkeys, prefs};
+use jam_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, control, focus, snap, widgets};
+use crate::{JamApp, control, focus, snap, widgets};
 
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
@@ -210,7 +210,7 @@ enum Pick {
     Run(&'static str, Value),
     /// A command acting on the ruler selection, independently of the picked notes.
     Time(&'static str, Value),
-    /// The notes rotated this many ticks round the pattern ([`LoopcraftApp::rotate_notes`]).
+    /// The notes rotated this many ticks round the pattern ([`JamApp::rotate_notes`]).
     Rotate(i64),
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
     Dialog(&'static str),
@@ -279,7 +279,7 @@ pub(crate) struct View {
     /// What the last grid command run from the keyboard did ("Note added"), told before the
     /// cursor's place until the cursor moves on, and only while the project, the pattern and the
     /// channel are as that command left them: an undo or another pattern lets it go for good
-    /// ([`LoopcraftApp::forget_said`]).
+    /// ([`JamApp::forget_said`]).
     pub said: Option<(String, Said)>,
     /// The pattern and channel the cursor's Shift range (`anchor`) and `passing` belong to.
     keys_in: (usize, usize),
@@ -292,7 +292,7 @@ pub(crate) struct View {
 /// The project revision, pattern and channel a grid command's words were said in.
 pub type Said = (u64, usize, usize);
 
-impl LoopcraftApp {
+impl JamApp {
     /// Where the piano roll stands now, to tell whether what was said still holds.
     fn said_of(&self) -> Said {
         (self.session.revision, self.session.pattern, self.session.channel)
@@ -340,7 +340,7 @@ impl Default for View {
             lane_sweep: widgets::Sweep::default(),
             lane_level: 0.0,
             lane_shift: false,
-            cursor: (0, loopcraft_project::ROOT_KEY),
+            cursor: (0, jam_project::ROOT_KEY),
             anchor: None,
             passing: None,
             said: None,
@@ -395,7 +395,7 @@ pub(crate) fn grid_keys() -> Vec<(KeyboardShortcut, &'static str, bool)> {
 /// none, the notes drawn next), Delete takes them away. What a command did is told with the
 /// cursor's place ([`View::said`]).
 fn keyboard(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     keys: &[(Modifiers, Key)],
     bindings: &[(KeyboardShortcut, &'static str, bool)],
     (channel, id, pattern): (usize, u32, usize),
@@ -449,7 +449,7 @@ fn keyboard(
 }
 
 /// A Shift range that a command acts on is done: the next Shift move starts one where the cursor is.
-fn settle_range(app: &mut LoopcraftApp) {
+fn settle_range(app: &mut JamApp) {
     if app.piano.anchor.take().is_some() {
         app.piano.passing = Some(app.piano.selected.clone());
     }
@@ -458,7 +458,7 @@ fn settle_range(app: &mut LoopcraftApp) {
 /// Runs the grid command `command` at the cursor (on the selection, when there is one), and brings
 /// the selection, the cursor and what is told in line with what it did. `far`: a move by a bar or
 /// an octave.
-fn grid_command(app: &mut LoopcraftApp, command: &str, far: bool, (channel, pattern): (usize, usize), (step, bar): (u32, u32)) {
+fn grid_command(app: &mut JamApp, command: &str, far: bool, (channel, pattern): (usize, usize), (step, bar): (u32, u32)) {
     let (tick, pitch) = app.piano.cursor;
     settle_range(app);
     let mut params = json!({"channel": channel, "pattern": pattern, "start": tick, "key": pitch});
@@ -523,7 +523,7 @@ fn grid_command(app: &mut LoopcraftApp, command: &str, far: bool, (channel, patt
 /// What the grid's cursor is told as (its accessible value): what the last key did, where the
 /// cursor stands, the note under it and how many are selected. "Note added. C5, bar 1 beat 1, on a
 /// note 2 steps long".
-fn cursor_value(app: &LoopcraftApp, (tick, pitch): (u32, u8), beat: u32, bar: u32) -> String {
+fn cursor_value(app: &JamApp, (tick, pitch): (u32, u8), beat: u32, bar: u32) -> String {
     let session = &app.session;
     let id = session.project.channels.get(session.channel).map(|ch| ch.id);
     let notes = session.project.patterns.get(session.pattern).zip(id).and_then(|(pattern, id)| pattern.notes.get(&id)).map_or(&[][..], Vec::as_slice);
@@ -577,7 +577,7 @@ fn resized(held: &[(usize, Note)], index: usize, end: u32, shortest: u32) -> (i6
 /// Commits the resize that makes note `index` of the notes `held` (by index, in `channel`) end
 /// at the tick `end`, on a grid `step` ticks wide: one command for them all, `shortest` stopping
 /// each note at a grid cell. The length given to it is the one new notes get.
-fn commit_resize(app: &mut LoopcraftApp, channel: usize, held: &[(usize, Note)], index: usize, end: u32, step: u32) {
+fn commit_resize(app: &mut JamApp, channel: usize, held: &[(usize, Note)], index: usize, end: u32, step: u32) {
     let (dlen, lengths) = resized(held, index, end, step);
     if let Some((_, len)) = lengths.iter().find(|(j, _)| *j == index) {
         app.piano.note_len = *len;
@@ -595,7 +595,7 @@ fn phrase_end(notes: &[Note]) -> Option<u32> {
 
 /// Stretches the notes `indexes` of `channel` as a phrase to end at the tick `end`, never shorter
 /// than `shortest` (a grid cell): one command, one undo step ([`stretched`] says how).
-fn commit_stretch(app: &mut LoopcraftApp, channel: usize, indexes: &[usize], end: u32, shortest: u32) {
+fn commit_stretch(app: &mut JamApp, channel: usize, indexes: &[usize], end: u32, shortest: u32) {
     app.exec("note.stretch", json!({"channel": channel, "indexes": indexes, "end": end.min(MAX_TICK), "shortest": shortest}));
 }
 
@@ -618,25 +618,25 @@ fn cycled(resp: &Response, at: usize, len: usize) -> Option<usize> {
 }
 
 /// A [`caption_key`] that turns something on and off: to a screen reader, a button pressed or not.
-fn switch_key(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
+fn switch_key(app: &mut JamApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
     let resp = caption_key(app, ui, p, id, rect, caption, on, hint);
     widgets::access(app, ui, resp.id, |node| node.set_toggled(on.into()));
     resp
 }
 
 /// A key of the tool strip with a caption, lit while `on`.
-fn caption_key(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
+fn caption_key(app: &mut JamApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
     let resp = widgets::strip_button(app, ui, p, id, rect, None, on, hint);
     p.text(rect.center(), Align2::CENTER_CENTER, caption, font(11.0), if on { t::TEXT_DARK() } else { t::TEXT() });
     resp
 }
 
-fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, label: &str) -> bool {
+fn menu_item(app: &mut JamApp, ui: &mut Ui, id: &str, label: &str) -> bool {
     widgets::menu_item(app, ui, "piano.menu", id, label, true)
 }
 
 /// Register in drawing order at the scroll area's origin, just like its ordinary menu items.
-fn tool_submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
+fn tool_submenu(app: &mut JamApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
     app.focus.entry_at(entry, label, focus::Menu::Sub, ui.clip_rect().min);
     if entry.gained_focus() {
@@ -645,18 +645,18 @@ fn tool_submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &
 }
 
 /// The menu entry that opens the dialog of the tool `id`; `keys` names its shortcut, if it has one.
-fn dialog_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, keys: &str) -> Option<Pick> {
+fn dialog_item(app: &mut JamApp, ui: &mut Ui, id: &str, keys: &str) -> Option<Pick> {
     let tool = pianotools::tool(id)?;
     menu_item(app, ui, &format!("dialog.{id}"), &format!("{}…{keys}", tool.label)).then_some(Pick::Dialog(tool.id))
 }
 
 /// The note tools: what a right-click on empty space and the strip's Tools key open. The quick
 /// ones work on `grid`; `scale` is the highlighted scale, as its root and name.
-fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
+fn tools_menu(app: &mut JamApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     widgets::menu_scroll(ui, "piano.menu", |ui| tool_items(app, ui, grid, scale))
 }
 
-fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
+fn tool_items(app: &mut JamApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
     let can_export = app.picker.is_some();
     let has_range = app.session.view.piano.range.is_some();
@@ -767,7 +767,7 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
 
 /// Opens the properties of the selection: one note's own values to set, or the amounts to change
 /// several notes (every note, when none is selected) by.
-fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
+fn open_props(app: &mut JamApp, notes: &[Note]) {
     let one = match *app.piano.selected {
         [i] => notes.get(i),
         _ => None,
@@ -781,7 +781,7 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
     }
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// Sounds `note` (channel, key) at `vel` (the channel's own when left out) until another, or none, is asked for.
     fn preview(&mut self, note: Option<(usize, u8)>, vel: Option<f32>) {
         let channels = &self.session.project.channels;
@@ -858,7 +858,7 @@ impl LoopcraftApp {
     }
 }
 
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub fn show(app: &mut JamApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let (channel, pattern) = (app.session.channel, app.session.pattern);
     // The title bar is the top of the panel; the rest is the body.
@@ -880,7 +880,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         project.patterns.get(pattern)?.notes.get(&channel)
     }
     // The selected notes of `channel` in `pattern` as the project has them now: what a click asks about.
-    fn asked_about(app: &LoopcraftApp, pattern: usize, channel: u32) -> Asked {
+    fn asked_about(app: &JamApp, pattern: usize, channel: u32) -> Asked {
         let live = channel_notes(&app.session.project, pattern, channel).map_or(&[][..], Vec::as_slice);
         let notes = app.piano.selected.iter().filter_map(|&i| Some((i, live.get(i)?.clone()))).collect();
         Asked { channel, pattern, notes }
@@ -2258,14 +2258,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use loopcraft_engine::views::Snap;
-    use loopcraft_engine::{Session, View};
+    use jam_engine::views::Snap;
+    use jam_engine::{Session, View};
 
     use super::*;
 
     #[test]
     fn a_previewed_note_ends_on_its_channel_after_a_rack_move() {
-        let mut app = LoopcraftApp::new(Session::default());
+        let mut app = JamApp::new(Session::default());
         app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
         app.exec("transport.play", json!({}));
         app.preview(Some((0, 60)), None);
@@ -2284,20 +2284,20 @@ mod tests {
     /// The piano roll alone on the desk, on the first channel of a new project. Alone, so that all
     /// of it stays on screen when another test makes the interface larger (the preferences are
     /// process-wide).
-    fn harness() -> Harness<'static, LoopcraftApp> {
+    fn harness() -> Harness<'static, JamApp> {
         let mut session = Session::default();
         session.view = View { browser: false, channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..View::default() };
-        let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
         h
     }
 
-    fn rect_of(h: &Harness<'_, LoopcraftApp>, id: &str) -> Rect {
+    fn rect_of(h: &Harness<'_, JamApp>, id: &str) -> Rect {
         h.state().widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1
     }
 
     /// Presses and releases at `at`, whole within one frame (the composer's tests say why).
-    fn click_at(h: &mut Harness<'_, LoopcraftApp>, at: Pos2, modifiers: Modifiers) {
+    fn click_at(h: &mut Harness<'_, JamApp>, at: Pos2, modifiers: Modifiers) {
         h.event(egui::Event::PointerMoved(at));
         for pressed in [true, false] {
             h.event_modifiers(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers }, modifiers);
@@ -2305,11 +2305,11 @@ mod tests {
         h.run_steps(3);
     }
 
-    fn click(h: &mut Harness<'_, LoopcraftApp>, id: &str) {
+    fn click(h: &mut Harness<'_, JamApp>, id: &str) {
         click_at(h, rect_of(h, id).center(), Modifiers::NONE);
     }
 
-    fn click_tool(h: &mut Harness<'_, LoopcraftApp>, label: &str) {
+    fn click_tool(h: &mut Harness<'_, JamApp>, label: &str) {
         h.get_by_label(label).scroll_to_me();
         h.run_steps(3);
         h.get_by_label(label).click();
@@ -2317,17 +2317,17 @@ mod tests {
     }
 
     /// Where `key` at `tick` is on the grid as the view starts out: a point a tick, key 84 in the top row.
-    fn cell(h: &Harness<'_, LoopcraftApp>, tick: f32, key: u8) -> Pos2 {
+    fn cell(h: &Harness<'_, JamApp>, tick: f32, key: u8) -> Pos2 {
         let (grid, row) = (rect_of(h, "piano.grid"), h.state().session.view.piano.key_height);
         pos2(grid.left() + tick, grid.top() + (84.5 - f32::from(key)) * row)
     }
 
-    fn click_cell(h: &mut Harness<'_, LoopcraftApp>, tick: f32, key: u8, modifiers: Modifiers) {
+    fn click_cell(h: &mut Harness<'_, JamApp>, tick: f32, key: u8, modifiers: Modifiers) {
         click_at(h, cell(h, tick, key), modifiers);
     }
 
     /// Presses at the first point of `path` and drags the pointer through the rest, still held.
-    fn hold_through(h: &mut Harness<'_, LoopcraftApp>, path: &[Pos2], modifiers: Modifiers) {
+    fn hold_through(h: &mut Harness<'_, JamApp>, path: &[Pos2], modifiers: Modifiers) {
         let Some((&from, rest)) = path.split_first() else { return };
         h.event(egui::Event::PointerMoved(from));
         h.event(egui::Event::ModifiersChanged(modifiers));
@@ -2340,14 +2340,14 @@ mod tests {
     }
 
     /// Lets go of the held pointer at `at`.
-    fn release(h: &mut Harness<'_, LoopcraftApp>, at: Pos2, modifiers: Modifiers) {
+    fn release(h: &mut Harness<'_, JamApp>, at: Pos2, modifiers: Modifiers) {
         h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers });
         h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         h.run_steps(2);
     }
 
     /// One whole gesture: [`hold_through`] `path`, and [`release`] at its last point.
-    fn drag_through(h: &mut Harness<'_, LoopcraftApp>, path: &[Pos2], modifiers: Modifiers) {
+    fn drag_through(h: &mut Harness<'_, JamApp>, path: &[Pos2], modifiers: Modifiers) {
         hold_through(h, path, modifiers);
         if let Some(&to) = path.last() {
             release(h, to, modifiers);
@@ -2355,26 +2355,26 @@ mod tests {
     }
 
     /// A key pressed with the pointer over the grid: high on it, where the grid is at any interface scale.
-    fn press(h: &mut Harness<'_, LoopcraftApp>, modifiers: Modifiers, key: Key) {
+    fn press(h: &mut Harness<'_, JamApp>, modifiers: Modifiers, key: Key) {
         h.event(egui::Event::PointerMoved(cell(h, 600.0, 70)));
         h.key_press_modifiers(modifiers, key);
         h.run_steps(3);
     }
 
     /// (start, len, key) of the selected channel's notes, in stored order.
-    fn notes(h: &Harness<'_, LoopcraftApp>) -> Vec<(u32, u32, u8)> {
+    fn notes(h: &Harness<'_, JamApp>) -> Vec<(u32, u32, u8)> {
         let session = &h.state().session;
         let id = session.project.channels[session.channel].id;
         session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| (n.start, n.len, n.key)).collect()
     }
 
     /// Presses at `from`, moves to `to` over a few frames and lets go there.
-    fn drag(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2) {
+    fn drag(h: &mut Harness<'_, JamApp>, from: Pos2, to: Pos2) {
         drag_in(h, from, to, 4);
     }
 
     /// [`drag`] in `steps` moves: in one, the drag is first seen where it already ends.
-    fn drag_in(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, steps: usize) {
+    fn drag_in(h: &mut Harness<'_, JamApp>, from: Pos2, to: Pos2, steps: usize) {
         h.event(egui::Event::PointerMoved(from));
         h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
         h.run_steps(2);
@@ -2393,7 +2393,7 @@ mod tests {
             h.state_mut().exec("note.add", json!({"start": 96, "key": key, "len": 48, "vel": vel}));
         }
         h.run_steps(2);
-        let vels = |h: &Harness<'_, LoopcraftApp>| {
+        let vels = |h: &Harness<'_, JamApp>| {
             let session = &h.state().session;
             let id = session.project.channels[session.channel].id;
             session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| n.vel).collect::<Vec<f32>>()
@@ -2430,7 +2430,7 @@ mod tests {
             h.state_mut().exec("note.add", json!({"start": start, "key": 60, "len": 48, "vel": vel}));
         }
         h.run_steps(2);
-        let vels = |h: &Harness<'_, LoopcraftApp>| {
+        let vels = |h: &Harness<'_, JamApp>| {
             let session = &h.state().session;
             let id = session.project.channels[session.channel].id;
             session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| n.vel).collect::<Vec<f32>>()
@@ -2617,7 +2617,7 @@ mod tests {
     #[test]
     fn ctrl_shift_arrows_rotate_the_notes_a_snap_step_round_the_bar() {
         let both = Modifiers::COMMAND | Modifiers::SHIFT;
-        let add = |h: &mut Harness<'_, LoopcraftApp>, starts: &[u32]| {
+        let add = |h: &mut Harness<'_, JamApp>, starts: &[u32]| {
             h.state_mut().exec("note.removeMany", json!({}));
             for (i, start) in starts.iter().enumerate() {
                 h.state_mut().exec("note.add", json!({"start": start, "key": 60 + 4 * i, "len": 48}));
@@ -2744,7 +2744,7 @@ mod tests {
     }
 
     /// A drag with `button` from `from` to `to` in `steps` movements, a frame for each.
-    fn drag_with(h: &mut Harness<'_, LoopcraftApp>, from: Pos2, to: Pos2, button: PointerButton, steps: u32) {
+    fn drag_with(h: &mut Harness<'_, JamApp>, from: Pos2, to: Pos2, button: PointerButton, steps: u32) {
         let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
         h.event(egui::Event::PointerMoved(from));
         h.event(button(from, true));
@@ -2759,7 +2759,7 @@ mod tests {
 
     /// A batch of input as a window hands it over, each click and drag in it taken in turn; before
     /// each frame after the first, `between`.
-    fn batch_with(h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>, mut between: impl FnMut(&mut Harness<'_, LoopcraftApp>)) {
+    fn batch_with(h: &mut Harness<'_, JamApp>, events: Vec<egui::Event>, mut between: impl FnMut(&mut Harness<'_, JamApp>)) {
         let mut events = h.state_mut().pace_input(events);
         loop {
             h.input_mut().events.extend(events);
@@ -2803,7 +2803,7 @@ mod tests {
         // between the frames that take them. The sweep takes the note it crossed on the page it was
         // made on, not the one in that place on the next page.
         h.state_mut().session.view.piano.tool = Tool::Select;
-        let next_page = |h: &mut Harness<'_, LoopcraftApp>| {
+        let next_page = |h: &mut Harness<'_, JamApp>| {
             h.state_mut().session.with_renderer(|r| {
                 for _ in 0..1000 {
                     if r.pos_ticks() >= 400.0 {
@@ -2819,7 +2819,7 @@ mod tests {
         assert!(h.state().piano.scroll >= 384.0, "the page turned once the batch was taken");
         // The same with the sweep alone, the playhead past the page before the frame that takes
         // it; and with the page due to turn while the sweep is held.
-        let replay = |h: &mut Harness<'_, LoopcraftApp>| {
+        let replay = |h: &mut Harness<'_, JamApp>| {
             h.state_mut().exec("edit.undo", json!({}));
             h.state_mut().exec("transport.seek", json!({"tick": 370}));
             h.state_mut().piano.scroll = 0.0;
@@ -2864,7 +2864,7 @@ mod tests {
         h.state_mut().session.song_mode = false;
         // The transport moves on by the same stretch between frames; each frame, where the playhead
         // stands on the grid, in pixels, and where the view is.
-        let take = |h: &mut Harness<'_, LoopcraftApp>, smooth: bool| {
+        let take = |h: &mut Harness<'_, JamApp>, smooth: bool| {
             let app = h.state_mut();
             (app.piano.px_per_tick, app.piano.scroll) = (grid.width() / page, 0.0);
             (app.session.record.auto_scroll, app.session.record.smooth_scroll) = (true, smooth);
@@ -2961,7 +2961,7 @@ mod tests {
         h.run_steps(2);
         let before = h.state().session.history().0.len();
         // The events of a frame go in together.
-        let frame = |h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>| {
+        let frame = |h: &mut Harness<'_, JamApp>, events: Vec<egui::Event>| {
             h.input_mut().events.extend(events);
             h.step();
         };
@@ -2969,7 +2969,7 @@ mod tests {
         let (c5, row) = (cell(&h, 0.0, 60), h.state().session.view.piano.key_height);
         let at = |tick: f32, key: u8| egui::Event::PointerMoved(c5 + vec2(tick, (60.0 - f32::from(key)) * row));
         let (start, end) = (cell(&h, 100.0, 60), cell(&h, 420.0, 60));
-        let press = |h: &mut Harness<'_, LoopcraftApp>| frame(h, vec![egui::Event::PointerMoved(start), right(start, true)]);
+        let press = |h: &mut Harness<'_, JamApp>| frame(h, vec![egui::Event::PointerMoved(start), right(start, true)]);
         press(&mut h);
         // In the first frame after the press, before any drag can have been seen: up over the
         // short note on D, along E and down again, around the note on C, which the straight line
@@ -3059,7 +3059,7 @@ mod tests {
         }
         h.run_steps(2);
         assert_eq!(notes(&h), all);
-        let frame = |h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>| {
+        let frame = |h: &mut Harness<'_, JamApp>, events: Vec<egui::Event>| {
             h.input_mut().events.extend(events);
             h.step();
         };
@@ -3210,8 +3210,8 @@ mod tests {
         h.run_steps(2);
         assert_eq!((notes(&h), h.state().session.history().0.len()), (all.to_vec(), before));
 
-        let batch = |h: &mut Harness<'_, LoopcraftApp>, events| batch_with(h, events, |_| {});
-        let history = |h: &Harness<'_, LoopcraftApp>| h.state().session.history().0.len();
+        let batch = |h: &mut Harness<'_, JamApp>, events| batch_with(h, events, |_| {});
+        let history = |h: &Harness<'_, JamApp>| h.state().session.history().0.len();
         // A right-click on the overlap, then a sweep across only the end of the note on top, in
         // one batch: the click took that note, so the one under it stays.
         let (overlap, from, to) = (cell(&h, 150.0, 60), cell(&h, 240.0, 60), cell(&h, 330.0, 60));
@@ -3439,7 +3439,7 @@ mod tests {
         app.session.execute("channel.add", &json!({"kind": "pluck", "name": "Bass"})).unwrap();
         app.exec("note.add", json!({"start": 0, "key": 36})).unwrap();
         let source = app.session.project.patterns[pattern].clone();
-        let path = std::env::temp_dir().join(format!("loopcraft-piano-score-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("jam-piano-score-{}", std::process::id()));
         let name = path.to_str().unwrap().to_string();
         app.picker = Some(Box::new(move |dialog| {
             assert_eq!(dialog, crate::FileDialog::ExportMidi);
@@ -3467,7 +3467,7 @@ mod tests {
     #[test]
     fn score_export_reports_omissions_and_preserves_the_file_when_no_notes_can_be_written() {
         let mut h = harness();
-        let path = std::env::temp_dir().join(format!("loopcraft-score-omissions-{}.mid", std::process::id()));
+        let path = std::env::temp_dir().join(format!("jam-score-omissions-{}.mid", std::process::id()));
         let name = path.to_str().unwrap().to_string();
         h.state_mut().picker = Some(Box::new(move |_| Some(name.clone())));
         let app = h.state_mut();
@@ -3495,11 +3495,11 @@ mod tests {
     #[test]
     fn the_slide_and_porta_switches_draw_their_notes_and_the_tools_menu_flips_them() {
         let mut h = harness();
-        let kinds = |h: &Harness<'_, LoopcraftApp>| {
+        let kinds = |h: &Harness<'_, JamApp>| {
             let session = &h.state().session;
             session.project.patterns[0].notes[&session.project.channels[0].id].iter().map(|n| (n.slide, n.porta)).collect::<Vec<_>>()
         };
-        let porta = |h: &Harness<'_, LoopcraftApp>| kinds(h).iter().map(|k| k.1).collect::<Vec<_>>();
+        let porta = |h: &Harness<'_, JamApp>| kinds(h).iter().map(|k| k.1).collect::<Vec<_>>();
         click(&mut h, "piano.porta");
         assert!(h.state().session.view.piano.porta);
         click_cell(&mut h, 100.0, 60, Modifiers::NONE);
@@ -3567,7 +3567,7 @@ mod tests {
         }
         h.run_steps(2);
         // A band from empty space around each chord in turn, held with `modifiers` throughout.
-        let band = |h: &mut Harness<'_, LoopcraftApp>, from: f32, modifiers: Modifiers| {
+        let band = |h: &mut Harness<'_, JamApp>, from: f32, modifiers: Modifiers| {
             let path = [cell(h, from, 79), cell(h, from + 70.0, 70)];
             drag_through(h, &path, modifiers);
         };
@@ -3698,7 +3698,7 @@ mod tests {
     const STRETCHED: [(u32, u32, u8); 3] = [(24, 24, 60), (120, 48, 64), (192, 24, 67)];
 
     /// The notes of [`PHRASE`], the first two selected: the stretch handle sits where they end (tick 96).
-    fn phrase(h: &mut Harness<'_, LoopcraftApp>) -> Pos2 {
+    fn phrase(h: &mut Harness<'_, JamApp>) -> Pos2 {
         for (start, len, key) in PHRASE {
             h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
         }
@@ -3711,7 +3711,7 @@ mod tests {
     }
 
     /// [`phrase`], with the stretch handle held and dragged to the tick `to`.
-    fn stretching_phrase(h: &mut Harness<'_, LoopcraftApp>, to: f32) {
+    fn stretching_phrase(h: &mut Harness<'_, JamApp>, to: f32) {
         let from = phrase(h);
         hold_through(h, &[from, from + vec2(10.0, 0.0), pos2(cell(h, to, 60).x, from.y)], Modifiers::NONE);
     }
@@ -3756,13 +3756,13 @@ mod tests {
         assert_eq!(notes(&h), STRETCHED, "one undo takes back one press");
     }
 
-    fn focus_handle(h: &mut Harness<'_, LoopcraftApp>) {
+    fn focus_handle(h: &mut Harness<'_, JamApp>) {
         h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.stretch")));
         h.run_steps(2);
     }
 
     /// Where the selected notes' phrase ends.
-    fn phrase_end_of(h: &Harness<'_, LoopcraftApp>) -> u32 {
+    fn phrase_end_of(h: &Harness<'_, JamApp>) -> u32 {
         notes(h)[..2].iter().map(|(start, len, _)| start + len).max().unwrap_or(0)
     }
 
@@ -3853,7 +3853,7 @@ mod tests {
 
     /// Two notes a bar apart, both selected (and the notes `also` after them, not), and the pointer
     /// held on the first one's right edge and dragged out by half a bar: the resize is under way.
-    fn resizing_two(h: &mut Harness<'_, LoopcraftApp>, also: &[Value]) {
+    fn resizing_two(h: &mut Harness<'_, JamApp>, also: &[Value]) {
         h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
         h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
         for note in also {
@@ -3867,7 +3867,7 @@ mod tests {
         assert!(matches!(h.state().piano.drag, Some(Drag::Resize { .. })), "the resize is under way");
     }
 
-    fn key(h: &mut Harness<'_, LoopcraftApp>, key: Key) {
+    fn key(h: &mut Harness<'_, JamApp>, key: Key) {
         for pressed in [true, false] {
             h.event(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
         }
@@ -3915,7 +3915,7 @@ mod tests {
         h.state_mut().piano.px_per_tick = 0.05;
         h.run_steps(2);
         // At this zoom a grid cell (24 ticks) is 1.2 points wide: well inside any pixel threshold.
-        let at = |h: &Harness<'_, LoopcraftApp>, tick: f32| {
+        let at = |h: &Harness<'_, JamApp>, tick: f32| {
             let p = cell(h, 0.0, 60);
             pos2(p.x + tick * h.state().piano.px_per_tick, p.y)
         };
@@ -3948,14 +3948,14 @@ mod tests {
     }
 
     /// A note a bar long (0..96 on key 60), zoomed out to 0.05 points per tick.
-    fn zoomed_out_note(h: &mut Harness<'_, LoopcraftApp>) {
+    fn zoomed_out_note(h: &mut Harness<'_, JamApp>) {
         h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
         h.state_mut().piano.px_per_tick = 0.05;
         h.run_steps(2);
     }
 
     /// Where `tick` is on key 60's row, at the zoom of the view.
-    fn at(h: &Harness<'_, LoopcraftApp>, tick: f32) -> Pos2 {
+    fn at(h: &Harness<'_, JamApp>, tick: f32) -> Pos2 {
         let p = cell(h, 0.0, 60);
         pos2(p.x + tick * h.state().piano.px_per_tick, p.y)
     }
@@ -4014,7 +4014,7 @@ mod tests {
     }
 
     /// Moves the pointer already held through `path`, and lets go at its end.
-    fn drag_rest(h: &mut Harness<'_, LoopcraftApp>, path: &[Pos2]) {
+    fn drag_rest(h: &mut Harness<'_, JamApp>, path: &[Pos2]) {
         for &to in path {
             h.event(egui::Event::PointerMoved(to));
             h.run_steps(1);
@@ -4098,7 +4098,7 @@ mod tests {
         zoomed_out_note(&mut h);
         h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
         h.run_steps(2);
-        let on_64 = |h: &Harness<'_, LoopcraftApp>, tick: f32| pos2(at(h, tick).x, cell(h, 0.0, 64).y);
+        let on_64 = |h: &Harness<'_, JamApp>, tick: f32| pos2(at(h, tick).x, cell(h, 0.0, 64).y);
         // Pressed on the first note's edge; then, in one frame, a short move a cell out, the
         // release, and a press on the second note's edge.
         let (a, a_to, b) = (at(&h, 70.0), at(&h, 120.0), on_64(&h, 265.0));
@@ -4208,7 +4208,7 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
         h.state_mut().piano.px_per_tick = 0.05;
         h.run_steps(2);
-        let at = |h: &Harness<'_, LoopcraftApp>, tick: f32| {
+        let at = |h: &Harness<'_, JamApp>, tick: f32| {
             let p = cell(h, 0.0, 60);
             pos2(p.x + tick * h.state().piano.px_per_tick, p.y)
         };
@@ -4244,7 +4244,7 @@ mod tests {
 
     /// `key` pressed and the held pointer let go at `at`, in one frame: put in that frame's input
     /// directly, since the harness's own queue gives them a frame each.
-    fn key_and_release(h: &mut Harness<'_, LoopcraftApp>, key: Key, at: Pos2) {
+    fn key_and_release(h: &mut Harness<'_, JamApp>, key: Key, at: Pos2) {
         let key_event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
         let release = egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
         h.input_mut().events.extend([key_event(true), release]);
@@ -4359,7 +4359,7 @@ mod tests {
         ];
         h.input_mut().events.extend(alt_click.clone());
         h.run_steps(3);
-        let dialog = |h: &Harness<'_, LoopcraftApp>| h.state().session.view.piano.dialog.as_ref().map(|d| d.tool.clone());
+        let dialog = |h: &Harness<'_, JamApp>| h.state().session.view.piano.dialog.as_ref().map(|d| d.tool.clone());
         assert_eq!(dialog(&h).as_deref(), Some(PROPS), "made with Alt, the click asks about the note");
         h.state_mut().session.view.piano.dialog = None;
         h.run_steps(1);
@@ -4392,7 +4392,7 @@ mod tests {
     }
 
     /// The Properties dialog open, if one is: its tool, and the note's length it shows.
-    fn props_dialog(h: &Harness<'_, LoopcraftApp>) -> Option<(String, Option<u64>)> {
+    fn props_dialog(h: &Harness<'_, JamApp>) -> Option<(String, Option<u64>)> {
         h.state().session.view.piano.dialog.as_ref().map(|d| (d.tool.clone(), d.params.get("len").and_then(Value::as_u64)))
     }
 
@@ -4422,7 +4422,7 @@ mod tests {
         }
         // With both notes selected: Shift held at the press and let go before the release, Alt
         // throughout. The release says Alt alone: the properties of the whole selection.
-        let resize_second = |h: &mut Harness<'_, LoopcraftApp>| {
+        let resize_second = |h: &mut Harness<'_, JamApp>| {
             let path = [cell(h, 285.0, 64), cell(h, 285.0, 64)];
             hold_through(h, &path, Modifiers::NONE);
         };
@@ -4636,7 +4636,7 @@ mod tests {
         h.run_steps(2);
         let ctrl = Modifiers::COMMAND;
         let path = [cell(&h, 93.0, 60), cell(&h, 300.0, 65)];
-        let press = |h: &mut Harness<'_, LoopcraftApp>| {
+        let press = |h: &mut Harness<'_, JamApp>| {
             h.event_modifiers(egui::Event::PointerMoved(path[0]), ctrl);
             h.event_modifiers(button(path[0], true, ctrl), ctrl);
             h.run_steps(1);
@@ -4753,14 +4753,14 @@ mod tests {
     }
 
     /// The velocities of channel `channel`'s notes in pattern 0, in stored order.
-    fn vels_of(h: &Harness<'_, LoopcraftApp>, channel: usize) -> Vec<f32> {
+    fn vels_of(h: &Harness<'_, JamApp>, channel: usize) -> Vec<f32> {
         let session = &h.state().session;
         let id = session.project.channels[channel].id;
         session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| n.vel).collect()
     }
 
     /// Applies the open Properties dialog with the velocity set to `vel`, as its Apply button does.
-    fn apply_velocity(h: &mut Harness<'_, LoopcraftApp>, vel: f32) {
+    fn apply_velocity(h: &mut Harness<'_, JamApp>, vel: f32) {
         let mut params = h.state().session.view.piano.dialog.as_ref().map(|d| d.params.clone()).unwrap_or_default();
         params.insert("velocity".to_string(), json!(vel));
         assert!(h.state_mut().note_tool("note.props", Value::Object(params)), "{}", h.state().status);

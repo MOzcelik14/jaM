@@ -2,7 +2,7 @@
 //! own ([`crate::bounce::template`]). Built in code like the demo songs: layouts to start from,
 //! at the tempo the preferences give a new project.
 
-use loopcraft_project::{EffectSlot, Note, PluginKind, Project, Rgb};
+use jam_project::{EffectSlot, Note, PluginKind, Project, Rgb};
 use serde_json::Value;
 
 use crate::commands::{Command, cmd, no_history};
@@ -209,14 +209,14 @@ fn empty_master_chain() -> Project {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_audio::{PlayMode, render_offline};
+    use jam_audio::{PlayMode, render_offline};
     use serde_json::json;
 
     use super::*;
 
     #[test]
     fn every_starter_template_is_sound_routed_and_renders() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-starters-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-starters-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::default();
         let listed = s.execute("file.templates", &json!({})).unwrap();

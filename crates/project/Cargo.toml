@@ -1,6 +1,6 @@
 [package]
-name = "loopcraft-project"
-description = "LoopCraft document model: channels, patterns, notes, playlist, mixer, plugin parameter tables"
+name = "jam-project"
+description = "jaM. document model: channels, patterns, notes, playlist, mixer, plugin parameter tables"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

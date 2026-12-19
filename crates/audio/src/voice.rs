@@ -3,12 +3,12 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
-use loopcraft_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, fract, note_hz, pan_gains, svf_g};
-use loopcraft_project::{
+use jam_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, fract, note_hz, pan_gains, svf_g};
+use jam_project::{
     Channel, FadeCurve, Plugin, PluginKind, ROOT_KEY, additive as add, bass_line as bass, drum, drum_machine as kit, drum_pads as pads, osc3, sampler, slicer,
     soundfont as sf, wavetable as wt,
 };
-use loopcraft_project::{granular as gr, piano, strings as sg};
+use jam_project::{granular as gr, piano, strings as sg};
 
 use crate::additive::{Partials, Strike};
 use crate::granular::Grains;
@@ -572,7 +572,7 @@ pub(crate) struct Voice {
     /// the portamento notes after it, and a portamento note glides in from the note before it
     /// ([`Voice::glide_in`]).
     pub onset: bool,
-    /// A portamento note's glide in: the frames it takes ([`loopcraft_project::Note::porta`]).
+    /// A portamento note's glide in: the frames it takes ([`jam_project::Note::porta`]).
     pub porta_in: Option<f64>,
     /// Started at a frame of the block that has been played already (a legato note whose voice
     /// ended before it): the renderer plays it from its own frame all the same.
@@ -1109,7 +1109,7 @@ impl Voice {
 
     /// Makes the release of the note's amplitude envelope (the instrument's, or the Sampler's own)
     /// `2^(2 × release)` times as long: `release` is -1..1, a quarter to four times
-    /// ([`loopcraft_project::Note::release`]). A voice without a release stage takes no notice.
+    /// ([`jam_project::Note::release`]). A voice without a release stage takes no notice.
     pub fn stretch_release(&mut self, release: f32) {
         let release = if release.is_finite() { release.clamp(-1.0, 1.0) } else { 0.0 };
         let by = 2f32.powf(2.0 * release);

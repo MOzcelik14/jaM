@@ -1,5 +1,5 @@
 use super::*;
-use loopcraft_project::{EffectSlot, Note, Plugin, PluginKind};
+use jam_project::{EffectSlot, Note, Plugin, PluginKind};
 
 /// A kick on the first beat into `effect` on its mixer track, at 8 kHz. The pattern does not loop.
 fn renderer(effect: Plugin, smart_disable: bool) -> Renderer {

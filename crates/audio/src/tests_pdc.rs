@@ -2,7 +2,7 @@
 
 use super::tests_more::{plugin_with, rms, sine, through};
 use super::*;
-use loopcraft_project::{Channel, EffectSlot, Note, Plugin, PluginKind, STEP, Send, envelope_controller as ev, maximizer as mx, peak_controller as pk};
+use jam_project::{Channel, EffectSlot, Note, Plugin, PluginKind, STEP, Send, envelope_controller as ev, maximizer as mx, peak_controller as pk};
 
 const RATE: u32 = 44100;
 /// Five milliseconds at [`RATE`], as the Maximizer rounds them.
@@ -187,7 +187,7 @@ fn a_maximizer_that_looks_ahead_holds_the_peaks_between_the_samples_and_distorts
         through(plugin_with(PluginKind::Maximizer, &[(mx::GAIN, gain), (mx::CEILING, ceiling), (mx::LOOKAHEAD, ms)]), input)
     };
     // The signals of the test without look-ahead.
-    let mut noise = loopcraft_dsp::Noise(12345);
+    let mut noise = jam_dsp::Noise(12345);
     let white: Vec<f32> = (0..88200).map(|_| noise.next()).collect();
     let bursts: Vec<f32> = sine(1000.0, 1.0, 88200).iter().enumerate().map(|(i, s)| if (i / 4410) % 2 == 0 { *s } else { 0.0 }).collect();
     let clicks: Vec<f32> = (0..44100).map(|i| if i % 1000 == 0 { 1.0 } else { 0.0 }).collect();
@@ -490,7 +490,7 @@ fn an_envelope_controller_hears_the_notes_before_a_stop_marker_in_its_block() {
     let id = p.channels[0].id;
     p.patterns[0].notes.insert(id, vec![Note { len: 384, ..Note::default() }]);
     p.clips.push(Clip { track: 0, start: 0, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() });
-    p.markers.push(loopcraft_project::Marker { tick: STEP, kind: MarkerKind::Stop, ..Default::default() });
+    p.markers.push(jam_project::Marker { tick: STEP, kind: MarkerKind::Stop, ..Default::default() });
     let mut r = Renderer::new(Arc::new(p), bank, RATE as f32);
     r.mode = PlayMode::Song;
     r.play();
@@ -528,7 +528,7 @@ fn an_envelope_controller_drives_its_link_by_its_automated_amount() {
         p.clips.push(clip(0, ClipSource::Pattern { index: 0 }));
         if let Some(amount) = amount {
             let target = Target::EffectParam { insert: 3, slot: 0, param: ev::AMOUNT };
-            p.automation.push(loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, amount)], ..Default::default() });
+            p.automation.push(jam_project::AutomationClip { target, points: vec![jam_project::AutoPoint::at(0, amount)], ..Default::default() });
             p.clips.push(clip(1, ClipSource::Automation { index: 0 }));
         }
         render_offline(Arc::new(p), bank.clone(), RATE, PlayMode::Song, 0.0)
@@ -551,7 +551,7 @@ fn an_envelope_controller_drives_its_link_while_automation_has_it_on() {
         let clip = |track: usize, source: ClipSource| Clip { track, start: 0, len: 384, offset: 0, source, muted: false, group: 0, audio: Default::default() };
         p.clips.push(clip(0, ClipSource::Pattern { index: 0 }));
         let target = Target::EffectEnabled { insert: 3, slot: 0 };
-        p.automation.push(loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, automated)], ..Default::default() });
+        p.automation.push(jam_project::AutomationClip { target, points: vec![jam_project::AutoPoint::at(0, automated)], ..Default::default() });
         p.clips.push(clip(1, ClipSource::Automation { index: 0 }));
         render_offline(Arc::new(p), bank.clone(), RATE, PlayMode::Song, 0.0)
     };
@@ -701,7 +701,7 @@ fn a_note_already_held_when_a_controller_starts_listening_opens_nothing() {
 
 #[test]
 fn an_envelope_controller_lets_go_where_a_launched_clip_is_cut() {
-    use loopcraft_project::perform::{LaunchMode, Quantize};
+    use jam_project::perform::{LaunchMode, Quantize};
     // A gate clip of a long note, launched and let go a quarter of a second later.
     let mut p = Project { tempo: 120.0, ..keyed(&[]) };
     let id = p.channels[0].id;
@@ -931,7 +931,7 @@ fn an_edit_elsewhere_never_lets_a_controller_switched_off_by_automation_drive_fo
     let clip = |track: usize, source: ClipSource| Clip { track, start: 0, len: 384, offset: 0, source, muted: false, group: 0, audio: Default::default() };
     p.clips.push(clip(0, ClipSource::Pattern { index: 0 }));
     let target = Target::EffectEnabled { insert: 3, slot: 0 };
-    p.automation.push(loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, 0.0)], ..Default::default() });
+    p.automation.push(jam_project::AutomationClip { target, points: vec![jam_project::AutoPoint::at(0, 0.0)], ..Default::default() });
     p.clips.push(clip(1, ClipSource::Automation { index: 0 }));
     let p = Arc::new(p);
     let mut r = Renderer::new(p.clone(), Arc::new(SampleBank::new()), RATE as f32);
@@ -1105,7 +1105,7 @@ fn a_glide_onto_a_note_already_cut_off_ends_where_the_cut_is() {
         if cut {
             p.patterns[0].notes.insert(cutter, vec![Note { start: 2 * STEP, len: STEP, ..Note::default() }]);
         }
-        p.patterns.push(loopcraft_project::Pattern::default());
+        p.patterns.push(jam_project::Pattern::default());
         p.patterns[1].notes.insert(glider, vec![Note { start: STEP, key: 64, ..long }]);
         let clip = |track: usize, index: usize| Clip {
             track,

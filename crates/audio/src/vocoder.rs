@@ -9,8 +9,8 @@
 
 use std::f32::consts::{SQRT_2, TAU};
 
-use loopcraft_dsp::{Noise, Osc, Svf, Wave, fract, note_hz, settle, svf_g};
-use loopcraft_project::{Plugin, formant as vw, vocoder as vc};
+use jam_dsp::{Noise, Osc, Svf, Wave, fract, note_hz, settle, svf_g};
+use jam_project::{Plugin, formant as vw, vocoder as vc};
 
 use crate::fx::SILENT;
 use crate::more::Ctx;

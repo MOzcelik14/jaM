@@ -202,7 +202,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_real_soft_limit_is_raised() {
-        const CHILD: &str = "LOOPCRAFT_OPEN_FILES_CHILD";
+        const CHILD: &str = "JAM_OPEN_FILES_CHILD";
         const LOW: u64 = 64;
         if std::env::var_os(CHILD).is_some() {
             let (_, hard) = sys::get().expect("read the limit");

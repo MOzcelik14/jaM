@@ -1,7 +1,7 @@
 //! The playlist's tempo and signature lane: what it adds to the tempo automation clip and how it
 //! opens that clip's editor. (The signature changes it shows are markers: `marker.signature`.)
 
-use loopcraft_project::{ClipSource, Project, Target, Tick};
+use jam_project::{ClipSource, Project, Target, Tick};
 use serde_json::{Value, json};
 
 use crate::arrange::playhead;

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- shared-mime-info definition for jaM. projects (.loopproj, JSON).
+     Installed to /usr/share/mime/packages/ (update-mime-database runs on install). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-jam">
+    <comment>jaM. project</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="com.prism.jam"/>
+    <glob pattern="*.loopproj"/>
+  </mime-type>
+</mime-info>

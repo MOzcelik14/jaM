@@ -2,7 +2,7 @@
 //! settings (folders, backups), the plugin manager and the background options.
 //!
 //! Which window is open is the engine's to say (`view.workspace` in `engine.inspect`), and what
-//! they show are preferences (see `loopcraft_engine::workspace`); nothing here keeps state of its
+//! they show are preferences (see `jam_engine::workspace`); nothing here keeps state of its
 //! own but the list of backup files, which is read from disk once a second while it shows.
 
 use std::borrow::Cow;
@@ -10,14 +10,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::workspace::{self as engine, Backdrop, Backup, Tone, Window};
-use loopcraft_engine::{library, prefs};
-use loopcraft_project::PluginKind;
+use jam_engine::workspace::{self as engine, Backdrop, Backup, Tone, Window};
+use jam_engine::{library, prefs};
+use jam_project::PluginKind;
 use serde_json::json;
 
 use crate::theme as t;
 use crate::widgets::{self, LINE};
-use crate::{FileDialog, LoopcraftApp, browser, pickers};
+use crate::{FileDialog, JamApp, browser, pickers};
 
 /// Height of a settings row, and the width its caption takes.
 const ROW: f32 = 30.0;
@@ -74,7 +74,7 @@ pub fn egui_id(window: Window) -> egui::Id {
     egui::Id::unique(("workspace", window as u8))
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(window) = app.session.view.workspace else { return };
     let (title, size) = match window {
         Window::Files => ("File settings", vec2(520.0, 424.0)),
@@ -110,7 +110,7 @@ fn cut(rect: &mut Rect, width: f32) -> Rect {
 }
 
 /// A folder: its path in a display (whole in the hint bar) and a key that shows it in the file manager.
-fn folder(app: &mut LoopcraftApp, ui: &Ui, id: &str, mut rect: Rect, path: Option<&Path>) {
+fn folder(app: &mut JamApp, ui: &Ui, id: &str, mut rect: Rect, path: Option<&Path>) {
     let open = cut(&mut rect, 54.0);
     let shown = path.map_or(Cow::Borrowed("Not available"), Path::to_string_lossy);
     widgets::hit(app, ui, &format!("{id}.path"), rect, Sense::hover(), &shown);
@@ -125,7 +125,7 @@ fn folder(app: &mut LoopcraftApp, ui: &Ui, id: &str, mut rect: Rect, path: Optio
 
 /// A value in a display between a key that lowers it and one that raises it. Returns the step
 /// (-1 or 1) a key asked for.
-fn stepper(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, hint: &str) -> Option<i32> {
+fn stepper(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, shown: &str, hint: &str) -> Option<i32> {
     const KEY: f32 = 24.0;
     let display = Rect::from_min_max(rect.min + vec2(KEY + 6.0, 0.0), pos2(rect.left() + KEY + 6.0 + 132.0, rect.bottom()));
     widgets::lcd(ui.painter(), display, shown, 12.0, t::TEXT(), Align2::CENTER_CENTER);
@@ -140,7 +140,7 @@ fn stepper(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, h
 }
 
 /// A list set into the page; `empty` says what it would hold while it holds nothing.
-fn listing(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, rect: Rect, count: usize, empty: &str, line: impl FnMut(&mut LoopcraftApp, &Ui, usize, Rect)) {
+fn listing(app: &mut JamApp, ui: &mut Ui, id: &str, rect: Rect, count: usize, empty: &str, line: impl FnMut(&mut JamApp, &Ui, usize, Rect)) {
     widgets::sunken(ui.painter(), rect, 3.0, t::INSET_DARK());
     if count == 0 {
         widgets::label(ui.painter(), Rect::from_min_size(rect.min + vec2(10.0, 2.0), vec2(rect.width() - 20.0, LINE)), empty, 12.0, t::TEXT_DIM());
@@ -161,9 +161,9 @@ fn backups(ui: &Ui, now: f64) -> Arc<Vec<Backup>> {
     list
 }
 
-/// Options ▸ File settings: where LoopCraft keeps its files, the folders the browser searches,
+/// Options ▸ File settings: where jaM. keeps its files, the folders the browser searches,
 /// how often unsaved work is copied, and the backups of saved projects.
-fn files(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+fn files(app: &mut JamApp, ui: &mut Ui, area: Rect) {
     let p = ui.painter().clone();
     let prefs = app.session.prefs();
     let mut y = area.top();
@@ -231,14 +231,14 @@ fn files(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 
 /// Options ▸ Manage plugins: every instrument and effect with a star (listed first) and a light
 /// (lit while it is on offer in the pickers, the browser and the menus).
-fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+fn plugins(app: &mut JamApp, ui: &mut Ui, area: Rect) {
     let (built_in, installed) = area.split_left_right_at_x(area.left() + 300.0);
     built_ins(app, ui, built_in.with_max_x(built_in.right() - 12.0));
     installed_plugins(app, ui, installed);
 }
 
-/// LoopCraft's own instruments and effects: each offered or not, and a favourite or not.
-fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+/// jaM.'s own instruments and effects: each offered or not, and a favourite or not.
+fn built_ins(app: &mut JamApp, ui: &mut Ui, area: Rect) {
     let options = prefs::stored().workspace;
     let (head, lines) = area.split_top_bottom_at_y(area.top() + LINE);
     widgets::label(ui.painter(), head, "Built-in (★ listed first)", 11.0, t::TEXT_DIM());
@@ -263,8 +263,8 @@ fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 
 /// The plugins installed on the computer, each offered or not and a favourite or not; the folders
 /// of one's own they are looked for in besides the standard ones; and a look for them again.
-fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
-    let list = loopcraft_engine::hosting::installed_plugins();
+fn installed_plugins(app: &mut JamApp, ui: &mut Ui, area: Rect) {
+    let list = jam_engine::hosting::installed_plugins();
     let options = prefs::stored().workspace;
     let folders = options.plugin_folders.clone();
     let foot = 3.0 * LINE + folders.len().min(4) as f32 * LINE;
@@ -326,7 +326,7 @@ fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     {
         app.exec("plugin.rescan", json!({}));
     }
-    let scan = loopcraft_engine::hosting::scan_status();
+    let scan = jam_engine::hosting::scan_status();
     if widgets::text_button(
         app,
         ui,
@@ -353,7 +353,7 @@ fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 }
 
 /// A swatch that can be picked: `fill` paints it, and the one in use wears the accent.
-fn swatch(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, current: bool, hint: &str, fill: impl FnOnce(&egui::Painter, Rect)) -> bool {
+fn swatch(app: &mut JamApp, ui: &Ui, id: &str, rect: Rect, current: bool, hint: &str, fill: impl FnOnce(&egui::Painter, Rect)) -> bool {
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     fill(p, rect.shrink(1.0));
@@ -364,7 +364,7 @@ fn swatch(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, current: bool, 
 }
 
 /// View ▸ Background: how the desk is painted, and in which of the theme's tones.
-fn background(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
+fn background(app: &mut JamApp, ui: &Ui, area: Rect) {
     let p = ui.painter().clone();
     let (style, tone) = engine::backdrop();
     let mut y = area.top();
@@ -397,7 +397,7 @@ fn background(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
 
     /// Only looks: the preferences are one per process, and the settings tests change them.
     #[test]
@@ -408,8 +408,8 @@ mod tests {
             session.execute("playlist.addClip", &json!({"start": start})).unwrap();
         }
         session.execute("playlist.group", &json!({"clips": [0, 2]})).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
-        let shown = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, command: &str, ids: &[&str]| {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
+        let shown = |h: &mut egui_kittest::Harness<'_, JamApp>, command: &str, ids: &[&str]| {
             h.state_mut().session.execute(command, &json!({"open": true})).unwrap();
             h.run_steps(3);
             let on_screen: Vec<&str> = h.state().last_widgets.iter().map(|(id, _)| id.as_str()).collect();

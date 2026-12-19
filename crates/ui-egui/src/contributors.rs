@@ -15,7 +15,7 @@ struct Account {
 static SNAPSHOT: LazyLock<Result<Snapshot, serde_json::Error>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../../contributors/contributors.json")));
 
-pub(crate) fn show(app: &mut crate::LoopcraftApp, ui: &mut egui::Ui) {
+pub(crate) fn show(app: &mut crate::JamApp, ui: &mut egui::Ui) {
     let Ok(snapshot) = &*SNAPSHOT else {
         ui.label("Contributor credits unavailable");
         return;

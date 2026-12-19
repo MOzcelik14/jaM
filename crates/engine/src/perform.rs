@@ -1,7 +1,7 @@
 //! Performance mode: the playlist played live. Each playlist track is a lane of clips to launch,
 //! and the song's clips are its slots, in columns by where they start, so a column is a scene
 //! ([`Grid`]). What plays, what waits and when a lane switches is the renderer's
-//! ([`loopcraft_audio::perform`]); what is chosen here (performance mode on or off, the launch
+//! ([`jam_audio::perform`]); what is chosen here (performance mode on or off, the launch
 //! quantisation, each clip's launch mode, the take being recorded, the MIDI channel whose notes
 //! launch the pads) is the session's and is not saved with the project.
 //!
@@ -12,10 +12,10 @@
 
 use std::collections::BTreeMap;
 
-use loopcraft_audio::PlayMode;
-use loopcraft_audio::perform::{Lane, MAX_PASSES, Pass};
-pub use loopcraft_project::perform::{LaunchMode, Quantize};
-use loopcraft_project::{Clip, ClipSource, MAX_TICK, Project, Tick};
+use jam_audio::PlayMode;
+use jam_audio::perform::{Lane, MAX_PASSES, Pass};
+pub use jam_project::perform::{LaunchMode, Quantize};
+use jam_project::{Clip, ClipSource, MAX_TICK, Project, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -334,8 +334,8 @@ pub(crate) fn inspect(s: &Session, lanes: &[Lane]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_audio::LeadIn;
-    use loopcraft_project::{Note, PPQ};
+    use jam_audio::LeadIn;
+    use jam_project::{Note, PPQ};
 
     use super::*;
 

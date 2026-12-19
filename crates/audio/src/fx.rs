@@ -3,11 +3,11 @@
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
 use std::sync::Arc;
 
-use loopcraft_dsp::{
+use jam_dsp::{
     Biquad, BiquadKind, Compressor, Convolver, Crossover, DelayLine, Hilbert, Impulse, Reverb, Squeeze, Svf, db_to_gain, follow_by, follow_kept, fract,
     gain_to_db, settle, svf_g, wrap,
 };
-use loopcraft_project::{
+use jam_project::{
     EffectSlot, PluginKind, analyser as an, auto_pan, convolution as cv, freq_shifter as fs, imager as im, multiband as mb, parametric_eq as peq,
     pitch_shifter as ps,
 };

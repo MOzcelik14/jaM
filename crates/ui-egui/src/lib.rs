@@ -1,5 +1,5 @@
-//! The LoopCraft egui frontend. A thin shell over [`loopcraft_engine::Session`]: panels read the
-//! project and dispatch commands; nothing here owns document state. The same [`LoopcraftApp`] runs
+//! The jaM. egui frontend. A thin shell over [`jam_engine::Session`]: panels read the
+//! project and dispatch commands; nothing here owns document state. The same [`JamApp`] runs
 //! in the desktop app, the web app and the headless snapshot harness, and is fully drivable through
 //! [`ControlRequest`]s (commands, state inspection, synthetic pointer and keyboard input).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -10,12 +10,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::views::{self, Layout, Snap};
-use loopcraft_engine::{
+use jam_engine::views::{self, Layout, Snap};
+use jam_engine::{
     COMMANDS, Held, LINKS, Session, Snapshot, prefs,
     recopts::{HeldChannel, LeadIn},
 };
-use loopcraft_project::{PluginKind, STEP};
+use jam_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
 mod audioedit;
@@ -104,7 +104,7 @@ pub const UNDRAWN_AFTER: Duration = Duration::from_secs(2);
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 /// What a requester hears when no frame took its request on in time.
-pub const UNDRAWN: &str = "the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so LoopCraft can't answer until it's visible; the request was not carried out";
+pub const UNDRAWN: &str = "the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so jaM. can't answer until it's visible; the request was not carried out";
 
 /// Sends one request to the app and waits for its reply, for a control channel on another thread
 /// than the app's. `wake` asks the app for a frame. A request no frame takes on within
@@ -181,7 +181,7 @@ impl FileDialog {
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
 pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
 
-pub use loopcraft_engine::recording::TakeFile;
+pub use jam_engine::recording::TakeFile;
 pub use recording::{InputInfo, Latency, Monitored};
 
 /// The system audio input, supplied by hosts that have one. `start` begins a take (opening the
@@ -215,7 +215,7 @@ pub trait AudioRecorder {
     }
     /// Input monitoring: passes the live input on (opening the device) until handed `None`.
     fn monitor(&mut self, _to: Option<Monitored>) -> Result<(), String> {
-        Err("this version of LoopCraft cannot pass its input on".into())
+        Err("this version of jaM. cannot pass its input on".into())
     }
 }
 
@@ -226,7 +226,7 @@ const INPUT_THRESHOLD: f32 = 0.05;
 /// the wait is not part of the take.
 /// shortcut: a take whose song a key started (the input stayed quiet) keeps the wait at its head;
 /// time the wait if recording audio is ever begun that way.
-fn heard(mut audio: loopcraft_dsp::AudioBuffer) -> loopcraft_dsp::AudioBuffer {
+fn heard(mut audio: jam_dsp::AudioBuffer) -> jam_dsp::AudioBuffer {
     let loud = |i: usize| audio.channels.iter().any(|c| c.get(i).is_some_and(|s| s.abs() > INPUT_THRESHOLD));
     let first = (0..audio.frames()).find(|&i| loud(i)).unwrap_or(0);
     for channel in &mut audio.channels {
@@ -245,11 +245,11 @@ fn heard(mut audio: loopcraft_dsp::AudioBuffer) -> loopcraft_dsp::AudioBuffer {
 pub trait AudioSettingsHost {
     fn outputs(&self) -> Vec<String>;
     fn inputs(&self) -> Vec<String>;
-    fn apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Result<String, String>;
+    fn apply(&mut self, prefs: &jam_engine::prefs::Prefs) -> Result<String, String>;
     /// Begins opening the output for `prefs` without blocking the interface thread. Synchronous
     /// hosts answer immediately; desktop hosts open in the background and deliver the outcome
     /// through [`Self::poll`].
-    fn start_apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Option<Result<String, String>> {
+    fn start_apply(&mut self, prefs: &jam_engine::prefs::Prefs) -> Option<Result<String, String>> {
         Some(self.apply(prefs))
     }
     /// Finishes a background [`Self::start_apply`] once the device has opened or failed, and
@@ -294,7 +294,7 @@ pub trait SystemSettingsHost {
 }
 
 /// Installed plugins' own editors, supplied by hosts that load plugins
-/// ([`loopcraft_engine::hosting`]). A copy is named by its handle ([`loopcraft_audio::hosted::Plugin::handle`]).
+/// ([`jam_engine::hosting`]). A copy is named by its handle ([`jam_audio::hosted::Plugin::handle`]).
 pub trait PluginHost {
     /// Does what the plugins left for the interface's thread. Called every frame, and when woken
     /// while the window is hidden and nothing is drawn.
@@ -605,7 +605,7 @@ enum Bound {
     Script(String),
 }
 
-pub struct LoopcraftApp {
+pub struct JamApp {
     #[cfg(not(target_arch = "wasm32"))]
     updates: updates::Updates,
     pub session: Session,
@@ -689,12 +689,12 @@ pub struct LoopcraftApp {
     /// The note-recording pass as the last frame saw it: whether one ran (over the song or the
     /// pattern), and where the playhead was.
     pass: (Option<bool>, f64),
-    recording_move: Option<loopcraft_audio::RecordingMove>,
+    recording_move: Option<jam_audio::RecordingMove>,
     /// Notes rounded to the next lap. Their last playable grid position is used if the take stops first.
     next_lap: Vec<(HeldChannel, Value)>,
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down (`None` when it is not to be recorded, or Record as steps wrote it then) and how
-    /// hard (see [`LoopcraftApp::play`]).
+    /// hard (see [`JamApp::play`]).
     held: Vec<(u8, HeldChannel, Option<f64>, Option<f32>)>,
     /// The MIDI channels whose sustain pedal is down, and the keys let go while one is, still
     /// sounding.
@@ -728,7 +728,7 @@ pub struct LoopcraftApp {
     pub(crate) focus: focus::Focus,
 }
 
-impl LoopcraftApp {
+impl JamApp {
     /// Show the last update's result once the native window begins drawing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn show_update_outcome_on_start(&mut self) {
@@ -738,7 +738,7 @@ impl LoopcraftApp {
     pub fn new(session: Session) -> Self {
         #[cfg(test)]
         rig::scratch_data();
-        LoopcraftApp {
+        JamApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
             session,
@@ -829,7 +829,7 @@ impl LoopcraftApp {
         self
     }
 
-    /// For hosts that open the window without decorations: LoopCraft draws its own title bar.
+    /// For hosts that open the window without decorations: jaM. draws its own title bar.
     pub fn with_custom_chrome(mut self) -> Self {
         self.chrome = true;
         self
@@ -839,7 +839,7 @@ impl LoopcraftApp {
     /// recovery copy of this one. For hosts with a real user (not the snapshot harness).
     pub fn with_recovery(mut self) -> Self {
         self.recovery = true;
-        if loopcraft_engine::autosave::recovery().is_some() {
+        if jam_engine::autosave::recovery().is_some() {
             self.confirm = Some(Confirm::Recover);
         }
         self
@@ -865,7 +865,7 @@ impl LoopcraftApp {
     /// For hosts with a real user and audio devices: the saved preferences apply from the start
     /// (theme and options here, the audio settings through `host`) and are kept on exit.
     pub fn with_audio_settings(mut self, host: Box<dyn AudioSettingsHost>) -> Self {
-        self.session.apply_prefs(&loopcraft_engine::prefs::stored());
+        self.session.apply_prefs(&jam_engine::prefs::stored());
         self.settings.attach(host);
         self
     }
@@ -898,7 +898,7 @@ impl LoopcraftApp {
         theme::install_fonts(ctx);
         theme::set(self.session.view.theme);
         theme::install(ctx);
-        // The interface scale is LoopCraft's (Settings, or the system's): egui's own zoom keys
+        // The interface scale is jaM.'s (Settings, or the system's): egui's own zoom keys
         // would change it behind the setting's back.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         // Interface scale, high contrast and reduce motion as known now, before the first pass.
@@ -912,7 +912,7 @@ impl LoopcraftApp {
     /// settings pick, moved earlier by the round trip ([`recording`]).
     fn end_take(&mut self) {
         let (Some(pos), Some(recorder)) = (self.take.take(), self.recorder.as_mut()) else { return };
-        let (waited, stopped, saved) = (std::mem::take(&mut self.waited), recorder.stop(), loopcraft_engine::prefs::stored());
+        let (waited, stopped, saved) = (std::mem::take(&mut self.waited), recorder.stop(), jam_engine::prefs::stored());
         let kept = stopped.and_then(|mut file| {
             let committed = file.read().and_then(|audio| {
                 let audio = recording::chosen(audio, saved.input_channel as usize, saved.input_stereo, saved.mono_files);
@@ -922,7 +922,7 @@ impl LoopcraftApp {
             match committed {
                 Ok(_) => Ok(file.trouble().map(str::to_string)),
                 // Kept it could not be for want of disk: what was recorded stays where it is.
-                Err(loopcraft_engine::Error::Io(e)) if file.frames() > 0 => Err(format!("{e}. The take is kept as it was recorded, in {}", file.keep())),
+                Err(jam_engine::Error::Io(e)) if file.frames() > 0 => Err(format!("{e}. The take is kept as it was recorded, in {}", file.keep())),
                 Err(e) => Err(e.to_string()),
             }
         });
@@ -946,7 +946,7 @@ impl LoopcraftApp {
     fn record_audio(&mut self) {
         if self.session.record_audio && self.recorder.is_none() {
             self.exec("options.recordAudio", json!({"on": false}));
-            self.status = "Recording audio needs an audio input: it is not available in this version of LoopCraft".into();
+            self.status = "Recording audio needs an audio input: it is not available in this version of jaM.".into();
         }
         // A cancelled recording lets its take go, and its file with it.
         if std::mem::take(&mut self.session.live.cancelled)
@@ -1353,7 +1353,7 @@ impl LoopcraftApp {
         } else {
             project.channels.get(at("channel", session.channel)).map(|channel| &channel.plugin)
         };
-        plugin.zip(p["name"].as_str()).is_some_and(|(plugin, name)| loopcraft_engine::userpresets::find(plugin.kind, name).is_some())
+        plugin.zip(p["name"].as_str()).is_some_and(|(plugin, name)| jam_engine::userpresets::find(plugin.kind, name).is_some())
     }
 
     fn show_prompt(&mut self, ctx: &egui::Context) {
@@ -1405,7 +1405,7 @@ impl LoopcraftApp {
         }
     }
 
-    /// The questions LoopCraft ever interrupts with: unsaved changes before they are lost, renders
+    /// The questions jaM. ever interrupts with: unsaved changes before they are lost, renders
     /// still running, work left behind by a session that ended badly, and a preset about to be saved over.
     fn show_confirm(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm.take() else { return };
@@ -1516,7 +1516,7 @@ impl LoopcraftApp {
                     ui.label(i18n::trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))]));
                     ui.add_space(6.0);
                     ui.label(tr("Beats, patterns and songs. Free and open source,"));
-                    ui.label(tr("based on LoopCraft (MIT OR Apache-2.0) for prisM. Suite."));
+                    ui.label(tr("based on jaM. (MIT OR Apache-2.0) for prisM. Suite."));
                     ui.add_space(8.0);
                     for (id, label, url) in LINKS {
                         let link = ui.link(tr(label));
@@ -1554,7 +1554,7 @@ impl LoopcraftApp {
             if file.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
                 self.exec("file.openZip", json!({"path": path}));
             } else {
-                self.open_file(&path, loopcraft_engine::library::kind_of(file));
+                self.open_file(&path, jam_engine::library::kind_of(file));
             }
         }
     }
@@ -1634,7 +1634,7 @@ impl LoopcraftApp {
         let revision = prefs::revision();
         if self.bound.0 != Some(revision) {
             // Each grid dispatches its own shortcuts while it has the keyboard.
-            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id));
+            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !jam_engine::gridkeys::on_grid(c.id));
             let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
             let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
             let mut bound: Vec<_> = commands.chain(scripts).collect();
@@ -1979,7 +1979,7 @@ impl LoopcraftApp {
                 .collect()
         });
         for (offset, pressed) in events {
-            self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
+            self.play(jam_project::ROOT_KEY + offset, pressed, None);
         }
     }
 
@@ -2052,10 +2052,10 @@ impl LoopcraftApp {
 
     /// A command in the main menu (`menu.<command id>`). A switch that is on shows it, and Last
     /// tweaked names the parameter. Returns whether it was chosen.
-    fn menu_command(&mut self, ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str) -> bool {
+    fn menu_command(&mut self, ui: &mut egui::Ui, c: &'static jam_engine::Command, label: &str) -> bool {
         let label = i18n::tid(c.id, label);
         let session = &self.session;
-        let checked = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id));
+        let checked = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| jam_engine::workspace::checked(c.id));
         let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
         let (shortcut, mark) = (prefs::shortcut_of(c.id), checked.map_or(widgets::Mark::None, widgets::Mark::Tick));
         let row = widgets::MenuRow::new(tweaked.as_deref().unwrap_or(label)).shortcut(&shortcut).mark(mark);
@@ -2099,7 +2099,7 @@ impl LoopcraftApp {
     /// (`menu.file.template.<n>`, in the order `file.templates` lists them). Returns the name of the
     /// one chosen.
     fn template_menu(&mut self, ui: &mut egui::Ui) -> Option<String> {
-        let yours = loopcraft_engine::bounce::templates();
+        let yours = jam_engine::bounce::templates();
         if !yours.is_empty() {
             ui.separator();
         }
@@ -2186,7 +2186,7 @@ impl LoopcraftApp {
                         // The instruments, built in and installed, scroll as one list.
                         (add_kind, add_installed) = widgets::menu_scroll(ui, id, |ui| {
                             let mut kind = None;
-                            for k in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
+                            for k in jam_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
                                 if widgets::menu_item(self, ui, id, k.id(), &workspace::kind_label(k), true) {
                                     kind = Some(k);
                                 }
@@ -2389,7 +2389,7 @@ impl LoopcraftApp {
             craft_window::title_bar::empty_area(ui, rect);
         }
         let project = self.session.project.clone();
-        let on = |app: &LoopcraftApp, id: &str| app.session.checked(id) == Some(true);
+        let on = |app: &JamApp, id: &str| app.session.checked(id) == Some(true);
         // The window's own buttons keep the right end of the upper row.
         let (y1, y2, right) = (rect.top() + 3.0, rect.top() + 45.0, rect.right() - 4.0);
         let right_one = self.window_buttons(ui, rect) - 4.0;
@@ -3289,7 +3289,7 @@ impl LoopcraftApp {
     }
 }
 
-impl eframe::App for LoopcraftApp {
+impl eframe::App for JamApp {
     fn on_exit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         self.updates.finish();
@@ -3301,7 +3301,7 @@ impl eframe::App for LoopcraftApp {
         }
         // A clean exit: whatever was unsaved was let go on purpose.
         if self.recovery {
-            loopcraft_engine::autosave::clear();
+            jam_engine::autosave::clear();
         }
     }
 
@@ -3386,7 +3386,7 @@ const SNAPS: [Snap; 13] = [
 
 /// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
 /// (Main). The picker and its command share an id.
-pub(crate) fn snap_picker(app: &mut LoopcraftApp, ui: &egui::Ui, id: &str, rect: Rect, local: Option<Snap>) {
+pub(crate) fn snap_picker(app: &mut JamApp, ui: &egui::Ui, id: &str, rect: Rect, local: Option<Snap>) {
     let shown = local.map_or_else(|| i18n::trf("Main: {snap}", &[("snap", &tr(app.session.view.snap.label()))]), |snap| tr(snap.label()).to_string());
     let options: Vec<&str> = std::iter::once("Main").chain(SNAPS.iter().map(|snap| snap.label())).collect();
     let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
@@ -3458,7 +3458,7 @@ fn typing_note(key: egui::Key, physical: Option<egui::Key>) -> Option<u8> {
 mod tests {
     use super::*;
 
-    const BEAT: u32 = loopcraft_project::PPQ;
+    const BEAT: u32 = jam_project::PPQ;
 
     /// An input that "hears" a short ramp at this level, or cannot be opened; the take it writes.
     struct Input(bool, std::rc::Rc<std::cell::Cell<f32>>, Option<TakeFile>);
@@ -3485,10 +3485,10 @@ mod tests {
     }
 
     /// An app whose project is "saved" in its own temporary folder, at 120 BPM: 250 frames a tick.
-    fn app(name: &str) -> (LoopcraftApp, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("loopcraft-ui-{name}-{}", std::process::id()));
+    fn app(name: &str) -> (JamApp, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("jam-ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut app = LoopcraftApp::new(Session::default());
+        let mut app = JamApp::new(Session::default());
         app.session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
         app.exec("transport.tempo", json!({"bpm": 120}));
         (app, dir)
@@ -3497,7 +3497,7 @@ mod tests {
     /// The audio device plays `frames`, and the next frame of the app begins: it sees the
     /// transport and Record as the session has them, and follows the recording pass.
     /// Renders `frames` and returns their peak.
-    fn advance(app: &mut LoopcraftApp, frames: usize) -> f32 {
+    fn advance(app: &mut JamApp, frames: usize) -> f32 {
         let (playing, tick, lead, movement, peak) = app.session.with_renderer(|r| {
             let mut out = vec![0.0; frames * 2];
             r.render(&mut out);
@@ -3510,7 +3510,7 @@ mod tests {
     }
 
     /// Advances `ticks` ticks (of 250 audio frames each): whether a voice started in any of them.
-    fn starts(app: &mut LoopcraftApp, ticks: usize) -> bool {
+    fn starts(app: &mut JamApp, ticks: usize) -> bool {
         let mut rose = false;
         for _ in 0..ticks {
             let before = app.session.with_renderer(|r| r.voice_count());
@@ -3521,7 +3521,7 @@ mod tests {
     }
 
     /// (start, key, len) of the first channel's notes in the first pattern, in order.
-    fn notes(app: &LoopcraftApp) -> Vec<(u32, u8, u32)> {
+    fn notes(app: &JamApp) -> Vec<(u32, u8, u32)> {
         let project = &app.session.project;
         let mut notes: Vec<_> = project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
         notes.sort_unstable();
@@ -3552,7 +3552,7 @@ mod tests {
     #[test]
     fn plugins_keep_running_while_the_window_is_hidden() {
         let idles = std::rc::Rc::new(std::cell::Cell::new(0));
-        let mut app = LoopcraftApp::new(Session::default()).with_plugin_host(Box::new(Idles(idles.clone())));
+        let mut app = JamApp::new(Session::default()).with_plugin_host(Box::new(Idles(idles.clone())));
         // What eframe runs for a window that is covered or minimised: `logic`, and no `ui`.
         let _ = egui::Context::default().run_logic(&egui::RawInput::default(), |ctx| {
             eframe::App::logic(&mut app, ctx, &mut eframe::Frame::_new_kittest());
@@ -3581,9 +3581,9 @@ mod tests {
     #[test]
     fn the_typing_keyboard_plays_where_the_key_is_whatever_the_layout_prints_on_it() {
         use egui::Key as K;
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(Session::default()));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_| JamApp::new(Session::default()));
         h.run_steps(3);
-        let strike = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, key: K, physical_key: Option<K>| {
+        let strike = |h: &mut egui_kittest::Harness<'_, JamApp>, key: K, physical_key: Option<K>| {
             let stroke = |pressed| egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
             h.event(stroke(true));
             h.run_steps(2);
@@ -3593,7 +3593,7 @@ mod tests {
             assert!(h.state().held.is_empty(), "{key:?} let go ends its note");
             held
         };
-        let root = loopcraft_project::ROOT_KEY;
+        let root = jam_project::ROOT_KEY;
         // QWERTY: the letter is the place.
         assert_eq!(strike(&mut h, K::Z, Some(K::Z)), [root]);
         assert_eq!(strike(&mut h, K::Y, Some(K::Y)), [root + 21]);
@@ -3625,15 +3625,14 @@ mod tests {
 
     #[test]
     fn charcoal_is_the_default_theme_and_every_theme_draws_the_whole_desk() {
-        use loopcraft_engine::Theme;
-        assert_eq!((Session::default().view.theme, loopcraft_engine::prefs::Prefs::default().theme), (Theme::Charcoal, Theme::Charcoal));
+        use jam_engine::Theme;
+        assert_eq!((Session::default().view.theme, jam_engine::prefs::Prefs::default().theme), (Theme::Charcoal, Theme::Charcoal));
         for theme in Theme::ALL {
             let mut session = Session::default();
             session.view.theme = theme;
             // Every docked panel, and a floating one: their title bars carry their tools.
             (session.view.piano_roll, session.view.mixer, session.view.floating.mixer) = (true, true, true);
-            let mut h =
-                egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 900.0)).build_eframe(move |_| LoopcraftApp::new(session).with_custom_chrome());
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 900.0)).build_eframe(move |_| JamApp::new(session).with_custom_chrome());
             h.run_steps(4);
             assert_eq!(theme::current(), theme);
             let drawn = |id: &str| h.state().last_widgets.iter().any(|(drawn, _)| drawn == id);
@@ -3836,7 +3835,7 @@ mod tests {
         app.exec("options.recordSteps", json!({"on": true}));
         app.exec("transport.record", json!({}));
         app.exec("transport.play", json!({}));
-        let voices = |app: &LoopcraftApp| app.session.with_renderer(|r| r.voice_count());
+        let voices = |app: &JamApp| app.session.with_renderer(|r| r.voice_count());
         // 250 frames a tick: struck two ticks before the third step, which it is written on.
         advance(&mut app, 0);
         advance(&mut app, 250 * (2 * STEP as usize - 2));
@@ -3941,7 +3940,7 @@ mod tests {
             // Looping, it goes round to the loop's start: the step there is the pattern's sixth (song tick 114).
             // Up to the End marker at 366, the last step the song plays is the pattern's sixteenth (song tick 342).
             let step = if looping { 5 * STEP } else { 15 * STEP };
-            assert_eq!(notes(&app), [(4 * STEP, loopcraft_project::ROOT_KEY, STEP), (step, 38, STEP)], "looping {looping}");
+            assert_eq!(notes(&app), [(4 * STEP, jam_project::ROOT_KEY, STEP), (step, 38, STEP)], "looping {looping}");
             app.exec("transport.record", json!({"on": false}));
             app.exec("transport.seek", json!({"tick": step - offset - 12}));
             app.exec("transport.play", json!({}));
@@ -3954,12 +3953,12 @@ mod tests {
     fn record_as_steps_writes_only_strikes_inside_the_take() {
         let (mut app, _) = app("record-steps-take");
         app.exec("channel.step", json!({"channel": 0, "step": 0}));
-        let first = vec![(0, loopcraft_project::ROOT_KEY, STEP)];
+        let first = vec![(0, jam_project::ROOT_KEY, STEP)];
         app.exec("options.recordSteps", json!({"on": true}));
         app.exec("options.startOnInput", json!({"on": true}));
         app.exec("transport.record", json!({}));
         let steps = app.session.history().0.len();
-        let take = |app: &mut LoopcraftApp| {
+        let take = |app: &mut JamApp| {
             app.exec("transport.play", json!({}));
             advance(app, 0);
             // The song waits: this strike starts it, on the first step, and opens the take.
@@ -4079,12 +4078,12 @@ mod tests {
         let (mut app, _) = app("song-take");
         app.exec("pattern.length", json!({"bars": 1}));
         let bar = app.session.project.bar_ticks();
-        let clips = |app: &LoopcraftApp| app.session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
+        let clips = |app: &JamApp| app.session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
         app.exec("transport.mode", json!({"mode": "song"}));
         app.exec("transport.record", json!({}));
         let steps = app.session.history().0.len();
         // One bar is 96000 frames: from bar 3, a note at its start and one at the start of bar 4.
-        let perform = |app: &mut LoopcraftApp| {
+        let perform = |app: &mut JamApp| {
             app.exec("transport.seek", json!({"tick": 2 * bar}));
             app.exec("transport.play", json!({}));
             advance(app, 1000);
@@ -4109,7 +4108,7 @@ mod tests {
         app.exec("transport.record", json!({"on": false}));
         app.exec("transport.seek", json!({"tick": 0}));
         app.exec("transport.play", json!({}));
-        let peak = |app: &mut LoopcraftApp, frames: usize| {
+        let peak = |app: &mut JamApp, frames: usize| {
             app.session.with_renderer(|r| {
                 let mut out = vec![0.0; frames * 2];
                 r.render(&mut out);
@@ -4562,7 +4561,7 @@ mod tests {
     }
 
     /// Record armed, the option on, and the transport as given: one frame of the recording logic.
-    fn frame(app: &mut LoopcraftApp, playing: bool) {
+    fn frame(app: &mut JamApp, playing: bool) {
         app.recording = true;
         app.transport.playing = playing;
         app.record_audio();
@@ -4570,9 +4569,9 @@ mod tests {
 
     #[test]
     fn a_take_runs_from_play_to_stop_and_lands_in_the_playlist() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-ui-take-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-ui-take-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut app = LoopcraftApp::new(Session::default());
+        let mut app = JamApp::new(Session::default());
         app.session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
         let channels = app.session.project.channels.len();
 
@@ -4632,9 +4631,9 @@ mod tests {
             }
         }
 
-        let mut app = LoopcraftApp::new(Session::default());
+        let mut app = JamApp::new(Session::default());
         let ctx = egui::Context::default();
-        let drop = |app: &mut LoopcraftApp, path: &str| {
+        let drop = |app: &mut JamApp, path: &str| {
             let file: egui::DroppedFileHandle = std::sync::Arc::new(Dropped(path.into()));
             ctx.begin_pass(egui::RawInput { dropped_files: vec![file], ..Default::default() });
             app.dropped_files(&ctx);
@@ -4655,11 +4654,11 @@ mod tests {
     #[test]
     fn with_context_installs_fonts_so_the_first_pass_draws_the_workspace() {
         let ctx = egui::Context::default();
-        let app = LoopcraftApp::new(Session::default()).with_context(&ctx);
+        let app = JamApp::new(Session::default()).with_context(&ctx);
         assert!(app.styled && app.fonts_ready);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             // Fonts installed before the first pass are active on pass 0 (including custom families).
-            let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap("LoopCraft".into(), t::display(14.0), t::TEXT()));
+            let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap("jaM.".into(), t::display(14.0), t::TEXT()));
             assert!(galley.size().x > 0.0);
         });
         assert!(!output.textures_delta.set.is_empty());
@@ -4674,8 +4673,8 @@ pub mod updates;
 /// A frame capture for a `ui.screenshot`, as the window hands it to its [`egui::ScreenshotCallback`].
 pub(crate) type Capture = std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>;
 
-/// What a copy or cut of ours leaves on the system clipboard ([`LoopcraftApp::clipboard_after_frame`]).
-pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
+/// What a copy or cut of ours leaves on the system clipboard ([`JamApp::clipboard_after_frame`]).
+pub(crate) const CLIPBOARD_TEXT: &str = "jaM. selection";
 
 /// The first copy, cut or paste among `events` from `from` on: where its gesture starts and
 /// where its copy, cut or paste event is. A Ctrl/Cmd press of C, X or V is one too: on its own

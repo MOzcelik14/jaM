@@ -1,7 +1,7 @@
 //! Time signature changes along the song: the metronome and the count-in go by the bar map.
 
 use super::*;
-use loopcraft_project::{Clip, Marker};
+use jam_project::{Clip, Marker};
 
 const SR: f32 = 8000.0;
 /// Frames a quarter note at 120 BPM.

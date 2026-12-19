@@ -2,18 +2,18 @@
 //! scripts that ran answered, newest first (a click shows a line's whole answer below the list),
 //! under a prompt that runs a line at a time: Tab completes a command id, Up and Down go through
 //! what was typed, and the line under the prompt names what the command takes. What ran, what was
-//! typed and the macro recorded are the engine's (`loopcraft_engine::scripts`); only the text
+//! typed and the macro recorded are the engine's (`jam_engine::scripts`); only the text
 //! being typed and the line picked are kept here, in egui's memory.
 
 use egui::{Align2, Rect, Ui, pos2, vec2};
-use loopcraft_engine::COMMANDS;
-use loopcraft_engine::scripts::Entry;
+use jam_engine::COMMANDS;
+use jam_engine::scripts::Entry;
 use serde_json::json;
 
 use crate::pickers::row;
 use crate::theme as t;
 use crate::widgets::{self, LINE};
-use crate::{LoopcraftApp, browser};
+use crate::{JamApp, browser};
 
 /// The prompt's text, how far back in what was typed Up has gone, the line picked in the list
 /// (counted from the newest), and the frame the window was last drawn in.
@@ -30,7 +30,7 @@ const ROW: f32 = 26.0;
 const OFFERED: usize = 6;
 
 /// The window's body, in the room `area` of its well.
-pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+pub(crate) fn body(app: &mut JamApp, ui: &mut Ui, area: Rect) {
     let memory = egui::Id::unique("scripts.typed");
     let mut typed: Typed = ui.data(|d| d.get_temp(memory)).unwrap_or_default();
     let frame = ui.ctx().cumulative_frame_nr();
@@ -58,7 +58,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 }
 
 /// The prompt; whether Enter was pressed in it.
-fn prompt(app: &mut LoopcraftApp, ui: &mut Ui, well: Rect, typed: &mut Typed, opened: bool) -> bool {
+fn prompt(app: &mut JamApp, ui: &mut Ui, well: Rect, typed: &mut Typed, opened: bool) -> bool {
     let id = egui::Id::unique("scripts.prompt");
     // The prompt's own keys, taken before the field sees them: Enter runs (and the caret stays),
     // Tab completes, Up and Down go through what was typed.
@@ -96,7 +96,7 @@ fn prompt(app: &mut LoopcraftApp, ui: &mut Ui, well: Rect, typed: &mut Typed, op
     let mut line = ui.new_child(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // (Tab completes here: it does not take the caret on to the next control.)
     let edit = egui::TextEdit::singleline(&mut typed.text).id(id).frame(egui::Frame::NONE).margin(0.0).lock_focus(true);
-    let edit = edit.char_limit(loopcraft_engine::scripts::MAX_BYTES);
+    let edit = edit.char_limit(jam_engine::scripts::MAX_BYTES);
     let edit = line.add(edit.hint_text("transport.tempo {\"bpm\": 128}").font(t::font(13.0)).text_color(t::TEXT()).desired_width(inside.width()));
     app.register("scripts.prompt", edit.rect);
     if edit.hovered() {
@@ -110,7 +110,7 @@ fn prompt(app: &mut LoopcraftApp, ui: &mut Ui, well: Rect, typed: &mut Typed, op
 }
 
 /// Runs the line typed, as a script of one line kept in the history.
-fn submit(app: &mut LoopcraftApp, typed: &mut Typed) {
+fn submit(app: &mut JamApp, typed: &mut Typed) {
     let line = typed.text.trim().to_string();
     if line.is_empty() {
         return;
@@ -163,7 +163,7 @@ fn offer(text: &str) -> String {
 }
 
 /// What the scripts that ran answered, newest first.
-fn entries(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, typed: &mut Typed) {
+fn entries(app: &mut JamApp, ui: &mut Ui, area: Rect, typed: &mut Typed) {
     let count = app.session.scripts().entries().len();
     if count == 0 {
         let none = "Nothing has run yet. Run a line above, a script from Tools > Scripts, or record a macro there.";
@@ -201,7 +201,7 @@ fn summary(entry: &Entry) -> String {
 }
 
 /// The whole answer of the line picked, laid out to be read.
-fn answer(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, picked: Option<usize>) {
+fn answer(app: &mut JamApp, ui: &mut Ui, area: Rect, picked: Option<usize>) {
     widgets::sunken(ui.painter(), area, 3.0, t::INSET_DARK());
     let entries = app.session.scripts().entries();
     let entry = picked.and_then(|n| entries.get(entries.len().checked_sub(n + 1)?));
@@ -227,7 +227,7 @@ fn answer(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, picked: Option<usize>
 }
 
 /// What is being recorded or how the lines went, and the window's buttons.
-fn footer(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+fn footer(app: &mut JamApp, ui: &mut Ui, area: Rect) {
     let console = app.session.scripts();
     let recording = console.recording();
     let (status, color) = match recording {
@@ -272,7 +272,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 
 /// Runs the user's script `name`, as one undo step; a failure shows in the Script output window.
 /// Tools ▸ Scripts and the script's keyboard shortcut both run it here.
-pub(crate) fn run(app: &mut LoopcraftApp, name: &str) {
+pub(crate) fn run(app: &mut JamApp, name: &str) {
     if app.exec("script.run", json!({"name": name})).is_none() {
         app.session.view.tools.script_output = true;
     }
@@ -280,12 +280,12 @@ pub(crate) fn run(app: &mut LoopcraftApp, name: &str) {
 
 /// Tools ▸ Scripts, below its commands: the user's scripts with their shortcuts (a click runs one)
 /// and the folder they are kept in.
-pub(crate) fn menu(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let names = loopcraft_engine::scripts::names();
+pub(crate) fn menu(app: &mut JamApp, ui: &mut Ui) {
+    let names = jam_engine::scripts::names();
     if !names.is_empty() {
         ui.separator();
     }
-    let shortcuts = loopcraft_engine::prefs::script_shortcuts();
+    let shortcuts = jam_engine::prefs::script_shortcuts();
     for name in names {
         let keys = shortcuts.get(&name).map(String::as_str).unwrap_or_default();
         if widgets::menu_entry(app, ui, "menu.scripts.run", &name, &name, widgets::MenuRow::new(name.as_str()).shortcut(keys), true) {
@@ -294,7 +294,7 @@ pub(crate) fn menu(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     ui.separator();
     if widgets::menu_item(app, ui, "menu.scripts", "folder", "Open scripts folder", true) {
-        let shown = loopcraft_engine::scripts::folder()
+        let shown = jam_engine::scripts::folder()
             .map_err(|e| e.to_string())
             .and_then(|folder| std::fs::create_dir_all(&folder).and_then(|()| browser::reveal(&folder.to_string_lossy())).map_err(|e| e.to_string()));
         if let Err(why) = shown {
@@ -305,17 +305,17 @@ pub(crate) fn menu(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
     use serde_json::Value;
 
     use super::*;
 
-    type Harness = egui_kittest::Harness<'static, LoopcraftApp>;
+    type Harness = egui_kittest::Harness<'static, JamApp>;
 
     fn harness() -> Harness {
         let mut session = Session::default();
         session.view.browser = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
         h
     }
@@ -381,7 +381,7 @@ mod tests {
         click(&mut h, "scripts.save");
         typed(&mut h, "Tempo");
         click(&mut h, "prompt.ok");
-        assert_eq!(loopcraft_engine::scripts::names(), ["Tempo"]);
+        assert_eq!(jam_engine::scripts::names(), ["Tempo"]);
         assert!(h.state().status.is_empty(), "{}", h.state().status);
     }
 
@@ -419,16 +419,16 @@ mod tests {
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.tempo, tempo);
         // A script that is gone says why where scripts say it, and changes nothing.
-        std::fs::remove_file(loopcraft_engine::scripts::folder().unwrap().join("Double time.loopscript")).unwrap();
+        std::fs::remove_file(jam_engine::scripts::folder().unwrap().join("Double time.loopscript")).unwrap();
         press(&mut rig);
         assert!(rig.app().session.view.tools.script_output && rig.app().session.project.tempo == tempo);
         drop(rig);
 
         // The next start reads the binding from disk; the script is back by then.
         Session::default().execute("script.save", &json!({"name": "Double time", "text": "transport.tempo {\"bpm\": 99}"})).unwrap();
-        loopcraft_engine::prefs::reload();
+        jam_engine::prefs::reload();
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
-        assert_eq!(loopcraft_engine::prefs::script_shortcuts().get("Double time").map(String::as_str), Some("Ctrl+Shift+D"));
+        assert_eq!(jam_engine::prefs::script_shortcuts().get("Double time").map(String::as_str), Some("Ctrl+Shift+D"));
         press(&mut rig);
         assert_eq!(rig.app().session.project.tempo, 99.0);
 
@@ -437,25 +437,25 @@ mod tests {
         let out = rig.run("options.set", json!({"script_shortcuts": {"Double time": "Ctrl+M"}}));
         assert_eq!(out["script_shortcuts"], json!({}));
         drop(rig);
-        loopcraft_engine::prefs::reload();
+        jam_engine::prefs::reload();
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
         rig.send("ui.key", json!({"key": "M", "ctrl": true}));
         assert!(rig.app().session.metronome && rig.app().session.project.tempo != 99.0, "Ctrl+M is the metronome's");
         drop(rig);
         // Nor under another name of the same key, written into the file by hand.
         std::fs::write(dir.join("prefs.json"), br#"{"version": 3, "script_shortcuts": {"Double time": "Ctrl+KeyM"}}"#).unwrap();
-        loopcraft_engine::prefs::reload();
+        jam_engine::prefs::reload();
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
-        assert!(loopcraft_engine::prefs::script_shortcuts().is_empty());
+        assert!(jam_engine::prefs::script_shortcuts().is_empty());
         rig.send("ui.key", json!({"key": "M", "ctrl": true}));
         assert!(rig.app().session.metronome && rig.app().session.project.tempo != 99.0, "Ctrl+M is still the metronome's");
         drop(rig);
         // A command's key kept under another name by an earlier version still runs it, and is
         // kept in its one spelling from then on.
         std::fs::write(dir.join("prefs.json"), br#"{"version": 3, "shortcuts": {"options.metronome": "Ctrl+Shift+KeyQ"}}"#).unwrap();
-        loopcraft_engine::prefs::reload();
+        jam_engine::prefs::reload();
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
-        assert_eq!(loopcraft_engine::prefs::shortcut_of("options.metronome"), "Ctrl+Shift+Q");
+        assert_eq!(jam_engine::prefs::shortcut_of("options.metronome"), "Ctrl+Shift+Q");
         rig.send("ui.key", json!({"key": "Q", "ctrl": true, "shift": true}));
         assert!(rig.app().session.metronome, "{}", rig.app().status);
         rig.run("options.set", json!({"ui_scale": 1.0}));
@@ -495,7 +495,7 @@ mod tests {
         assert!(shown(&mut rig).contains(&(key("Faster.reset"), json!("Press the keys…"))));
         rig.key("Escape");
         rig.click(&reset("Faster"));
-        assert_eq!(loopcraft_engine::prefs::script_shortcuts(), Default::default());
+        assert_eq!(jam_engine::prefs::script_shortcuts(), Default::default());
         assert!(!shown(&mut rig).iter().any(|(id, _)| id.starts_with(&reset(""))));
         drop(rig);
         let _ = std::fs::remove_dir_all(&dir);

@@ -6,7 +6,7 @@
 //! selection: whatever moves or removes patterns goes through [`relist`], which renumbers both.
 //! (The playlist's clipboard finds its patterns again by itself: see `arrange::relocate`.)
 
-use loopcraft_project::{ClipSource, MAX_PATTERN_BARS, Pattern};
+use jam_project::{ClipSource, MAX_PATTERN_BARS, Pattern};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing};
@@ -152,7 +152,7 @@ mod tests {
 
     /// The pattern each clip plays, by name, in the order the clips were placed.
     fn clips(s: &Session) -> String {
-        let name = |clip: &loopcraft_project::Clip| match clip.source {
+        let name = |clip: &jam_project::Clip| match clip.source {
             ClipSource::Pattern { index } => s.project.patterns[index].name.clone(),
             _ => "?".into(),
         };
@@ -182,7 +182,7 @@ mod tests {
         for bad in [json!({}), json!({"to": -1}), json!({"pattern": 9, "to": 0})] {
             assert!(s.execute("pattern.move", &bad).is_err(), "{bad}");
         }
-        assert_eq!(loopcraft_project::Project::clone(&s.project).sanitise(), Vec::<String>::new());
+        assert_eq!(jam_project::Project::clone(&s.project).sanitise(), Vec::<String>::new());
     }
 
     #[test]

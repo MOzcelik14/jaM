@@ -2,7 +2,7 @@
 //! (polyphony, cut groups, arpeggiator, echoes, timing, tuning and levels), and layering. The
 //! settings are the table [`ChannelSettings::FIELDS`]; a new entry there is a parameter here.
 
-use loopcraft_project::{Channel, ChannelSettings};
+use jam_project::{Channel, ChannelSettings};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, channel_mut, cmd, index, missing, toggle};
@@ -84,7 +84,7 @@ fn layer(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_audio::{PlayMode, render_offline};
+    use jam_audio::{PlayMode, render_offline};
 
     use super::*;
 

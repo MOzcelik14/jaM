@@ -2,7 +2,7 @@
 //! as the note starts, and leave an instrument without a filter sounding as it did.
 
 use super::*;
-use loopcraft_project::{Channel, Clip, EffectSlot, Note, Plugin, PluginKind, sampler as sm};
+use jam_project::{Channel, Clip, EffectSlot, Note, Plugin, PluginKind, sampler as sm};
 
 const SR: u32 = 24000;
 
@@ -77,7 +77,7 @@ fn a_lower_cutoff_takes_highs_off_every_instrument_with_a_filter() {
 
 #[test]
 fn resonance_changes_the_sound_of_a_filtered_note() {
-    let set = [(loopcraft_project::osc3::CUTOFF, 0.5)];
+    let set = [(jam_project::osc3::CUTOFF, 0.5)];
     assert_ne!(render(PluginKind::TripleOsc, &set, 0.0, 0.0), render(PluginKind::TripleOsc, &set, 0.0, 0.9));
 }
 
@@ -395,9 +395,9 @@ fn an_echo_in_the_tail_keeps_the_tempo_of_a_clip_that_ends_with_the_song() {
     let set = [("mono", 1.0), ("porta", 5.0), ("echoes", 1.0), ("echo_time", 10.0), ("echo_feedback", 1.0)];
     let (p, bank) = project(PluginKind::TripleOsc, &[], &set, vec![Note { key: 48, start: 0, len: 96, ..Note::default() }]);
     let mut p = (*p).clone();
-    let (low, high) = loopcraft_project::TEMPO_RANGE;
-    let points = vec![loopcraft_project::AutoPoint::at(0, (58.59375 - low) / (high - low))];
-    p.automation.push(loopcraft_project::AutomationClip { target: Target::Tempo, points, ..Default::default() });
+    let (low, high) = jam_project::TEMPO_RANGE;
+    let points = vec![jam_project::AutoPoint::at(0, (58.59375 - low) / (high - low))];
+    p.automation.push(jam_project::AutomationClip { target: Target::Tempo, points, ..Default::default() });
     let index = p.automation.len() - 1;
     p.clips.push(Clip { track: 1, start: 0, len: 96, offset: 0, source: ClipSource::Automation { index }, muted: false, group: 0, audio: Default::default() });
     let once = |r: &mut Renderer| r.looping = false;
@@ -423,8 +423,8 @@ fn an_export_rings_on_through_a_silent_gap_to_a_waiting_echo() {
 
 #[test]
 fn a_released_gate_clip_lets_go_of_the_echoes_still_waiting_for_its_lane() {
-    use loopcraft_project::envelope_controller as ev;
-    use loopcraft_project::perform::{LaunchMode, Quantize};
+    use jam_project::envelope_controller as ev;
+    use jam_project::perform::{LaunchMode, Quantize};
     // A short note on a mono channel with portamento, echoed two beats on (at 1 s), launched as a
     // gate clip with an Envelope Controller that follows every note: the clip is let go at a
     // quarter of a second, and neither the echo nor the controller comes back at 1 s.

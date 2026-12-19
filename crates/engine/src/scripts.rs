@@ -1,5 +1,5 @@
 //! Scripts: the command language written down. A `.loopscript` file holds a command a line,
-//! `command.id {json params}` as `loopcraft-cli run -c` takes it, with blank lines and `#`
+//! `command.id {json params}` as `jam-cli run -c` takes it, with blank lines and `#`
 //! comments, and a few small additions:
 //!
 //! - `$name = <json>` sets a variable, and `${name}` puts its JSON in a later line (inside a JSON
@@ -233,7 +233,7 @@ fn block<'a>(rows: &mut impl Iterator<Item = (usize, &'a str)>, open: Option<(us
             }
             id => match crate::COMMANDS.iter().find(|c| c.id == id) {
                 Some(command) => Do::Run(command.id, rest.to_string()),
-                None => return bad(&format!("unknown command '{id}' (see `loopcraft-cli commands`)")),
+                None => return bad(&format!("unknown command '{id}' (see `jam-cli commands`)")),
             },
         };
         out.push(Line { at, what });

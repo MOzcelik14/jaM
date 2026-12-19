@@ -30,10 +30,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use loopcraft_audio::channel::{self, Event, Played, Tone};
-use loopcraft_dsp::SoundFont;
-use loopcraft_midi::{self as midi, What, cc};
-use loopcraft_project::{
+use jam_audio::channel::{self, Event, Played, Tone};
+use jam_dsp::SoundFont;
+use jam_midi::{self as midi, What, cc};
+use jam_project::{
     AudioProps, AutoPoint, AutomationClip, BEAT_UNITS, Channel, Clip, ClipSource, CurveMode, MAX_POINTS, MAX_TICK, Marker, MarkerKind, Note, PPQ, Pattern,
     Plugin, PluginKind, Project, ROOT_KEY, STEP, Scale, TEMPO_RANGE, Target, drum, drum_machine, soundfont, strings, wavetable,
 };
@@ -191,7 +191,7 @@ impl ImportOptions {
                 _ => return Err(Error::BadParam(format!("'patterns' is one, perBars(N) or byMarkers, not '{patterns}'"))),
             };
         }
-        self.bars = self.bars.clamp(1, loopcraft_project::MAX_PATTERN_BARS);
+        self.bars = self.bars.clamp(1, jam_project::MAX_PATTERN_BARS);
         self.tempo = flag(p, "tempo").or(self.tempo);
         self.quantize = num(p, "quantize").map_or(self.quantize, |grid| grid.clamp(0.0, f64::from(PPQ * 16)) as u32);
         if let Some(font) = text(p, "soundfont") {
@@ -436,7 +436,7 @@ const PREVIEW_RELEASE: f64 = 0.05;
 
 /// The notes of the MIDI file at `path` played at its timing by a plain, soft tone (no channel,
 /// no instrument, nothing in the project), and what the file holds as `file.midiInfo` says it.
-pub(crate) fn preview(path: &str) -> Result<(loopcraft_dsp::AudioBuffer, Value)> {
+pub(crate) fn preview(path: &str) -> Result<(jam_dsp::AudioBuffer, Value)> {
     // The import reader normalizes through 960 PPQ. Audition the original event ticks.
     let bytes = read_midi_bytes(path)?;
     let mut result = info(&project_midi(path, &bytes)?, path);
@@ -452,7 +452,7 @@ pub(crate) fn preview(path: &str) -> Result<(loopcraft_dsp::AudioBuffer, Value)>
     Ok((audio, result))
 }
 
-fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) {
+fn render_preview(smf: &midi::Smf) -> (jam_dsp::AudioBuffer, Vec<String>) {
     let time = clock(smf);
     let mut notes: Vec<_> = smf.tracks.iter().flat_map(|t| &t.notes).collect();
     notes.sort_by_key(|n| n.start);
@@ -476,7 +476,7 @@ fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) 
         ring_limited |= duration > PREVIEW_RING;
         let held = duration.clamp(PREVIEW_ATTACK, PREVIEW_RING);
         time_limited |= from + held > PREVIEW_SECONDS;
-        let hz = f64::from(loopcraft_dsp::note_hz(f32::from(n.key & 127)));
+        let hz = f64::from(jam_dsp::note_hz(f32::from(n.key & 127)));
         let w = std::f64::consts::TAU * hz;
         let harmonic = if 2.0 * hz < rate / 2.0 { 0.3 } else { 0.0 };
         let gain = f64::from(n.vel.clamp(1, 127)) / 127.0 * 0.25;
@@ -498,7 +498,7 @@ fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) 
     if ring_limited {
         limits.push(format!("{PREVIEW_RING} s hold limit"));
     }
-    (loopcraft_dsp::AudioBuffer { sample_rate: PREVIEW_RATE, channels: vec![out] }, limits)
+    (jam_dsp::AudioBuffer { sample_rate: PREVIEW_RATE, channels: vec![out] }, limits)
 }
 
 fn signature(smf: &midi::Smf) -> (u32, u32) {
@@ -1092,7 +1092,7 @@ fn font(s: &mut Session, path: &str) -> Result<Option<Arc<SoundFont>>> {
     }
     if s.soundfont(path).is_none() {
         let failed = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
-        let parsed = loopcraft_audiofile::parse_sf2(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+        let parsed = jam_audiofile::parse_sf2(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
         s.add_soundfont(path, parsed);
     }
     Ok(s.soundfont(path).cloned())
@@ -1182,8 +1182,8 @@ fn playing_track(project: &mut Project, from: u32, to: u32) -> Option<usize> {
     let clear = |t: usize| !project.clips.iter().any(|c| c.track == t && c.start < to && c.start.saturating_add(c.len) > from);
     let open = project.tracks.iter().enumerate().find(|(t, track)| !track.locked && project.track_audible(*t) && clear(*t)).map(|(t, _)| t);
     open.or_else(|| {
-        (project.tracks.len() < loopcraft_project::MAX_TRACKS).then(|| {
-            project.tracks.push(loopcraft_project::Track::default());
+        (project.tracks.len() < jam_project::MAX_TRACKS).then(|| {
+            project.tracks.push(jam_project::Track::default());
             project.tracks.len() - 1
         })
     })
@@ -1269,7 +1269,7 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
                 project.apply_automation(&target, *first);
             }
             // (Thinning that left out changes is said, even where what is kept holds still.)
-            let name = describe_target(project, &loopcraft_audio::Hosts::default(), &target).map_or_else(|_| String::new(), |(name, _)| name);
+            let name = describe_target(project, &jam_audio::Hosts::default(), &target).map_or_else(|_| String::new(), |(name, _)| name);
             said(&name, had, r);
             if levels.len() > 1 {
                 curves.push((name, target, levels));

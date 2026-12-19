@@ -6,7 +6,7 @@
 //! The benchmark prints the table (times need a release build):
 //!
 //! ```text
-//! cargo test --release -p loopcraft-ui-egui perf::bench -- --ignored --nocapture
+//! cargo test --release -p jam-ui-egui perf::bench -- --ignored --nocapture
 //! ```
 //!
 //! The tests beside it hold the counts that must not creep back up (frames while idle, shapes and
@@ -17,15 +17,15 @@ use std::time::{Duration, Instant};
 
 use eframe::App;
 use egui::{Event, Pos2, Rect, vec2};
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_engine::{Session, prefs, views, workspace};
-use loopcraft_project::{
+use jam_dsp::AudioBuffer;
+use jam_engine::{Session, prefs, views, workspace};
+use jam_project::{
     AutoPoint, AutomationClip, Channel, Clip, ClipSource, EffectSlot, Insert, Marker, Note, PPQ, Pattern, Plugin, PluginKind, Project, STEP, Send, Target,
     Track,
 };
 use serde_json::json;
 
-use crate::{LoopcraftApp, Panel, PluginTarget};
+use crate::{JamApp, Panel, PluginTarget};
 
 const SIZE: egui::Vec2 = vec2(1600.0, 900.0);
 const DT: f32 = 1.0 / 60.0;
@@ -35,7 +35,7 @@ const BAR: u32 = PPQ * 4;
 struct Rig {
     ctx: egui::Context,
     frame: eframe::Frame,
-    app: LoopcraftApp,
+    app: JamApp,
     /// The last frame's shapes and when it asked to be painted again.
     shapes: Vec<egui::epaint::ClippedShape>,
     repaint: Duration,
@@ -65,7 +65,7 @@ impl Rig {
         let mut rig = Rig {
             ctx: egui::Context::default(),
             frame: eframe::Frame::_new_kittest(),
-            app: LoopcraftApp::new(session).with_custom_chrome(),
+            app: JamApp::new(session).with_custom_chrome(),
             shapes: Vec::new(),
             repaint: Duration::ZERO,
         };
@@ -221,7 +221,7 @@ fn large(files: bool) -> Rig {
     *rig.app.floating(Panel::PianoRoll) = true;
     rig.app.dock.top_tab = Panel::Playlist;
     if files {
-        let dir = std::env::temp_dir().join(format!("loopcraft-ui-perf-files-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-ui-perf-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for n in 0..5000 {
             std::fs::write(dir.join(format!("sample {n:04}.wav")), b"").unwrap();

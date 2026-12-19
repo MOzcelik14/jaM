@@ -4,7 +4,7 @@
 //! are built in code from the synthesised instruments alone (no samples), are original work
 //! under the project licence, and stay in key and on the grid.
 
-use loopcraft_project::{
+use jam_project::{
     AudioProps, AutoPoint, AutomationClip, Channel, Clip, ClipSource, CurveMode, EffectSlot, Lfo, LfoShape, Note, Pattern, PluginKind, Project, Rgb, Send,
     Target,
 };
@@ -925,9 +925,9 @@ pub fn kizil_gun() -> Project {
 mod tests {
     use std::sync::Arc;
 
-    use loopcraft_audio::{PlayMode, SampleBank, render_offline};
-    use loopcraft_dsp::AudioBuffer;
-    use loopcraft_project::{PPQ, STEP};
+    use jam_audio::{PlayMode, SampleBank, render_offline};
+    use jam_dsp::AudioBuffer;
+    use jam_project::{PPQ, STEP};
 
     use super::*;
 
@@ -994,7 +994,7 @@ mod tests {
         }
 
         // It comes back from a file as it was saved.
-        let dir = std::env::temp_dir().join(format!("loopcraft-demo-{id}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-demo-{id}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = s.execute("file.save", &json!({"path": dir.join(id).to_str().unwrap()})).unwrap()["path"].as_str().unwrap().to_string();
         s.execute("file.new", &json!({})).unwrap();
@@ -1051,9 +1051,9 @@ mod tests {
     #[test]
     fn a_demo_song_is_silent_until_it_plays_and_once_it_stops() {
         for demo in DEMOS {
-            let mut r = loopcraft_audio::Renderer::new(Arc::new((demo.build)()), Arc::new(SampleBank::new()), RATE as f32);
+            let mut r = jam_audio::Renderer::new(Arc::new((demo.build)()), Arc::new(SampleBank::new()), RATE as f32);
             let mut block = vec![0.0f32; 1024];
-            let mut peak = |r: &mut loopcraft_audio::Renderer, secs: u32| {
+            let mut peak = |r: &mut jam_audio::Renderer, secs: u32| {
                 (0..secs * RATE / 512).fold(0.0f32, |peak, _| {
                     r.render(&mut block);
                     block.iter().fold(peak, |peak, x| peak.max(x.abs()))

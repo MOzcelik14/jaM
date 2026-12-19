@@ -9,8 +9,8 @@
 
 use std::f32::consts::TAU;
 
-use loopcraft_dsp::{Noise, Osc, Svf, Wave, db_to_gain, fract, fract_from, svf_g};
-use loopcraft_project::{Plugin, strings as sg, tone_gen as tg};
+use jam_dsp::{Noise, Osc, Svf, Wave, db_to_gain, fract, fract_from, svf_g};
+use jam_project::{Plugin, strings as sg, tone_gen as tg};
 
 /// The samples the ensemble's delay holds: its longest sweep at the highest sample rate.
 const LINE: usize = 4096;

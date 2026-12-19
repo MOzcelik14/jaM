@@ -2,7 +2,7 @@
 
 use super::tests_clipprops::song;
 use super::*;
-use loopcraft_project::{AudioProps, Clip, FadeCurve};
+use jam_project::{AudioProps, Clip, FadeCurve};
 
 const RATE: usize = 8000;
 
@@ -122,8 +122,8 @@ fn a_clip_that_keeps_its_length_is_raised_an_octave_and_its_sibling_is_not() {
 
 #[test]
 fn a_clip_that_keeps_its_length_is_raised_when_launched_under_a_tempo_ramp() {
-    use loopcraft_project::perform::{LaunchMode, Quantize};
-    use loopcraft_project::{AutoPoint, AutomationClip, TEMPO_RANGE, sampler};
+    use jam_project::perform::{LaunchMode, Quantize};
+    use jam_project::{AutoPoint, AutomationClip, TEMPO_RANGE, sampler};
     // The sampler follows the tempo (stored at its own), and a ramp lies under the clip: it has a copy along the curve too.
     let up = AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() };
     let (mut project, bank) = song(tone(220.0, 1.0), up);

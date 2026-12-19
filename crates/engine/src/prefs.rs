@@ -1,4 +1,4 @@
-//! Preferences: what LoopCraft remembers between runs (theme, options, audio and MIDI devices,
+//! Preferences: what jaM. remembers between runs (theme, options, audio and MIDI devices,
 //! keyboard shortcuts, UI scale), kept as JSON in the user's data folder, and the commands that read, change and reset them.
 //!
 //! The theme and the on/off options live in the [`Session`]; the rest has no place there (it
@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use loopcraft_project::Project;
+use jam_project::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -187,9 +187,9 @@ pub struct Prefs {
     pub workspace: workspace::Options,
     /// The projects last opened or saved, newest first (File ▸ Recent).
     pub recent_projects: Vec<String>,
-    /// The newest of them opens when LoopCraft starts.
+    /// The newest of them opens when jaM. starts.
     pub reopen_last: bool,
-    /// The welcome window shows when LoopCraft starts on no project.
+    /// The welcome window shows when jaM. starts on no project.
     pub show_welcome: bool,
     /// A double-click on a pattern opens it in the piano roll even when it is only steps, which
     /// otherwise open in the channel rack.
@@ -626,13 +626,13 @@ impl Prefs {
         self.sample_rate = or_default(self.sample_rate, 8000, 192_000);
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
         self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
-        self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
+        self.monitor_track = self.monitor_track.min(jam_project::MAX_INSERTS as u32);
         self.wheel_sensitivity = finite(self.wheel_sensitivity, 1.0, 0.1, 4.0);
         self.record.precount_bars = self.record.precount_bars.clamp(1, crate::recopts::MAX_PRECOUNT_BARS);
         self.ui_scale = self.ui_scale.filter(|scale| scale.is_finite()).map(|scale| scale.clamp(0.5, 2.5));
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
-        self.controllers.timecode_fps = loopcraft_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
+        self.controllers.timecode_fps = jam_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
         for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
                 *name = name.chars().take(MAX_NAME).collect();
@@ -782,7 +782,7 @@ pub(crate) fn remember(s: &Session, path: &str) {
     if !s.keep_recent {
         return;
     }
-    // In full, so that it opens from wherever LoopCraft is started next.
+    // In full, so that it opens from wherever jaM. is started next.
     let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
     let mut prefs = stored();
     prefs.recent_projects.insert(0, path);
@@ -1374,7 +1374,7 @@ pub(crate) mod tests {
     /// Part of the one test below.
     fn recents(s: &mut Session) {
         s.execute("options.reset", &json!({})).unwrap();
-        let dir = std::env::temp_dir().join(format!("loopcraft-recent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-recent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let listed = |s: &mut Session| -> Vec<String> {

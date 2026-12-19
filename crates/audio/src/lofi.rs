@@ -8,8 +8,8 @@
 
 use std::f32::consts::{SQRT_2, TAU};
 
-use loopcraft_dsp::{DelayLine, Noise, Svf, fract, svf_g};
-use loopcraft_project::{Plugin, lofi as lf};
+use jam_dsp::{DelayLine, Noise, Svf, fract, svf_g};
+use jam_project::{Plugin, lofi as lf};
 
 use crate::more::{Ctx, Song};
 
@@ -61,7 +61,7 @@ impl LoFi {
     }
 
     /// Lets what has died away in the band's filters and the crackle's resonator be nothing
-    /// ([`loopcraft_dsp::settle`]).
+    /// ([`jam_dsp::settle`]).
     pub fn settle(&mut self, floor: f32) -> bool {
         self.band.as_flattened_mut().iter_mut().chain([&mut self.ring]).fold(true, |rest, filter| filter.settle(floor) & rest)
     }

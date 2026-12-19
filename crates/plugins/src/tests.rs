@@ -30,7 +30,7 @@ use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
-use loopcraft_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Touch, Transport};
+use jam_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Touch, Transport};
 
 use crate::clap;
 
@@ -507,8 +507,8 @@ fn a_copy_let_go_off_the_audio_thread_is_not_told_to_stop_processing_there() {
 
 #[test]
 fn the_render_plays_an_installed_instrument_through_the_host() {
-    use loopcraft_audio::{PlayMode, SampleBank, render_offline};
-    use loopcraft_project::{Hosted, Note as Placed, Plugin, Project, STEP};
+    use jam_audio::{PlayMode, SampleBank, render_offline};
+    use jam_project::{Hosted, Note as Placed, Plugin, Project, STEP};
     let _lib = library();
     crate::install();
     let mut p = Project::default();

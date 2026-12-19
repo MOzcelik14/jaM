@@ -1,6 +1,6 @@
 //! Track heights in points, and the browser's favourite items and tags.
 
-use loopcraft_project::{TRACK_H, Track};
+use jam_project::{TRACK_H, Track};
 use serde_json::json;
 
 use crate::{Session, library};

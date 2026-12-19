@@ -2,7 +2,7 @@
 //! the tone inside the note, without restarting it and without an allocation.
 
 use super::*;
-use loopcraft_project::{AutoPoint, AutomationClip, Channel, Clip, Note, Plugin, PluginKind, osc3};
+use jam_project::{AutoPoint, AutomationClip, Channel, Clip, Note, Plugin, PluginKind, osc3};
 
 const SR: u32 = 24000;
 

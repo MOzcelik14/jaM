@@ -4,20 +4,20 @@
 //! Import runs `file.importMidi` with them.
 
 use egui::{Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::midiio::{Dialog, Mode, Patterns, Split};
+use jam_engine::midiio::{Dialog, Mode, Patterns, Split};
 use serde_json::{Value, json};
 
 use crate::export::Rows;
 use crate::theme as t;
 use crate::widgets;
-use crate::{Confirm, FileDialog, LoopcraftApp};
+use crate::{Confirm, FileDialog, JamApp};
 
 const SIZE: egui::Vec2 = vec2(500.0, 314.0);
 const PAD: f32 = 12.0;
 
 /// Opens the dialog on the MIDI file at `path`: set to make a project of it when the open one is
 /// untouched, to add it otherwise. A file that cannot be read says why in the hint bar.
-pub fn open(app: &mut LoopcraftApp, path: &str) {
+pub fn open(app: &mut JamApp, path: &str) {
     let project = &app.session.project;
     let untouched = project.clips.is_empty() && project.patterns.iter().all(|pattern| pattern.notes.is_empty());
     app.exec("view.midiImport", json!({"path": path, "mode": if untouched { Mode::NewProject } else { Mode::AppendChannels }}));
@@ -38,7 +38,7 @@ fn params_of(dialog: &Dialog) -> Value {
 /// to end (Wait in "Still rendering") or behind a question still open, unless the dialog still
 /// shows it: `shown` is what its Import would run now, none once it has closed. An import whose
 /// dialog has closed, changed or given way to another must not run later behind the user's back.
-pub(crate) fn drop_asked(app: &mut LoopcraftApp, shown: Option<&Value>) {
+pub(crate) fn drop_asked(app: &mut JamApp, shown: Option<&Value>) {
     let stale = |id: &str, params: &Value| id == "file.importMidi" && Some(params) != shown;
     if app.jobs.after.as_ref().is_some_and(|(id, params)| stale(id.as_str(), params)) {
         app.jobs.after = None;
@@ -50,7 +50,7 @@ pub(crate) fn drop_asked(app: &mut LoopcraftApp, shown: Option<&Value>) {
     }
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(mut dialog) = app.session.view.midi_import.take() else {
         drop_asked(app, None);
         return;
@@ -77,7 +77,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 
 /// Runs the import. Returns whether the dialog is done with: an import that is refused (its
 /// reason is in the hint bar) keeps it open.
-fn import(app: &mut LoopcraftApp, dialog: &Dialog) -> bool {
+fn import(app: &mut JamApp, dialog: &Dialog) -> bool {
     let params = params_of(dialog);
     app.status.clear();
     // (A new project asks about unsaved work first, as File ▸ Open does.)
@@ -114,7 +114,7 @@ pub(crate) fn report(out: &serde_json::Value) -> Option<String> {
 
 /// Paints the dialog and applies what is clicked to its options. Returns whether the dialog is
 /// done with (imported or cancelled).
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
+fn body(app: &mut JamApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
     let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
@@ -254,7 +254,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
 
     use egui_kittest::kittest::Queryable;
 
@@ -286,7 +286,7 @@ mod tests {
         // A frame is the clock of the render, a slice a frame: a clip far out makes the song long
         // enough for the render to outlast the clicks. The project is a saved one.
         session.jobs.sliced = true;
-        session.execute("playlist.addClip", &json!({"start": loopcraft_project::PPQ * 4 * 200})).unwrap();
+        session.execute("playlist.addClip", &json!({"start": jam_project::PPQ * 4 * 200})).unwrap();
         session.dirty = false;
         let (folder, mut asked) = (dir.clone(), 0);
         let mut rig = Rig::hosted(session, 0.25, move |app| {
@@ -386,7 +386,7 @@ mod tests {
         let mut session = Session::default();
         session.execute("file.openDemo", &json!({})).unwrap();
         session.jobs.sliced = true;
-        session.execute("playlist.addClip", &json!({"start": loopcraft_project::PPQ * 4 * 200})).unwrap();
+        session.execute("playlist.addClip", &json!({"start": jam_project::PPQ * 4 * 200})).unwrap();
         session.dirty = false;
         let folder = dir.clone();
         let mut rig = Rig::hosted(session, 0.25, move |app| {
@@ -425,8 +425,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = file(&dir);
         let mut session = Session::default();
-        let preset = loopcraft_dsp::Preset { name: "Piano".into(), bank: 0, program: 0, regions: Vec::new() };
-        session.add_soundfont("gm.sf2", loopcraft_dsp::SoundFont { name: "GM".into(), presets: vec![preset], ..Default::default() });
+        let preset = jam_dsp::Preset { name: "Piano".into(), bank: 0, program: 0, regions: Vec::new() };
+        session.add_soundfont("gm.sf2", jam_dsp::SoundFont { name: "GM".into(), presets: vec![preset], ..Default::default() });
         // The host's file dialog: records what it was asked for and answers with what `answer` holds.
         let (asked, answer) = (std::rc::Rc::new(std::cell::RefCell::new(Vec::new())), std::rc::Rc::new(std::cell::RefCell::new(None::<String>)));
         let (log, reply) = (asked.clone(), answer.clone());
@@ -469,7 +469,7 @@ mod tests {
         rig.click("midiImport.mode.new");
         rig.click("midiImport.go");
         let kinds: Vec<_> = rig.app().session.project.channels.iter().map(|c| (c.plugin.kind, c.plugin.sample.clone())).collect();
-        assert!(!kinds.is_empty() && kinds.iter().all(|(kind, file)| *kind == loopcraft_project::PluginKind::SoundFont && file == "gm.sf2"), "{kinds:?}");
+        assert!(!kinds.is_empty() && kinds.iter().all(|(kind, file)| *kind == jam_project::PluginKind::SoundFont && file == "gm.sf2"), "{kinds:?}");
         assert!(rig.app().session.view.midi_import.is_none());
         // A file that is no SoundFont is refused as the command refuses it: the dialog stays open, and says why.
         open(rig.h.state_mut(), &path);
@@ -525,8 +525,8 @@ mod tests {
         // The notes of the target channel in the pattern marked `mark`, and in all the others.
         let notes = |rig: &Rig, mark: u8| {
             let project = &rig.app().session.project;
-            let marked = |pattern: &loopcraft_project::Pattern| pattern.notes.get(&marker).is_some_and(|n| n.iter().any(|n| n.key == mark));
-            let count = |pattern: &loopcraft_project::Pattern| pattern.notes.get(&target).map_or(0, Vec::len);
+            let marked = |pattern: &jam_project::Pattern| pattern.notes.get(&marker).is_some_and(|n| n.iter().any(|n| n.key == mark));
+            let count = |pattern: &jam_project::Pattern| pattern.notes.get(&target).map_or(0, Vec::len);
             let (inside, outside): (Vec<_>, Vec<_>) = project.patterns.iter().partition(|pattern| marked(pattern));
             (inside.into_iter().map(count).sum::<usize>(), outside.into_iter().map(count).sum::<usize>())
         };
@@ -746,10 +746,10 @@ mod tests {
         let dir = sandbox("mididrop");
         std::fs::create_dir_all(&dir).unwrap();
         let path = file(&dir);
-        let mut app = LoopcraftApp::new(Session::default());
+        let mut app = JamApp::new(Session::default());
         app.exec("transport.tempo", json!({"bpm": 99}));
         let dragged = crate::DragPayload::File(path.clone(), "midi".into());
-        let drop = |app: &mut LoopcraftApp, offer: Option<(&'static str, serde_json::Value)>| offer.and_then(|(command, params)| app.exec(command, params));
+        let drop = |app: &mut JamApp, offer: Option<(&'static str, serde_json::Value)>| offer.and_then(|(command, params)| app.exec(command, params));
 
         // On the rack: a channel for each track, after the ones that are there; the project keeps its tempo.
         drop(&mut app, dragged.on_rack(None, 1)).unwrap();
@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(project.markers.iter().map(|m| m.tick).collect::<Vec<_>>(), [384, 1152]);
 
         // On the piano roll: a file of several tracks asks which, set to this channel's pattern and the tick dropped on…
-        let on_piano = |app: &LoopcraftApp, payload: &crate::DragPayload, tick| payload.on_piano(&app.session.project, 2, app.session.pattern, tick);
+        let on_piano = |app: &JamApp, payload: &crate::DragPayload, tick| payload.on_piano(&app.session.project, 2, app.session.pattern, tick);
         let offer = on_piano(&app, &dragged, 192);
         drop(&mut app, offer).unwrap();
         let shown = app.session.view.midi_import.take().unwrap();
@@ -786,7 +786,7 @@ mod tests {
 
         // Anything else is nothing to the piano roll, and as it was to the rack and the playlist.
         let audio = crate::DragPayload::File("a.wav".into(), "audio".into());
-        assert!(on_piano(&app, &audio, 0).is_none() && on_piano(&app, &crate::DragPayload::Plugin(loopcraft_project::PluginKind::Reverb), 0).is_none());
+        assert!(on_piano(&app, &audio, 0).is_none() && on_piano(&app, &crate::DragPayload::Plugin(jam_project::PluginKind::Reverb), 0).is_none());
         assert_eq!((audio.on_rack(None, 0).map(|offer| offer.0), audio.on_playlist(0, 0).map(|offer| offer.0)), (Some("channel.add"), Some("record.import")));
         std::fs::remove_dir_all(&dir).unwrap();
     }

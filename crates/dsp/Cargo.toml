@@ -1,6 +1,6 @@
 [package]
-name = "loopcraft-dsp"
-description = "LoopCraft DSP primitives: oscillators, envelopes, filters, delays, reverb, dynamics"
+name = "jam-dsp"
+description = "jaM. DSP primitives: oscillators, envelopes, filters, delays, reverb, dynamics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

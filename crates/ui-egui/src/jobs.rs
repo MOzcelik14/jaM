@@ -6,12 +6,12 @@
 //! (`jobs` in `inspect`, `job.list`): this carries them on once a frame and draws them.
 
 use egui::{Rect, Sense, pos2, vec2};
-use loopcraft_engine::jobs::Finished;
+use jam_engine::jobs::Finished;
 use serde_json::Value;
 
 use crate::theme as t;
 use crate::widgets;
-use crate::{LoopcraftApp, browser};
+use crate::{JamApp, browser};
 
 const WIDTH: f32 = 400.0;
 const ROW: f32 = 50.0;
@@ -36,7 +36,7 @@ fn file_of(result: &Value) -> Option<&str> {
     result["path"].as_str().or_else(|| result["files"][0].as_str())
 }
 
-pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
+pub(crate) fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect) {
     app.session.poll_jobs();
     let now = app.now;
     let running = if app.session.jobs.busy() { app.session.jobs() } else { Vec::new() };

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage the LoopCraft Nightly-only handoff for the Arch packager.
+# Stage the jaM. Nightly-only handoff for the Arch packager.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -11,9 +11,9 @@ stage="$work/$basename"
 
 mkdir -p "$work"
 cp -R "$source_tree" "$stage"
-mkdir "$stage/bin/.loopcraft-nightly"
-mv "$stage/bin/loopcraft" "$stage/bin/.loopcraft-nightly/loopcraft"
-cp "$here/nightly-arch-launch.sh" "$stage/bin/loopcraft"
-chmod 755 "$stage/bin/loopcraft"
+mkdir "$stage/bin/.jam-nightly"
+mv "$stage/bin/jam" "$stage/bin/.jam-nightly/jam"
+cp "$here/nightly-arch-launch.sh" "$stage/bin/jam"
+chmod 755 "$stage/bin/jam"
 tar -C "$work" -czf "$destination/$basename.tar.gz" "$basename"
 echo "wrote $destination/$basename.tar.gz"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build and package LoopCraft for FreeBSD:
+# Build and package jaM. for FreeBSD:
 #
-#   $DIST/loopcraft-<version>-freebsd-x86_64.tar.gz   a /usr/local-style tree:
-#       loopcraft-<version>-freebsd-x86_64/{bin, share/applications, share/icons, share/mime,
-#       share/metainfo, share/doc/loopcraft}
+#   $DIST/jam-<version>-freebsd-x86_64.tar.gz   a /usr/local-style tree:
+#       jam-<version>-freebsd-x86_64/{bin, share/applications, share/icons, share/mime,
+#       share/metainfo, share/doc/jam}
 #
 # Install by copying the tree's contents into /usr/local:
-#   tar -xzf loopcraft-<version>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local
+#   tar -xzf jam-<version>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local
 #
 # Usage: packaging/freebsd/package.sh [--skip-build] [--dry-run]
 #   --dry-run   stage the tree from stub binaries and list it, without building (works on any OS)
@@ -16,7 +16,7 @@ set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 LINUX="$ROOT/packaging/linux"
-APP_ID=ai.storyteller.loopcraft
+APP_ID=com.prism.jam
 
 SKIP_BUILD=0
 DRY_RUN=0
@@ -47,18 +47,18 @@ if [ "$DRY_RUN" = 0 ] && [ "$(uname -s)" != FreeBSD ]; then
   echo "error: build on FreeBSD (or pass --dry-run to check the tree layout)" >&2
   exit 2
 fi
-BASENAME="loopcraft-$VERSION-freebsd-$ARCH"
+BASENAME="jam-$VERSION-freebsd-$ARCH"
 
-echo "==> LoopCraft $VERSION for FreeBSD $ARCH"
+echo "==> jaM. $VERSION for FreeBSD $ARCH"
 
 # The release VM has 12 GB; full parallelism on the biggest crates runs it out of memory.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-# The man-and-completions example writes loopcraft-cli's man pages and shell completions below. It
+# The man-and-completions example writes jam-cli's man pages and shell completions below. It
 # is built in its own cargo run: built with the binaries, its dev-dependencies' features would be
 # unified into them. It runs below, so it is built for this machine, not for CARGO_BUILD_TARGET.
 if [ "$SKIP_BUILD" = 0 ]; then
-  (cd "$ROOT" && cargo build --release --locked -p loopcraft -p loopcraft-cli)
-  (cd "$ROOT" && env -u CARGO_BUILD_TARGET cargo build --release --locked -p loopcraft-cli --example man-and-completions)
+  (cd "$ROOT" && cargo build --release --locked -p jam -p jam-cli)
+  (cd "$ROOT" && env -u CARGO_BUILD_TARGET cargo build --release --locked -p jam-cli --example man-and-completions)
 fi
 WORK="$CARGO_TARGET_DIR/freebsd-package"
 STAGE="$WORK/$BASENAME"
@@ -75,7 +75,7 @@ if [ "$DRY_RUN" = 1 ]; then
   HOST_BIN="$BIN"
   OUT_DIR="$WORK"
   mkdir -p "$BIN"
-  for b in loopcraft loopcraft-cli; do
+  for b in jam jam-cli; do
     printf '#!/bin/sh\necho "%s %s (dry-run stub)"\n' "$b" "$VERSION" >"$BIN/$b"
     chmod 755 "$BIN/$b"
   done
@@ -84,7 +84,7 @@ if [ "$DRY_RUN" = 1 ]; then
   cat >"$BIN/examples/man-and-completions" <<'STUB'
 #!/bin/sh
 mkdir -p "$1"
-for f in loopcraft-cli.bash _loopcraft-cli loopcraft-cli.fish loopcraft-cli.elv _loopcraft-cli.ps1 loopcraft-cli.1 loopcraft-cli-info.1; do
+for f in jam-cli.bash _jam-cli jam-cli.fish jam-cli.elv _jam-cli.ps1 jam-cli.1 jam-cli-info.1; do
   echo "dry-run stub" >"$1/$f"
 done
 STUB
@@ -94,38 +94,38 @@ fi
 # ---- stage a /usr/local-style tree --------------------------------------------------------------
 # FreeBSD's install(1) has no -D: create the directories first.
 mkdir -p "$STAGE/bin" "$STAGE/share/applications" "$STAGE/share/mime/packages" \
-  "$STAGE/share/metainfo" "$STAGE/share/icons" "$STAGE/share/doc/loopcraft"
-install -m 755 "$BIN/loopcraft" "$BIN/loopcraft-cli" "$STAGE/bin/"
-strip "$STAGE/bin/loopcraft" "$STAGE/bin/loopcraft-cli" 2>/dev/null || true
+  "$STAGE/share/metainfo" "$STAGE/share/icons" "$STAGE/share/doc/jam"
+install -m 755 "$BIN/jam" "$BIN/jam-cli" "$STAGE/bin/"
+strip "$STAGE/bin/jam" "$STAGE/bin/jam-cli" 2>/dev/null || true
 # The desktop entry, MIME type, metainfo and icons are the freedesktop files Linux ships.
 install -m 644 "$LINUX/$APP_ID.desktop" "$STAGE/share/applications/$APP_ID.desktop"
 install -m 644 "$LINUX/$APP_ID.mime.xml" "$STAGE/share/mime/packages/$APP_ID.xml"
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$LOOPCRAFT_BUILD_DATE/g" \
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$JAM_BUILD_DATE/g" \
   "$LINUX/$APP_ID.metainfo.xml.in" >"$STAGE/share/metainfo/$APP_ID.metainfo.xml"
 cp -R "$ROOT/assets/app-icon/hicolor" "$STAGE/share/icons/"
-copy_docs "$STAGE/share/doc/loopcraft"
-# loopcraft-cli's man pages and shell completions, from its clap definition, written by the example
+copy_docs "$STAGE/share/doc/jam"
+# jam-cli's man pages and shell completions, from its clap definition, written by the example
 # built above (a --skip-build run needs it built too). Under /usr/local, man pages go in man/ and
 # the completions in the directories bash, zsh and fish read there.
 CLI_DOCS="$HOST_BIN/examples/man-and-completions"
 if [[ ! -x "$CLI_DOCS" ]]; then
-  echo "error: $CLI_DOCS is not built (cargo build --release -p loopcraft-cli --example man-and-completions)" >&2
+  echo "error: $CLI_DOCS is not built (cargo build --release -p jam-cli --example man-and-completions)" >&2
   exit 1
 else
   "$CLI_DOCS" "$WORK/cli-docs"
   mkdir -p "$STAGE/man/man1" "$STAGE/share/bash-completion/completions" \
     "$STAGE/share/zsh/site-functions" "$STAGE/share/fish/vendor_completions.d"
   install -m 644 "$WORK"/cli-docs/*.1 "$STAGE/man/man1/"
-  install -m 644 "$WORK/cli-docs/loopcraft-cli.bash" "$STAGE/share/bash-completion/completions/loopcraft-cli"
-  install -m 644 "$WORK/cli-docs/_loopcraft-cli" "$STAGE/share/zsh/site-functions/_loopcraft-cli"
-  install -m 644 "$WORK/cli-docs/loopcraft-cli.fish" "$STAGE/share/fish/vendor_completions.d/loopcraft-cli.fish"
+  install -m 644 "$WORK/cli-docs/jam-cli.bash" "$STAGE/share/bash-completion/completions/jam-cli"
+  install -m 644 "$WORK/cli-docs/_jam-cli" "$STAGE/share/zsh/site-functions/_jam-cli"
+  install -m 644 "$WORK/cli-docs/jam-cli.fish" "$STAGE/share/fish/vendor_completions.d/jam-cli.fish"
 fi
 
-for f in bin/loopcraft bin/loopcraft-cli "share/applications/$APP_ID.desktop" \
+for f in bin/jam bin/jam-cli "share/applications/$APP_ID.desktop" \
   "share/icons/hicolor/256x256/apps/$APP_ID.png" "share/icons/hicolor/scalable/apps/$APP_ID.svg" \
-  share/doc/loopcraft/LICENSE-MIT share/doc/loopcraft/LICENSE-APACHE \
-  man/man1/loopcraft-cli.1 share/bash-completion/completions/loopcraft-cli share/zsh/site-functions/_loopcraft-cli \
-  share/fish/vendor_completions.d/loopcraft-cli.fish; do
+  share/doc/jam/LICENSE-MIT share/doc/jam/LICENSE-APACHE \
+  man/man1/jam-cli.1 share/bash-completion/completions/jam-cli share/zsh/site-functions/_jam-cli \
+  share/fish/vendor_completions.d/jam-cli.fish; do
   if [ ! -e "$STAGE/$f" ]; then echo "error: $f is missing from the package" >&2; exit 1; fi
 done
 
@@ -135,9 +135,9 @@ tar -C "$WORK" -czf "$OUT_DIR/$BASENAME.tar.gz" "$BASENAME"
 echo "wrote $OUT_DIR/$BASENAME.tar.gz"
 
 if [[ "$ARCH" = "$HOST_ARCH" ]]; then
-  "$STAGE/bin/loopcraft-cli" --version
+  "$STAGE/bin/jam-cli" --version
 else
-  echo "skipping loopcraft-cli --version: $ARCH binaries do not run on this $HOST_ARCH host"
+  echo "skipping jam-cli --version: $ARCH binaries do not run on this $HOST_ARCH host"
 fi
 if [ "$DRY_RUN" = 1 ]; then
   echo "==> dry run: tarball contents"

@@ -7,15 +7,15 @@
 use std::sync::Arc;
 
 use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
-use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
-use loopcraft_engine::{Session, steps};
-use loopcraft_project::{ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
+use jam_audio::channel::{MAX_EVENTS, Played, Tone, expand};
+use jam_engine::{Session, steps};
+use jam_project::{ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::json;
 
 use crate::focus::Cell;
 use crate::theme as t;
 use crate::widgets::{self, Icon};
-use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer};
+use crate::{FileDialog, JamApp, PluginTarget, mixer};
 
 pub const WIDTH: f32 = 520.0;
 const ROW: f32 = 30.0;
@@ -297,7 +297,7 @@ pub fn height(session: &Session, ctx: &egui::Context) -> f32 {
 
 /// The rack's tools in its title bar (`app.dock.bar`): the group filter on the left; the swing,
 /// the pattern length and the graph editor's switch on the right, when the title leaves them room.
-pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub fn tools(app: &mut JamApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
     let (bar, title_min) = (app.dock.bar, app.dock.title_min);
@@ -366,7 +366,7 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.dock.tools_end(left, swing.left() - 4.0);
 }
 
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub fn show(app: &mut JamApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
     let rows = shown(&app.session);
@@ -811,7 +811,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A click on the list's scroll bar must not close it: its entries close it when chosen.
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         widgets::menu_scroll(ui, "rack.add.menu", |ui| {
-            for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
+            for k in jam_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
                 if widgets::menu_item(app, ui, "rack.add.menu", k.id(), k.label(), true) {
                     kind = Some(*k);
                 }
@@ -938,7 +938,7 @@ mod tests {
         // (Docked, as wide as its steps need.)
         crate::rig::tiled(&mut session);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session).with_control(rx));
         // A control request, then the frames its pointer events take to play back.
         let mut send = |method: &str, params: Value| {
             let (reply, replies) = std::sync::mpsc::channel();
@@ -1027,13 +1027,13 @@ mod tests {
         crate::rig::tiled(&mut session);
         session.execute("pattern.timeSignature", &json!({"numerator": 3, "denominator": 4})).unwrap();
         session.execute("channel.step", &json!({"channel": 0, "step": 11})).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
-        let has = |h: &egui_kittest::Harness<'_, LoopcraftApp>, id: &str| h.state().widgets.iter().any(|(w, _)| w == id);
+        let has = |h: &egui_kittest::Harness<'_, JamApp>, id: &str| h.state().widgets.iter().any(|(w, _)| w == id);
         assert!(has(&h, "rack.0.step11") && !has(&h, "rack.0.step12"));
 
         // What `ui.click` does with an id: a click in the middle of the rect registered under it.
-        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str, button: egui::PointerButton| {
+        let click = |h: &mut egui_kittest::Harness<'_, JamApp>, id: &str, button: egui::PointerButton| {
             let at = h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1.center();
             h.event(egui::Event::PointerMoved(at));
             for pressed in [true, false] {
@@ -1075,7 +1075,7 @@ mod tests {
     fn selected_samplers_become_a_kit_from_the_row_menu() {
         let mut session = Session::default();
         for name in ["kick", "snare"] {
-            session.add_sample(name, loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 800]] });
+            session.add_sample(name, jam_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 800]] });
             session.execute("channel.add", &json!({"kind": "sampler", "sample": name})).unwrap();
         }
         let last = session.project.channels.len() - 1;

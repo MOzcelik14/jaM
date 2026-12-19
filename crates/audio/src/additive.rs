@@ -18,8 +18,8 @@
 
 use std::f32::consts::TAU;
 
-use loopcraft_dsp::{Noise, Svf, svf_g};
-use loopcraft_project::{Plugin, additive as add, piano};
+use jam_dsp::{Noise, Svf, svf_g};
+use jam_project::{Plugin, additive as add, piano};
 
 pub(crate) const MAX_PARTIALS: usize = 32;
 /// Samples between two updates of the levels (and of the pitch, while a note glides).
@@ -237,7 +237,7 @@ impl Strike {
             filter: Svf::default(),
             g: svf_g(KNOCK_HZ.0 + (KNOCK_HZ.1 - KNOCK_HZ.0) * touch, sample_rate),
         };
-        (Partials::shaped(&shape, loopcraft_dsp::note_hz(semis) / sample_rate, sample_rate), strike)
+        (Partials::shaped(&shape, jam_dsp::note_hz(semis) / sample_rate, sample_rate), strike)
     }
 
     /// The next sample of the note at a pitch ratio of `bend`; `None` once it has died away.

@@ -18,15 +18,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_dsp::edit::{self, CURVES, Levels};
-use loopcraft_dsp::{AudioBuffer, FLOOR_DB, LOWEST_HZ, Spectrogram};
-use loopcraft_engine::audioedit::{Batch, EDITS, PROCESSES, State, file_of};
-use loopcraft_project::{Channel, PPQ, PluginKind, Project};
+use jam_dsp::edit::{self, CURVES, Levels};
+use jam_dsp::{AudioBuffer, FLOOR_DB, LOWEST_HZ, Spectrogram};
+use jam_engine::audioedit::{Batch, EDITS, PROCESSES, State, file_of};
+use jam_project::{Channel, PPQ, PluginKind, Project};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{FileDialog, LoopcraftApp};
+use crate::{FileDialog, JamApp};
 
 const SIZE: egui::Vec2 = vec2(1000.0, 560.0);
 const PAD: f32 = 10.0;
@@ -76,7 +76,7 @@ pub(crate) fn claims(ctx: &egui::Context, id: &str) -> bool {
     over && matches!(id, "edit.undo" | "edit.redo" | "edit.cut" | "edit.copy" | "edit.paste")
 }
 
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+pub fn show(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     batch_window(app, ctx, workspace, frame);
     let shown = app.session.view.audio_editor.clone();
     let Some(id) = shown.channel else { return };
@@ -164,7 +164,7 @@ impl Row {
 /// A caption and a drop-down beside it, at the end of `row`: the value of `options` picked.
 #[allow(clippy::too_many_arguments)]
 fn pick<T: Copy + PartialEq>(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ui: &Ui,
     row: &mut Row,
     key: &str,
@@ -206,7 +206,7 @@ fn effects(project: &Project) -> Vec<(Option<(usize, usize)>, PluginKind, String
 
 #[allow(clippy::too_many_lines)]
 fn body(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     ui: &mut Ui,
     state: &mut State,
     project: &Project,
@@ -752,7 +752,7 @@ fn body(
         (state.effect_slot, state.effect_kind, state.effect_preset) = (*slot, kind.id().to_string(), String::new());
     }
     let presets: Vec<&str> = match (state.effect_slot, PluginKind::from_id(&state.effect_kind)) {
-        (None, Some(kind)) => std::iter::once("").chain(loopcraft_engine::presets::of(kind).map(|p| p.name)).collect(),
+        (None, Some(kind)) => std::iter::once("").chain(jam_engine::presets::of(kind).map(|p| p.name)).collect(),
         _ => vec![""],
     };
     let mixer = state.effect_slot.is_some();
@@ -974,7 +974,7 @@ fn spectrum(ui: &Ui, w: &egui::Painter, lane: Rect, buf: &Arc<AudioBuffer>, what
 }
 
 /// The batch dialog: a folder's audio files, each edited as ticked and written into another folder.
-fn batch_window(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+fn batch_window(app: &mut JamApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(shown) = app.session.view.audio_editor.batch.clone() else { return };
     const BATCH: egui::Vec2 = vec2(560.0, 196.0);
     let (mut batch, mut go) = (shown.clone(), false);
@@ -1051,56 +1051,56 @@ fn batch_window(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, fr
 }
 
 /// The batch dialog on `folder`, as the browser's folder menu opens it.
-pub(crate) fn process(app: &mut LoopcraftApp, folder: &str) {
+pub(crate) fn process(app: &mut JamApp, folder: &str) {
     app.session.view.audio_editor.batch = Some(Batch::new(folder));
 }
 
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use loopcraft_engine::Session;
+    use jam_engine::Session;
 
     use super::*;
 
     /// The app with a sampler channel playing a one-second stereo sample, "saved" in `dir`.
-    fn harness(dir: &std::path::Path) -> (Harness<'static, LoopcraftApp>, usize) {
+    fn harness(dir: &std::path::Path) -> (Harness<'static, JamApp>, usize) {
         let mut session = Session::default();
         session.path = Some(dir.join("song.loopproj").to_str().unwrap().to_string());
         session.view.browser = false;
         session.jobs.sliced = true;
         let wave = |phase: f32| (0..8000).map(|i| (i as f32 * 0.02 + phase).sin() * 0.5).collect();
         session.add_sample("pad.wav", AudioBuffer { sample_rate: 8000, channels: vec![wave(0.0), wave(1.0)] });
-        let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| JamApp::new(session));
         // The sample is in the bank already: nothing is read from disk.
         let added = h.state_mut().exec("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"})).unwrap();
         (h, added["channel"].as_u64().unwrap() as usize)
     }
 
-    fn rect_of(h: &Harness<'_, LoopcraftApp>, id: &str) -> Rect {
+    fn rect_of(h: &Harness<'_, JamApp>, id: &str) -> Rect {
         h.state().widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1
     }
 
-    fn press(h: &mut Harness<'_, LoopcraftApp>, at: egui::Pos2, pressed: bool) {
+    fn press(h: &mut Harness<'_, JamApp>, at: egui::Pos2, pressed: bool) {
         h.event(egui::Event::PointerMoved(at));
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
         h.run_steps(2);
     }
 
-    fn drag(h: &mut Harness<'_, LoopcraftApp>, from: egui::Pos2, to: egui::Pos2) {
+    fn drag(h: &mut Harness<'_, JamApp>, from: egui::Pos2, to: egui::Pos2) {
         press(h, from, true);
         h.event(egui::Event::PointerMoved(from.lerp(to, 0.5)));
         h.run_steps(2);
         press(h, to, false);
     }
 
-    fn click(h: &mut Harness<'_, LoopcraftApp>, id: &str) {
+    fn click(h: &mut Harness<'_, JamApp>, id: &str) {
         let at = rect_of(h, id).center();
         press(h, at, true);
         press(h, at, false);
         h.run_steps(2);
     }
 
-    fn key(h: &mut Harness<'_, LoopcraftApp>, key: egui::Key, modifiers: egui::Modifiers) {
+    fn key(h: &mut Harness<'_, JamApp>, key: egui::Key, modifiers: egui::Modifiers) {
         h.event(egui::Event::ModifiersChanged(modifiers));
         h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
         h.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
@@ -1109,13 +1109,13 @@ mod tests {
         h.run_steps(1);
     }
 
-    fn editor<'a>(h: &'a Harness<'_, LoopcraftApp>) -> &'a State {
+    fn editor<'a>(h: &'a Harness<'_, JamApp>) -> &'a State {
         &h.state().session.view.audio_editor
     }
 
     #[test]
     fn the_editor_selects_by_dragging_and_its_keys_edit_the_selection_until_applied() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-audioedit-ui-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-audioedit-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut h, index) = harness(&dir);
         h.state_mut().exec("audio.edit", json!({"channel": index})).unwrap();
@@ -1169,7 +1169,7 @@ mod tests {
 
     #[test]
     fn shift_c_over_the_editor_or_its_key_sends_the_selection_to_the_playlist() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-audioedit-send-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-audioedit-send-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut h, index) = harness(&dir);
         h.state_mut().exec("audio.edit", json!({"channel": index})).unwrap();
@@ -1178,9 +1178,8 @@ mod tests {
         let at = |fraction: f32| pos2(wave.left() + wave.width() * fraction, wave.center().y);
         drag(&mut h, at(0.25), at(0.75));
         let (from, to) = editor(&h).selection.expect("a selection");
-        let sent = |h: &Harness<'_, LoopcraftApp>| {
-            h.state().session.project.clips.iter().filter(|c| matches!(c.source, loopcraft_project::ClipSource::Audio { .. })).count()
-        };
+        let sent =
+            |h: &Harness<'_, JamApp>| h.state().session.project.clips.iter().filter(|c| matches!(c.source, jam_project::ClipSource::Audio { .. })).count();
 
         // Shift+C is the editor's only while the pointer is over it.
         h.event(egui::Event::PointerMoved(pos2(5.0, 890.0)));
@@ -1212,7 +1211,7 @@ mod tests {
     #[test]
     fn a_cut_in_a_text_field_leaves_the_editor_s_selection() {
         use egui::{Event, Key, Modifiers};
-        let dir = std::env::temp_dir().join(format!("loopcraft-audioedit-field-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-audioedit-field-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut h, index) = harness(&dir);
         h.state_mut().exec("audio.edit", json!({"channel": index})).unwrap();
@@ -1253,7 +1252,7 @@ mod tests {
 
     #[test]
     fn the_pencil_envelope_markers_spectrum_and_effect_are_at_hand() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-audioedit-ui2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-audioedit-ui2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (mut h, index) = harness(&dir);
         h.state_mut().exec("audio.edit", json!({"channel": index})).unwrap();
@@ -1328,7 +1327,7 @@ mod tests {
 
     #[test]
     fn the_batch_dialog_processes_a_folder() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-audioedit-batch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-audioedit-batch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let folder = dir.join("hits");
         std::fs::create_dir_all(&folder).unwrap();

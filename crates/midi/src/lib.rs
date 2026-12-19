@@ -1,5 +1,5 @@
 //! Source-timed SMF reading, recovery and writing through craft-midi.
-//! LoopCraft retains its public API while all file-format implementation lives in craft-libs.
+//! jaM. retains its public API while all file-format implementation lives in craft-libs.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub use craft_midi::source_timed::*;

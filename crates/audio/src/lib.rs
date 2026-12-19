@@ -1,4 +1,4 @@
-//! The LoopCraft audio engine: turns a [`Project`] into samples. One [`Renderer`] serves both the
+//! The jaM. audio engine: turns a [`Project`] into samples. One [`Renderer`] serves both the
 //! real-time output (the app calls [`Renderer::render`] from the audio callback) and offline export
 //! ([`render_offline`]); they share every code path, so what you hear is what you export.
 //! [`realtime`] is how the callback gets its block without waiting or allocating.
@@ -7,10 +7,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
-use loopcraft_project::{
-    Bars, Channel, Clip, ClipSource, Insert, MarkerKind, PPQ, PluginKind, Project, STEP, Section, Target, Tick, envelope_controller as ev,
-};
+use jam_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
+use jam_project::{Bars, Channel, Clip, ClipSource, Insert, MarkerKind, PPQ, PluginKind, Project, STEP, Section, Target, Tick, envelope_controller as ev};
 
 use channel::{Event, MAX_EVENTS, Played, Tone};
 
@@ -55,7 +53,7 @@ pub use slicer::{SLICE_KEYS, slices};
 pub use stretch::Stretched;
 use voice::{Spare, Voice};
 
-/// What the files named by [`loopcraft_project::Plugin::sample`] hold, by that path: decoded
+/// What the files named by [`jam_project::Plugin::sample`] hold, by that path: decoded
 /// audio (the bank is used as that map), parsed SoundFonts, and the transients and the markers
 /// (frames, in order, each once) of the audio the Slicer cuts at.
 #[derive(Clone, Default)]
@@ -172,7 +170,7 @@ impl Ord for Waiting {
 
 /// Whether what `ch` plays of a note waits for its frame ([`Waiting`]): a channel with
 /// portamento, where a note can glide into the one before it (mono) or in from it (a
-/// portamento note, [`loopcraft_project::Note::porta`]).
+/// portamento note, [`jam_project::Note::porta`]).
 fn waits(ch: &Channel) -> bool {
     ch.plugin.kind != PluginKind::HostedInstrument && ch.settings.porta() > 0.0
 }
@@ -407,7 +405,7 @@ fn hand_gate(gates: &mut [Gate], v: &mut Voice, at: usize, cue: u64) {
     voice_gate(gates, v);
 }
 
-/// What a channel last played, for a portamento note ([`loopcraft_project::Note::porta`]) to glide
+/// What a channel last played, for a portamento note ([`jam_project::Note::porta`]) to glide
 /// in from: the channel's [`Channel::id`], the frame of the renderer's clock its last notes
 /// started at, the [`Voice::id`] of the last of them and the pitch it was last heard at (while
 /// the voice sounds, its own is: [`glided_from`]), and the pitch heard of the notes before that
@@ -476,7 +474,7 @@ fn remember(struck: &mut Vec<Struck>, channel: u32, frame: u64, (voice, pitch): 
 const MAX_CLICKS: usize = 64;
 /// The points of [`Renderer::scope`].
 const SCOPE: usize = 128;
-pub use loopcraft_project::CLIP_GAIN_DB;
+pub use jam_project::CLIP_GAIN_DB;
 /// The mark, in the routing scratch, of an insert that already has its place in the render order.
 const ROUTED: usize = usize::MAX;
 
@@ -986,7 +984,7 @@ impl Renderer {
 
     /// What the spectrum analyser in `slot` of mixer track `insert` measured up to the last block:
     /// the level of each bin from 0 Hz to half the sample rate, where a full-scale sine reads 1.
-    /// A loudness meter or a tuner there gives its readings the same way (`loopcraft_project::loudness`, `tuner`).
+    /// A loudness meter or a tuner there gives its readings the same way (`jam_project::loudness`, `tuner`).
     pub fn spectrum(&self, insert: usize, slot: usize) -> Option<&[f32]> {
         self.fx.get(insert)?.spectrum(slot)
     }
@@ -1491,11 +1489,11 @@ impl Renderer {
 
     /// Expands a written note on each instrument. At a slice the first surviving note of an
     /// arpeggiated chord leads it, and each instrument plays up to its own original note-off.
-    fn play_written(&mut self, channels: &[Channel], notes: &[loopcraft_project::Note], written: &Later, tps: f64) {
+    fn play_written(&mut self, channels: &[Channel], notes: &[jam_project::Note], written: &Later, tps: f64) {
         let channel = written.channel as usize;
         let (Some(n), Some(ch)) = (notes.get(written.index as usize), channels.get(channel)) else { return };
         let grouped = ch.settings.arp() != 0;
-        let tone = |m: &loopcraft_project::Note| Tone { key: m.key, cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta };
+        let tone = |m: &jam_project::Note| Tone { key: m.key, cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta };
         // The seed of a random arpeggio is where the note is written.
         let note = Played {
             key: n.key,
@@ -1783,7 +1781,7 @@ impl Renderer {
                     && project.channel_audible(ch)
                 {
                     let from = if starts_now { start } else { t0 };
-                    let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
+                    let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(jam_project::sampler::ROOT)) as u8;
                     let (left, props) = ((end - from) / tps, clip.audio);
                     // Under a tempo curve the clip has a copy of its own, made along the curve (which
                     // a performance, past the song's end, does not play).
@@ -1882,7 +1880,7 @@ impl Renderer {
             }
         }
         // Swing delays every second sixteenth by up to a third of a step.
-        let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
+        let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(jam_project::STEP) / 3.0;
         let ms = tps * f64::from(self.sample_rate) / 1000.0;
         let mut found = 0u32;
         for &(pattern, a, b, shift, lane, resume, clip) in &spans {
@@ -1892,19 +1890,19 @@ impl Renderer {
             let Some(pat) = project.patterns.get(pattern) else { continue };
             for (&id, notes) in &pat.notes {
                 let Some((ch, live)) = channel_index(id).and_then(|ch| Some((ch, channels.get(ch)?))) else { continue };
-                let swung = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, ms);
+                let swung = |n: &jam_project::Note| channel::start(live, n.start, swing, ms);
                 // Every block looks at every note of the patterns under the playhead, and nearly all
                 // of them start nowhere near it: those are told by their written start alone.
                 let near = channel::near(live, a, b, swing, ms);
-                let due = |n: &loopcraft_project::Note| near.contains(&n.start) && !n.muted && swung(n) >= a && swung(n) < b;
+                let due = |n: &jam_project::Note| near.contains(&n.start) && !n.muted && swung(n) >= a && swung(n) < b;
                 // Where its clip starts inside a note, the note plays the ticks it has left from there.
-                let into = |n: &loopcraft_project::Note| (a - swung(n)).max(0.0);
+                let into = |n: &jam_project::Note| (a - swung(n)).max(0.0);
                 let mut longest = f64::from(live.settings.gate());
                 if resume && !live.settings.layer.is_empty() {
                     channel::layers(channels, ch, |_, layer| longest = longest.max(f64::from(layer.settings.gate())));
                 }
-                let cut = |n: &loopcraft_project::Note| resume && !n.muted && !n.slide && swung(n) < a && f64::from(n.len.max(1)) * longest > into(n);
-                let plays = |n: &loopcraft_project::Note| due(n) || cut(n);
+                let cut = |n: &jam_project::Note| resume && !n.muted && !n.slide && swung(n) < a && f64::from(n.len.max(1)) * longest > into(n);
+                let plays = |n: &jam_project::Note| due(n) || cut(n);
                 if !notes.iter().any(plays) || !project.channel_audible(ch) {
                     continue;
                 }
@@ -3113,7 +3111,7 @@ impl TempoMap {
     /// the same curves. (A clip's name, colour or group, and the rest of a project, however large,
     /// are not compared.)
     pub(crate) fn fits(was: &Project, now: &Project) -> bool {
-        type Timing<'a> = ((Tick, Tick, Tick, bool), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo);
+        type Timing<'a> = ((Tick, Tick, Tick, bool), Option<bool>, &'a [jam_project::AutoPoint], &'a jam_project::Lfo);
         fn tempo_clips(p: &Project) -> impl Iterator<Item = Timing<'_>> {
             p.clips.iter().filter_map(move |clip| {
                 let ClipSource::Automation { index } = clip.source else { return None };

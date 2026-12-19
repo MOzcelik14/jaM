@@ -5,7 +5,7 @@
 //!
 //! Deterministic (a seed names a run) and small by default: some 4000 commands and 400 damaged
 //! files, a couple of seconds. The long run of the commands is `#[ignore]`d:
-//! `cargo test -p loopcraft-engine --test fuzz -- --include-ignored --nocapture`, with `FUZZ_SEEDS`
+//! `cargo test -p jam-engine --test fuzz -- --include-ignored --nocapture`, with `FUZZ_SEEDS`
 //! (how many seeds, default 24, one thread each), `FUZZ_STEPS` (commands per seed and start,
 //! default 20000) and `FUZZ_FIRST_SEED` (default 1000); `FUZZ_FILES` (default 40) is how many
 //! damaged files of each kind the file tests try. A finding prints the start, seed, step, command
@@ -23,16 +23,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use loopcraft_audio::{PlayMode, SampleBank, fingerprint, render_span};
-use loopcraft_audiofile::{WavFormat, encode_flac, encode_mp3, encode_wav};
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_engine::{COMMANDS, Command, Session, View, autosave};
-use loopcraft_project::{ChannelSettings, PluginKind, Project};
+use jam_audio::{PlayMode, SampleBank, fingerprint, render_span};
+use jam_audiofile::{WavFormat, encode_flac, encode_mp3, encode_wav};
+use jam_dsp::AudioBuffer;
+use jam_engine::{COMMANDS, Command, Session, View, autosave};
+use jam_project::{ChannelSettings, PluginKind, Project};
 use serde_json::{Map, Value, json};
 
 mod formats;
 mod regressions;
-/// The SoundFont writer of `loopcraft-audiofile`'s tests: the one encoder the crate does not export.
+/// The SoundFont writer of `jam-audiofile`'s tests: the one encoder the crate does not export.
 #[path = "../../../audiofile/src/sf2_fixture.rs"]
 mod sf2_fixture;
 mod stack;
@@ -89,27 +89,27 @@ pub fn tone(rate: u32, frames: usize) -> AudioBuffer {
 /// Files of every kind the engine reads, by name.
 pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     // A little of everything a MIDI file holds: two tempos, a signature, markers, a pedal, a bend, drums.
-    let midi_notes = |channel: u8, key: u8| (0..8).map(|i| loopcraft_midi::Note { start: i * 240, len: 200, key: key + i as u8, vel: 100, channel }).collect();
-    let change = |tick: u32, what: loopcraft_midi::What, value: i16| loopcraft_midi::Change { tick, channel: 0, what, value };
-    let smf = loopcraft_midi::Smf {
+    let midi_notes = |channel: u8, key: u8| (0..8).map(|i| jam_midi::Note { start: i * 240, len: 200, key: key + i as u8, vel: 100, channel }).collect();
+    let change = |tick: u32, what: jam_midi::What, value: i16| jam_midi::Change { tick, channel: 0, what, value };
+    let smf = jam_midi::Smf {
         ppq: 480,
-        tempos: vec![loopcraft_midi::Tempo { tick: 0, bpm: 120.0 }, loopcraft_midi::Tempo { tick: 960, bpm: 90.0 }],
-        time_signatures: vec![loopcraft_midi::TimeSignature { tick: 0, beats: 3, unit: 4 }],
-        markers: vec![loopcraft_midi::Marker { tick: 0, name: "A".into() }, loopcraft_midi::Marker { tick: 960, name: "B".into() }],
+        tempos: vec![jam_midi::Tempo { tick: 0, bpm: 120.0 }, jam_midi::Tempo { tick: 960, bpm: 90.0 }],
+        time_signatures: vec![jam_midi::TimeSignature { tick: 0, beats: 3, unit: 4 }],
+        markers: vec![jam_midi::Marker { tick: 0, name: "A".into() }, jam_midi::Marker { tick: 960, name: "B".into() }],
         tracks: vec![
-            loopcraft_midi::Track {
+            jam_midi::Track {
                 name: "Lead".into(),
                 notes: midi_notes(0, 60),
                 changes: vec![
-                    change(0, loopcraft_midi::What::Program, 81),
-                    change(0, loopcraft_midi::What::Control(loopcraft_midi::cc::VOLUME), 90),
-                    change(100, loopcraft_midi::What::Control(loopcraft_midi::cc::SUSTAIN), 127),
-                    change(300, loopcraft_midi::What::Bend, 1000),
-                    change(700, loopcraft_midi::What::Control(loopcraft_midi::cc::SUSTAIN), 0),
+                    change(0, jam_midi::What::Program, 81),
+                    change(0, jam_midi::What::Control(jam_midi::cc::VOLUME), 90),
+                    change(100, jam_midi::What::Control(jam_midi::cc::SUSTAIN), 127),
+                    change(300, jam_midi::What::Bend, 1000),
+                    change(700, jam_midi::What::Control(jam_midi::cc::SUSTAIN), 0),
                 ],
                 ..Default::default()
             },
-            loopcraft_midi::Track { name: "Drums".into(), notes: midi_notes(loopcraft_midi::DRUMS, 35), ..Default::default() },
+            jam_midi::Track { name: "Drums".into(), notes: midi_notes(jam_midi::DRUMS, 35), ..Default::default() },
         ],
         ..Default::default()
     };
@@ -117,8 +117,8 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     demo.execute("file.openDemo", &json!({})).unwrap();
     let project = serde_json::to_vec(&*demo.project).unwrap();
     let state = serde_json::to_vec(&demo.project.mixer[1]).unwrap();
-    let zip = loopcraft_audiofile::zip::write(&[("project.loopproj", project.clone()), ("samples/tone.wav", encode_wav(&tone(8000, 400), WavFormat::Pcm16))])
-        .unwrap();
+    let zip =
+        jam_audiofile::zip::write(&[("project.loopproj", project.clone()), ("samples/tone.wav", encode_wav(&tone(8000, 400), WavFormat::Pcm16))]).unwrap();
     let zone = |pitch: u8, keys: (u8, u8), gens: &[(u16, i16)]| sf2_fixture::Sample {
         data: (0..400).map(|i| ((i as f32 * 0.2).sin() * 20000.0) as i16).collect(),
         rate: 22050,
@@ -132,7 +132,7 @@ pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("tone24.wav", encode_wav(&tone(44100, 300), WavFormat::Pcm24)),
         ("tone.flac", encode_flac(&tone(8000, 800), 16)),
         ("tone.mp3", encode_mp3(&tone(32000, 2400), 128).unwrap()),
-        ("song.mid", loopcraft_midi::write(&smf)),
+        ("song.mid", jam_midi::write(&smf)),
         ("demo.loopproj", project),
         ("track.loopmix", state),
         ("pack.zip", zip),
@@ -150,13 +150,13 @@ pub fn root() -> &'static Path {
     ROOT.get_or_init(|| {
         let temp = std::env::temp_dir();
         // What earlier runs left behind goes, once it is old enough to be nobody's.
-        for old in std::fs::read_dir(&temp).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("loopcraft-fuzz-")) {
+        for old in std::fs::read_dir(&temp).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("jam-fuzz-")) {
             let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|at| SystemTime::now().duration_since(at).ok());
             if age.is_some_and(|age| age > Duration::from_secs(3600)) {
                 let _ = std::fs::remove_dir_all(old.path());
             }
         }
-        let root = temp.join(format!("loopcraft-fuzz-{}", std::process::id()));
+        let root = temp.join(format!("jam-fuzz-{}", std::process::id()));
         // Three folders down, so that `../..` is still inside.
         let cwd = root.join("a/b/c");
         for dir in [&cwd, &root.join("seeds"), &root.join("out")] {
@@ -551,7 +551,7 @@ pub fn rendered(project: &Arc<Project>, bank: &Arc<SampleBank>, rng: &mut Rng) -
     let start = if rng.chance(15) { *rng.pick(&[u32::MAX / 2 - 200, u32::MAX - 100, 1 << 24]) } else { rng.below(2000) as u32 };
     // A stretch of the song, or a whole pattern if it is a short one.
     let pattern = rng.below(project.patterns.len() + 2);
-    let short = loopcraft_audio::ticks_to_secs(project, project.pattern_len(pattern)) < 20.0;
+    let short = jam_audio::ticks_to_secs(project, project.pattern_len(pattern)) < 20.0;
     let (mode, span) = if short && rng.chance(50) { (PlayMode::Pattern(pattern), None) } else { (PlayMode::Song, Some((start, start.saturating_add(48)))) };
     let render = || {
         let clock = Stopwatch::start();
@@ -852,7 +852,7 @@ fn random_commands_never_break_a_large_project() {
 
 /// The long run: `FUZZ_SEEDS` seeds of `FUZZ_STEPS` commands from each start, across the cores.
 #[test]
-#[ignore = "minutes to hours: cargo test -p loopcraft-engine --test fuzz -- --ignored --nocapture"]
+#[ignore = "minutes to hours: cargo test -p jam-engine --test fuzz -- --ignored --nocapture"]
 fn random_commands_long() {
     let (seeds, steps) = (env("FUZZ_SEEDS", 24) as u64, env("FUZZ_STEPS", 20_000));
     let first = env("FUZZ_FIRST_SEED", 1000) as u64;

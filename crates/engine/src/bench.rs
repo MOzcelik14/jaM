@@ -1,12 +1,12 @@
 //! What the demo songs cost to play, for people to read: nothing here runs in CI. Run it in a
-//! release build: `cargo test --release -p loopcraft-engine bench -- --ignored --nocapture`.
+//! release build: `cargo test --release -p jam-engine bench -- --ignored --nocapture`.
 //! The audio crate has the same for a song with everything in it, each instrument and each effect
 //! (`crates/audio/src/bench.rs`); this is that table for the songs, which it cannot reach.
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use loopcraft_audio::{PlayMode, Renderer, SampleBank};
+use jam_audio::{PlayMode, Renderer, SampleBank};
 
 /// Each demo song looped for eight seconds at every rate and block size: milliseconds of one core
 /// per second of audio, the best of three passes, and the worst block of that pass.

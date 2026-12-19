@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build and package LoopCraft for Linux (<arch> is x86_64, aarch64, or riscv64):
+# Build and package jaM. for Linux (<arch> is x86_64, aarch64, or riscv64):
 #
-#   $DIST/loopcraft-<version>-linux-<arch>.AppImage        any distro with glibc >= the build host's
-#   $DIST/loopcraft-<version>-linux-<arch>.AppImage.zsync  delta updates (needs zsyncmake)
-#   $DIST/loopcraft-<version>-linux-<arch>.deb             Debian, Ubuntu, Mint, Pop!_OS, ...
-#   $DIST/loopcraft-<version>-linux-<arch>.rpm             Fedora, openSUSE, RHEL, ...
-#   $DIST/loopcraft-<version>-linux-<arch>.tar.gz          plain FHS-style tree (bin/, share/)
+#   $DIST/jam-<version>-linux-<arch>.AppImage        any distro with glibc >= the build host's
+#   $DIST/jam-<version>-linux-<arch>.AppImage.zsync  delta updates (needs zsyncmake)
+#   $DIST/jam-<version>-linux-<arch>.deb             Debian, Ubuntu, Mint, Pop!_OS, ...
+#   $DIST/jam-<version>-linux-<arch>.rpm             Fedora, openSUSE, RHEL, ...
+#   $DIST/jam-<version>-linux-<arch>.tar.gz          plain FHS-style tree (bin/, share/)
 #
 # Usage: packaging/linux/package.sh [--skip-build] [--formats "appimage deb rpm tar"] [--arch-tar-dir DIR]
 #
@@ -17,7 +17,7 @@ set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 HERE="$ROOT/packaging/linux"
-APP_ID=ai.storyteller.loopcraft
+APP_ID=com.prism.jam
 
 SKIP_BUILD=0
 FORMATS="appimage deb rpm tar"
@@ -43,32 +43,32 @@ case "$ARCH" in
   aarch64 | arm64) ARCH=aarch64; DEB_ARCH=arm64 ;;
   *) echo "unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
-export LOOPCRAFT_MAINTAINER="${LOOPCRAFT_MAINTAINER:-LoopCraft maintainers <loopcraft@storyteller.ai>}"
+export JAM_MAINTAINER="${JAM_MAINTAINER:-jaM. maintainers <jam@storyteller.ai>}"
 IS_NIGHTLY=0
-if [[ "${LOOPCRAFT_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]; then
+if [[ "${JAM_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]; then
   IS_NIGHTLY=1
-  export LOOPCRAFT_BUILD_CHANNEL=nightly-v1
-  export LOOPCRAFT_OVERRIDE_VERSION="$VERSION"
+  export JAM_BUILD_CHANNEL=nightly-v1
+  export JAM_OVERRIDE_VERSION="$VERSION"
 fi
-BASENAME="loopcraft-$VERSION-linux-$ARCH"
+BASENAME="jam-$VERSION-linux-$ARCH"
 
 if [[ -n "$ARCH_TAR_DIR" && "$IS_NIGHTLY" != 1 ]]; then
   echo "error: --arch-tar-dir is only for Nightly builds" >&2
   exit 2
 fi
 
-echo "==> LoopCraft $VERSION for Linux $ARCH ($FORMATS, channel=${LOOPCRAFT_BUILD_CHANNEL:-stable})"
+echo "==> jaM. $VERSION for Linux $ARCH ($FORMATS, channel=${JAM_BUILD_CHANNEL:-stable})"
 
-# The man-and-completions example writes loopcraft-cli's man pages and shell completions below. It
+# The man-and-completions example writes jam-cli's man pages and shell completions below. It
 # is built in its own cargo run: built with the binaries, its dev-dependencies' features would be
 # unified into them. It runs on the build host, so a cross build still builds it for the host.
 if [ "$SKIP_BUILD" = 0 ]; then
   if [ -n "${CROSS_TARGET:-}" ]; then
-    (cd "$ROOT" && cargo build --release --locked -p loopcraft -p loopcraft-cli --target "$CROSS_TARGET")
+    (cd "$ROOT" && cargo build --release --locked -p jam -p jam-cli --target "$CROSS_TARGET")
   else
-    (cd "$ROOT" && cargo build --release --locked -p loopcraft -p loopcraft-cli)
+    (cd "$ROOT" && cargo build --release --locked -p jam -p jam-cli)
   fi
-  (cd "$ROOT" && cargo build --release --locked -p loopcraft-cli --example man-and-completions)
+  (cd "$ROOT" && cargo build --release --locked -p jam-cli --example man-and-completions)
 fi
 BIN="$CARGO_TARGET_DIR/${CROSS_TARGET:+$CROSS_TARGET/}release"
 WORK="$CARGO_TARGET_DIR/linux-package"
@@ -76,39 +76,39 @@ STAGE="$WORK/root"
 rm -rf "$WORK"
 
 # ---- stage an FHS tree (shared by every format) -------------------------------------------------
-install -Dm755 "$BIN/loopcraft" "$STAGE/usr/bin/loopcraft"
-install -Dm755 "$BIN/loopcraft-cli" "$STAGE/usr/bin/loopcraft-cli"
-"${CROSS_COMPILE:-}strip" "$STAGE/usr/bin/loopcraft" "$STAGE/usr/bin/loopcraft-cli" 2>/dev/null || true
-# loopcraft-cli's man pages and shell completions, from its clap definition, written by the example
+install -Dm755 "$BIN/jam" "$STAGE/usr/bin/jam"
+install -Dm755 "$BIN/jam-cli" "$STAGE/usr/bin/jam-cli"
+"${CROSS_COMPILE:-}strip" "$STAGE/usr/bin/jam" "$STAGE/usr/bin/jam-cli" 2>/dev/null || true
+# jam-cli's man pages and shell completions, from its clap definition, written by the example
 # built above (a --skip-build run needs it built too). The example is a host binary, so it sits in
 # the host's release directory even when the packaged binaries are cross-compiled. zsh reads
 # site-functions on Fedora and openSUSE; the deb also links the completion into Debian's
 # vendor-completions (nfpm.yaml).
 CLI_DOCS="$CARGO_TARGET_DIR/release/examples/man-and-completions"
 if [[ ! -x "$CLI_DOCS" ]]; then
-  echo "error: $CLI_DOCS is not built (cargo build --release -p loopcraft-cli --example man-and-completions)" >&2
+  echo "error: $CLI_DOCS is not built (cargo build --release -p jam-cli --example man-and-completions)" >&2
   exit 1
 else
   "$CLI_DOCS" "$WORK/cli-docs"
   install -Dm644 -t "$STAGE/usr/share/man/man1" "$WORK"/cli-docs/*.1
-  install -Dm644 "$WORK/cli-docs/loopcraft-cli.bash" "$STAGE/usr/share/bash-completion/completions/loopcraft-cli"
-  install -Dm644 "$WORK/cli-docs/_loopcraft-cli" "$STAGE/usr/share/zsh/site-functions/_loopcraft-cli"
-  install -Dm644 "$WORK/cli-docs/loopcraft-cli.fish" "$STAGE/usr/share/fish/vendor_completions.d/loopcraft-cli.fish"
+  install -Dm644 "$WORK/cli-docs/jam-cli.bash" "$STAGE/usr/share/bash-completion/completions/jam-cli"
+  install -Dm644 "$WORK/cli-docs/_jam-cli" "$STAGE/usr/share/zsh/site-functions/_jam-cli"
+  install -Dm644 "$WORK/cli-docs/jam-cli.fish" "$STAGE/usr/share/fish/vendor_completions.d/jam-cli.fish"
 fi
 install -Dm644 "$HERE/$APP_ID.desktop" "$STAGE/usr/share/applications/$APP_ID.desktop"
 if [[ "$IS_NIGHTLY" = 1 ]]; then
-  sed -e 's|^StartupWMClass=.*|StartupWMClass=ai.storyteller.loopcraft.nightly-v1|' \
+  sed -e 's|^StartupWMClass=.*|StartupWMClass=com.prism.jam.nightly-v1|' \
       "$STAGE/usr/share/applications/$APP_ID.desktop" >"$STAGE/usr/share/applications/$APP_ID.desktop.tmp"
   mv "$STAGE/usr/share/applications/$APP_ID.desktop.tmp" "$STAGE/usr/share/applications/$APP_ID.desktop"
 fi
 install -Dm644 "$HERE/$APP_ID.mime.xml" "$STAGE/usr/share/mime/packages/$APP_ID.xml"
 mkdir -p "$STAGE/usr/share/metainfo"
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$LOOPCRAFT_BUILD_DATE/g" \
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$JAM_BUILD_DATE/g" \
   "$HERE/$APP_ID.metainfo.xml.in" >"$STAGE/usr/share/metainfo/$APP_ID.metainfo.xml"
 mkdir -p "$STAGE/usr/share/icons"
 cp -R "$ROOT/assets/app-icon/hicolor" "$STAGE/usr/share/icons/"
-mkdir -p "$STAGE/usr/share/doc/loopcraft"
-copy_docs "$STAGE/usr/share/doc/loopcraft"
+mkdir -p "$STAGE/usr/share/doc/jam"
+copy_docs "$STAGE/usr/share/doc/jam"
 
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$STAGE/usr/share/applications/$APP_ID.desktop"
@@ -145,24 +145,24 @@ if has deb || has rpm; then
   export NFPM_ARCH="$DEB_ARCH"
   export GLIBC_FLOOR="${GLIBC_FLOOR:-2.35}"
   NFPM_STAGE="$STAGE"
-  export NFPM_NAME="loopcraft"
-  export NFPM_BIN="loopcraft"
-  export NFPM_CLI="loopcraft-cli"
+  export NFPM_NAME="jam"
+  export NFPM_BIN="jam"
+  export NFPM_CLI="jam-cli"
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     NIGHTLY_DESK_ID="$APP_ID.nightly-v1"
-    export NFPM_NAME="loopcraft-nightly"
-    export NFPM_BIN="loopcraft-nightly"
-    export NFPM_CLI="loopcraft-nightly-cli"
+    export NFPM_NAME="jam-nightly"
+    export NFPM_BIN="jam-nightly"
+    export NFPM_CLI="jam-nightly-cli"
     NFPM_STAGE="$WORK/nfpm-root"
     rm -rf "$NFPM_STAGE"
     cp -R "$STAGE" "$NFPM_STAGE"
-    install -Dm755 "$NFPM_STAGE/usr/bin/loopcraft" "$NFPM_STAGE/usr/lib/loopcraft-nightly/loopcraft"
+    install -Dm755 "$NFPM_STAGE/usr/bin/jam" "$NFPM_STAGE/usr/lib/jam-nightly/jam"
     cat >"$NFPM_STAGE/usr/bin/$NFPM_BIN" <<'WRAPPER'
 #!/bin/sh
 # Start the compiled nightly-v1 flavor. Its profile is the Launcher's protocol (the app refuses a
-# LOOPCRAFT_CONFIG_DIR override), so this wrapper passes the same pair the Launcher will.
+# JAM_CONFIG_DIR override), so this wrapper passes the same pair the Launcher will.
 set -eu
-real_bin=/usr/lib/loopcraft-nightly/loopcraft
+real_bin=/usr/lib/jam-nightly/jam
 if [ "${1:-}" = "--launch-profile" ] || [ "${1:-}" = "--profile-root" ]; then
   # The Launcher already supplied the protocol: pass its command line through untouched.
   exec "$real_bin" "$@"
@@ -170,7 +170,7 @@ fi
 if [ "${1:-}" = "--version" ] || [ "${1:-}" = "-V" ]; then
   exec "$real_bin" "$@"
 fi
-profile_root="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/loopcraft-nightly"
+profile_root="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/jam-nightly"
 if [ "${1:-}" = "--" ]; then
   # The caller's own separator stays the only one.
   exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_root" "$@"
@@ -178,25 +178,25 @@ fi
 exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_root" -- "$@"
 WRAPPER
     chmod 755 "$NFPM_STAGE/usr/bin/$NFPM_BIN"
-    rm -f "$NFPM_STAGE/usr/bin/loopcraft"
-    mv "$NFPM_STAGE/usr/bin/loopcraft-cli" "$NFPM_STAGE/usr/bin/$NFPM_CLI"
-    mv "$NFPM_STAGE/usr/share/doc/loopcraft" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
-    sed -e "s#^Exec=loopcraft\([[:space:]]\|$\)#Exec=$NFPM_BIN\1#" \
-        -e "s|^TryExec=loopcraft$|TryExec=$NFPM_BIN|" \
+    rm -f "$NFPM_STAGE/usr/bin/jam"
+    mv "$NFPM_STAGE/usr/bin/jam-cli" "$NFPM_STAGE/usr/bin/$NFPM_CLI"
+    mv "$NFPM_STAGE/usr/share/doc/jam" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
+    sed -e "s#^Exec=jam\([[:space:]]\|$\)#Exec=$NFPM_BIN\1#" \
+        -e "s|^TryExec=jam$|TryExec=$NFPM_BIN|" \
         -e "s|^Icon=$APP_ID$|Icon=$NIGHTLY_DESK_ID|" \
-        -e "s|^Name=LoopCraft$|Name=LoopCraft Nightly|" \
+        -e "s|^Name=jaM.$|Name=jaM. Nightly|" \
         -e '/^MimeType=/d' \
         "$NFPM_STAGE/usr/share/applications/$APP_ID.desktop" >"$NFPM_STAGE/usr/share/applications/$NIGHTLY_DESK_ID.desktop"
     rm -f "$NFPM_STAGE/usr/share/applications/$APP_ID.desktop"
     sed -e "s|<id>$APP_ID</id>|<id>$NIGHTLY_DESK_ID</id>|g" \
-        -e "s|<name>LoopCraft</name>|<name>LoopCraft Nightly</name>|g" \
+        -e "s|<name>jaM.</name>|<name>jaM. Nightly</name>|g" \
         -e "s|<launchable type=\"desktop-id\">$APP_ID.desktop</launchable>|<launchable type=\"desktop-id\">$NIGHTLY_DESK_ID.desktop</launchable>|g" \
         -e "s|<icon type=\"stock\">$APP_ID</icon>|<icon type=\"stock\">$NIGHTLY_DESK_ID</icon>|g" \
-        -e "s|<binary>loopcraft</binary>|<binary>$NFPM_BIN</binary>|g" \
+        -e "s|<binary>jam</binary>|<binary>$NFPM_BIN</binary>|g" \
         "$NFPM_STAGE/usr/share/metainfo/$APP_ID.metainfo.xml" >"$NFPM_STAGE/usr/share/metainfo/$NIGHTLY_DESK_ID.metainfo.xml"
     rm -f "$NFPM_STAGE/usr/share/metainfo/$APP_ID.metainfo.xml"
     rm -rf "$NFPM_STAGE/usr/share/mime" "$NFPM_STAGE/usr/share/thumbnailers"
-    NIGHTLY_ICON="$ROOT/assets/app-icon/loopcraft-nightly.png"
+    NIGHTLY_ICON="$ROOT/assets/app-icon/jam-nightly.png"
     if [[ ! -f "$NIGHTLY_ICON" ]]; then
       NIGHTLY_ICON="$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png"
     fi
@@ -234,21 +234,21 @@ if has appimage; then
     echo "no pinned AppImage runtime for $ARCH; build the AppImage on x86_64 or aarch64" >&2
     exit 2
   fi
-  APPDIR="$WORK/LoopCraft.AppDir"
+  APPDIR="$WORK/jaM..AppDir"
   cp -R "$STAGE" "$APPDIR"
   mv "$APPDIR/usr/share/doc" "$WORK/doc-unused"
   if [ -f "$ROOT/NOTICE" ]; then
-    install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/loopcraft/NOTICE"
+    install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/jam/NOTICE"
   fi
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
     cat >"$APPDIR/AppRun" <<'APPRUN'
 #!/bin/sh
 # Start the compiled nightly-v1 flavor. A real file, never a symlink to the binary: the flavor
-# needs the Launcher's profile pair, and the app refuses a LOOPCRAFT_CONFIG_DIR override.
+# needs the Launcher's profile pair, and the app refuses a JAM_CONFIG_DIR override.
 set -eu
 APPDIR="${APPDIR:-$(cd "$(dirname "$0")" && pwd)}"
-real_bin="$APPDIR/usr/bin/loopcraft"
+real_bin="$APPDIR/usr/bin/jam"
 if [ "${1:-}" = "--launch-profile" ] || [ "${1:-}" = "--profile-root" ]; then
   # The Launcher already supplied the protocol: pass its command line through untouched.
   exec "$real_bin" "$@"
@@ -256,7 +256,7 @@ fi
 if [ "${1:-}" = "--version" ] || [ "${1:-}" = "-V" ]; then
   exec "$real_bin" "$@"
 fi
-profile_root="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/loopcraft-nightly"
+profile_root="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/jam-nightly"
 if [ "${1:-}" = "--" ]; then
   # The caller's own separator stays the only one.
   exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_root" "$@"
@@ -265,12 +265,12 @@ exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_root" -- "
 APPRUN
     chmod 755 "$APPDIR/AppRun"
     sed -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
-        -e "s|^Name=LoopCraft$|Name=LoopCraft Nightly|" \
+        -e "s|^Name=jaM.$|Name=jaM. Nightly|" \
         -e '/^MimeType=/d' \
         "$APPDIR/usr/share/applications/$APP_ID.desktop" >"$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop"
     rm -f "$APPDIR/usr/share/applications/$APP_ID.desktop"
     cp "$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop" "$APPDIR/$APPIMAGE_ID.desktop"
-    NIGHTLY_ICON="$ROOT/assets/app-icon/loopcraft-nightly.png"
+    NIGHTLY_ICON="$ROOT/assets/app-icon/jam-nightly.png"
     if [[ ! -f "$NIGHTLY_ICON" ]]; then
       NIGHTLY_ICON="$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png"
     fi
@@ -321,13 +321,13 @@ APPRUN
   RUNTIME="$(cd "$(dirname "$RUNTIME")" && pwd)/$(basename "$RUNTIME")"
   # A .zsync left by an earlier run would hide a missing zsyncmake and describe another file.
   rm -f "$OUT.zsync"
-  REPO="${GITHUB_REPOSITORY:-storytold/loopcraft}"
+  REPO="${GITHUB_REPOSITORY:-storytold/jam}"
   if [[ "$IS_NIGHTLY" = 0 ]]; then
-    UPDATE_INFO="gh-releases-zsync|${REPO%%/*}|${REPO#*/}|latest|loopcraft-*-linux-$ARCH.AppImage.zsync"
+    UPDATE_INFO="gh-releases-zsync|${REPO%%/*}|${REPO#*/}|latest|jam-*-linux-$ARCH.AppImage.zsync"
   else
-    NIGHTLY_ZSYNC_PATTERN="loopcraft-*-nightly*-linux-$ARCH.AppImage.zsync"
+    NIGHTLY_ZSYNC_PATTERN="jam-*-nightly*-linux-$ARCH.AppImage.zsync"
     if [[ "$VERSION" != *-nightly* ]]; then
-      NIGHTLY_ZSYNC_PATTERN="loopcraft-*-linux-$ARCH.AppImage.zsync"
+      NIGHTLY_ZSYNC_PATTERN="jam-*-linux-$ARCH.AppImage.zsync"
     fi
     UPDATE_INFO="gh-releases-zsync|${REPO%%/*}|${REPO#*/}|latest-pre|$NIGHTLY_ZSYNC_PATTERN"
   fi
@@ -341,7 +341,7 @@ APPRUN
 fi
 
 if [ -z "${CROSS_TARGET:-}" ]; then
-  "$STAGE/usr/bin/loopcraft-cli" --version
+  "$STAGE/usr/bin/jam-cli" --version
 fi
 echo "==> done"
 ls -lh "$DIST"

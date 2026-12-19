@@ -3,8 +3,8 @@
 # Stable packaging (package.sh) does not source this file. The text checks take tool output
 # as arguments, so packaging/macos/nightly_sign_tests.py runs them without macOS.
 
-MAC_NIGHTLY_APP='LoopCraft Nightly.app'
-MAC_NIGHTLY_ID='ai.storyteller.loopcraft.nightly'
+MAC_NIGHTLY_APP='jaM. Nightly.app'
+MAC_NIGHTLY_ID='com.prism.jam.nightly'
 # The release environment's names, as stable release.yml passes them (packaging/macos/import-cert.sh).
 MAC_NIGHTLY_SECRETS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
 
@@ -21,7 +21,7 @@ mac_nightly_cpu() {
 # The exact prepared version from the feed asset name, or failure.
 mac_nightly_version_from_asset() {
   local name="$1" version
-  [[ "$name" =~ ^loopcraft-(.+)-macos-(aarch64|x86_64)-nightly\.zip$ ]] || return 1
+  [[ "$name" =~ ^jam-(.+)-macos-(aarch64|x86_64)-nightly\.zip$ ]] || return 1
   version="${BASH_REMATCH[1]}"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+\.[0-9]+\.g[0-9a-f]{12}$ ]] || return 1
   printf '%s\n' "$version"
@@ -140,16 +140,16 @@ mac_nightly_check_bundle() {
   entries="$(ls -A "$payload")"
   [[ "$entries" == "$MAC_NIGHTLY_APP" && -d "$app" && ! -L "$app" ]] || mac_nightly_die "the archive must hold exactly $MAC_NIGHTLY_APP"
   [[ -z "$(find "$payload" ! -type f ! -type d -print -quit)" ]] || mac_nightly_die 'the bundle contains links or special files'
-  [[ "$(ls -A "$app/Contents/MacOS")" == LoopCraft ]] || mac_nightly_die 'Contents/MacOS must hold only the LoopCraft GUI (no CLI)'
-  [[ -f "$app/Contents/MacOS/LoopCraft" && -x "$app/Contents/MacOS/LoopCraft" ]] || mac_nightly_die 'missing executable GUI'
-  [[ "$(lipo -archs "$app/Contents/MacOS/LoopCraft")" == "$cpu" ]] || mac_nightly_die "the GUI must be thin $cpu"
+  [[ "$(ls -A "$app/Contents/MacOS")" == jaM. ]] || mac_nightly_die 'Contents/MacOS must hold only the jaM. GUI (no CLI)'
+  [[ -f "$app/Contents/MacOS/jaM." && -x "$app/Contents/MacOS/jaM." ]] || mac_nightly_die 'missing executable GUI'
+  [[ "$(lipo -archs "$app/Contents/MacOS/jaM.")" == "$cpu" ]] || mac_nightly_die "the GUI must be thin $cpu"
   plist="$app/Contents/Info.plist"
-  for key in CFBundleIdentifier CFBundleExecutable LoopCraftVersion; do
+  for key in CFBundleIdentifier CFBundleExecutable jaM.Version; do
     value="$(plutil -extract "$key" raw -o - "$plist")" || mac_nightly_die "Info.plist has no $key"
     case "$key" in
       CFBundleIdentifier) [[ "$value" == "$MAC_NIGHTLY_ID" ]] ;;
-      CFBundleExecutable) [[ "$value" == LoopCraft ]] ;;
-      LoopCraftVersion) [[ "$value" == "$version" ]] ;;
+      CFBundleExecutable) [[ "$value" == jaM. ]] ;;
+      jaM.Version) [[ "$value" == "$version" ]] ;;
     esac || mac_nightly_die "Info.plist $key is not the prepared Nightly identity"
   done
   for key in CFBundleDocumentTypes CFBundleURLTypes UTExportedTypeDeclarations UTImportedTypeDeclarations; do

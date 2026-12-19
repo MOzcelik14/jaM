@@ -3,7 +3,7 @@
 //! place that hands a block to the right one. Like every effect's memory, theirs is made with the
 //! chain ([`More::new`], off the audio thread) and nothing is allocated as they run.
 
-use loopcraft_project::{PPQ, Plugin, PluginKind, envelope_controller as ev};
+use jam_project::{PPQ, Plugin, PluginKind, envelope_controller as ev};
 
 use crate::lofi::LoFi;
 use crate::meter::{Loudness, Maximizer, Peak, Tuner};
@@ -120,7 +120,7 @@ impl More {
         }
     }
 
-    /// Lets what has died away in the effect's memory be nothing ([`loopcraft_dsp::settle`]).
+    /// Lets what has died away in the effect's memory be nothing ([`jam_dsp::settle`]).
     /// Answers whether that memory is empty now.
     pub fn settle(&mut self, floor: f32) -> bool {
         match self {
@@ -142,7 +142,7 @@ impl More {
         }
     }
 
-    /// What a meter has measured up to the last block (see `loopcraft_project::loudness` and
+    /// What a meter has measured up to the last block (see `jam_project::loudness` and
     /// `tuner` for what the numbers are); `None` for an effect that measures nothing.
     pub fn readings(&self) -> Option<&[f32]> {
         match self {

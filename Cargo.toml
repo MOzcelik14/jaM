@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-# Not apps/loopcraft-web: it is built for wasm32 with trunk (docs/web.md).
-default-members = ["crates/*", "apps/loopcraft", "apps/loopcraft-cli", "xtask"]
+# Not apps/jam-web: it is built for wasm32 with trunk (docs/web.md).
+default-members = ["crates/*", "apps/jam", "apps/jam-cli", "xtask"]
 
 [workspace.package]
 version = "0.1.1"
@@ -14,15 +14,15 @@ repository = "https://github.com/storytold/loopcraft"
 [workspace.dependencies]
 craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18" }
 # internal (layer order: dsp < project < audio, audiofile < engine < automation, plugins < ui-egui)
-loopcraft-dsp = { path = "crates/dsp" }
-loopcraft-midi = { path = "crates/midi" }
-loopcraft-project = { path = "crates/project" }
-loopcraft-audio = { path = "crates/audio" }
-loopcraft-audiofile = { path = "crates/audiofile" }
-loopcraft-engine = { path = "crates/engine" }
-loopcraft-automation = { path = "crates/automation" }
-loopcraft-plugins = { path = "crates/plugins" }
-loopcraft-ui-egui = { path = "crates/ui-egui" }
+jam-dsp = { path = "crates/dsp" }
+jam-midi = { path = "crates/midi" }
+jam-project = { path = "crates/project" }
+jam-audio = { path = "crates/audio" }
+jam-audiofile = { path = "crates/audiofile" }
+jam-engine = { path = "crates/engine" }
+jam-automation = { path = "crates/automation" }
+jam-plugins = { path = "crates/plugins" }
+jam-ui-egui = { path = "crates/ui-egui" }
 
 # Shared Crafting Apps libraries (craftrules standards/shared-libraries.md). One pinned rev, bumped
 # deliberately: the craft-libs commit that moved to egui 0.37.
@@ -40,7 +40,7 @@ craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "b9c1dfa1" 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-# The command line of loopcraft-cli (RFC-0018); the generators are dev-dependencies, for the man pages and completions.
+# The command line of jam-cli (RFC-0018); the generators are dev-dependencies, for the man pages and completions.
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 clap_mangen = "0.2"
@@ -77,10 +77,10 @@ opt-level = 2
 opt-level = 1
 
 # Audio hot loops: keep debug builds real-time.
-[profile.dev.package.loopcraft-dsp]
+[profile.dev.package.jam-dsp]
 opt-level = 3
 
-[profile.dev.package.loopcraft-audio]
+[profile.dev.package.jam-audio]
 opt-level = 3
 
 [profile.release]

@@ -36,7 +36,7 @@ use clap_sys::plugin::clap_plugin;
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
-use loopcraft_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Saver, Touch, Transport};
+use jam_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Saver, Touch, Transport};
 
 use crate::{guard, main_thread};
 
@@ -239,7 +239,7 @@ pub(crate) fn host_serial(host: *const clap_host) -> u64 {
     unsafe { data(host) }.serial
 }
 
-static HOST_NAME: &CStr = c"LoopCraft";
+static HOST_NAME: &CStr = c"jaM.";
 static HOST_VENDOR: &CStr = c"Storyteller";
 static HOST_URL: &CStr = c"https://getartcraft.com/apps/loopcraft";
 static HOST_VERSION: &CStr = c"0.1";
@@ -590,7 +590,7 @@ impl Instance {
             // SAFETY: `ctx` is the `Vec` below; the plugin hands `size` bytes at `buffer`.
             unsafe {
                 let out = &mut *(*stream).ctx.cast::<Vec<u8>>();
-                let size = usize::try_from(size).unwrap_or(0).min(loopcraft_project::hosted::MAX_STATE.saturating_sub(out.len()));
+                let size = usize::try_from(size).unwrap_or(0).min(jam_project::hosted::MAX_STATE.saturating_sub(out.len()));
                 if buffer.is_null() || size == 0 {
                     return if size == 0 { 0 } else { -1 };
                 }

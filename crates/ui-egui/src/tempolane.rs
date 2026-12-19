@@ -7,12 +7,12 @@
 //! `marker.set`, `marker.remove`, `playlist.tempoChange`, `playlist.editTempo`).
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::tempolane::tempo_at;
-use loopcraft_project::{Bars, MarkerKind, Project, Tick};
+use jam_engine::tempolane::tempo_at;
+use jam_project::{Bars, MarkerKind, Project, Tick};
 use serde_json::json;
 
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, widgets};
+use crate::{JamApp, widgets};
 
 pub(crate) const HEIGHT: f32 = 24.0;
 /// Pixels between two readings of the tempo along the lane.
@@ -47,7 +47,7 @@ impl Place {
     }
 }
 
-pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, place: &Place) {
+pub(crate) fn show(app: &mut JamApp, ui: &mut Ui, project: &Project, bars: &Bars, place: &Place) {
     let (lane, head) = (place.lane, place.head);
     let p = ui.painter().with_clip_rect(lane.union(head));
     p.rect_filled(lane, 0.0, widgets::tint(t::RULER(), -0.12));
@@ -118,7 +118,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars:
         curve.rect_filled(flag, 2.0, widgets::tint(t::STEP_B_ON(), 0.25 * lit));
         curve.line_segment([pos2(x, lane.top()), pos2(x, lane.bottom())], Stroke::new(1.0, t::STEP_B_ON()));
         curve.with_clip_rect(flag).text(flag.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &name, font(9.5), t::TEXT_DARK());
-        let edit = |app: &mut LoopcraftApp| match marker {
+        let edit = |app: &mut JamApp| match marker {
             Some(i) => app.ask("Time signature", &name, "marker.set", json!({"marker": i})),
             None => app.ask("Time signature", &name, "pattern.timeSignature", json!({})),
         };
@@ -146,7 +146,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars:
 /// it, after that one's own first bar and before the next change, so that a drag passes no other
 /// change (and replaces none). The pointer is read from the input, not from the flag: a move can
 /// change the marker's place among the markers, and with it the flag's id.
-fn drag(app: &mut LoopcraftApp, ui: &Ui, project: &Project, bars: &Bars, place: &Place) {
+fn drag(app: &mut JamApp, ui: &Ui, project: &Project, bars: &Bars, place: &Place) {
     let Some(i) = app.playlist.tempo.drag else { return };
     let (down, pointer) = ui.input(|input| (input.pointer.primary_down(), input.pointer.interact_pos()));
     let Some((marker, pointer)) = project.markers.get(i).filter(|m| down && m.kind == MarkerKind::Signature).zip(pointer) else {
@@ -166,8 +166,8 @@ fn drag(app: &mut LoopcraftApp, ui: &Ui, project: &Project, bars: &Bars, place: 
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_engine::Session;
-    use loopcraft_project::MarkerKind;
+    use jam_engine::Session;
+    use jam_project::MarkerKind;
     use serde_json::json;
 
     use crate::rig::Rig;

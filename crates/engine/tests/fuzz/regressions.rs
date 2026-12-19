@@ -56,7 +56,7 @@ fn deltas_and_lengths_past_every_range_are_held_not_overflowed() {
     // A song that ends at the end of time: a new automation clip is as long, and no longer.
     run(&mut s, "playlist.addClip", json!({"start": 1e300, "len": 1e300}));
     let made = run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "place": true}));
-    assert_eq!(s.project.automation[made["automation"].as_u64().unwrap() as usize].end(), loopcraft_project::MAX_TICK);
+    assert_eq!(s.project.automation[made["automation"].as_u64().unwrap() as usize].end(), jam_project::MAX_TICK);
     sound(&s).unwrap();
     // Nothing that moves, copies or opens up time pushes anything past it.
     run(&mut s, "marker.add", json!({"tick": 1e300}));
@@ -156,13 +156,13 @@ fn a_saved_project_is_one_this_version_wrote_and_opens_without_a_word() {
     let path = root().join("out/versioned.loopproj");
     run(&mut s, "file.save", json!({"path": path.to_string_lossy()}));
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], loopcraft_project::VERSION);
+    assert_eq!(saved["version"], jam_project::VERSION);
     assert_eq!(run(&mut s, "file.open", json!({"path": path.to_string_lossy()}))["warnings"], json!([]));
     // The recovery copy and a template are held to the same: what they needed repaired is said.
     let hostile = r#"{"version": 7, "tempo": 1e39, "channels": [{"id": 1, "insert": 900}]}"#;
     std::fs::create_dir_all(root().join("data/templates")).unwrap();
     std::fs::write(root().join("data/templates/Hostile.loopproj"), hostile).unwrap();
     run(&mut s, "file.newFromTemplate", json!({"template": "Hostile"}));
-    assert_eq!((s.project.tempo, s.project.channels[0].insert, s.project.version), (130.0, 0, loopcraft_project::VERSION));
+    assert_eq!((s.project.tempo, s.project.channels[0].insert, s.project.version), (130.0, 0, jam_project::VERSION));
     sound(&s).unwrap();
 }

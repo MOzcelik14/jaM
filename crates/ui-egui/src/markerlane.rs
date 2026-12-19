@@ -8,13 +8,13 @@
 //! and signature lane while that shows.
 
 use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_project::perform::Quantize;
-use loopcraft_project::{Marker, MarkerKind, Project};
+use jam_project::perform::Quantize;
+use jam_project::{Marker, MarkerKind, Project};
 use serde_json::json;
 
 use crate::tempolane::Place;
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, widgets};
+use crate::{JamApp, widgets};
 
 pub(crate) const HEIGHT: f32 = 17.0;
 /// How far a tab's right edge leans out at its foot, as a part of the lane's height; the room
@@ -58,7 +58,7 @@ fn tab(lane: Rect, x: f32, wide: f32) -> Vec<egui::Pos2> {
 
 /// The lane in `place.lane`, its markers' lines down to `foot`; `snap` is the grid line nearest a
 /// pointer's x.
-pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place: &Place, marks: &[usize], foot: f32, snap: &dyn Fn(f32) -> u32) {
+pub(crate) fn show(app: &mut JamApp, ui: &mut Ui, project: &Project, place: &Place, marks: &[usize], foot: f32, snap: &dyn Fn(f32) -> u32) {
     let (lane, head) = (place.lane, place.head);
     let p = ui.painter().with_clip_rect(lane.union(head));
     p.rect_filled(lane, 0.0, widgets::tint(t::RULER(), -0.12));
@@ -109,7 +109,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
 /// A marker's right-click menu (`playlist.marker.menu.<kind>`, `….delete`): what the marker does;
 /// for a jump, the marker it goes to (`….jump.<marker>`, `….jump.start`), and the line every
 /// jump waits for (`….quantize.<line>`).
-fn menu(app: &mut LoopcraftApp, resp: &egui::Response, project: &Project, i: usize, marker: &Marker) {
+fn menu(app: &mut JamApp, resp: &egui::Response, project: &Project, i: usize, marker: &Marker) {
     const MENU: &str = "playlist.marker.menu";
     resp.context_menu(|ui| {
         for (kind, label) in MarkerKind::ACTIONS {

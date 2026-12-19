@@ -1,5 +1,5 @@
 //! The parity catalog: the incumbent workstation's main-menu tree, written down from observing
-//! its menus, each entry paired with the LoopCraft command id that implements (or will implement)
+//! its menus, each entry paired with the jaM. command id that implements (or will implement)
 //! it. An entry is *live* when that command is registered, so the catalog is both the parity
 //! metric (`cargo xtask parity`) and the work list. Vendor-only items (store, account, cloud
 //! subscription) are left out: they have no open-source equivalent.
@@ -134,7 +134,7 @@ pub const CATALOG: &[(&str, &str)] = &[
 /// `headless` is `no` or `partial`; `reach` is `window` (needs a desktop window, dialog or pointer),
 /// `os` (needs an OS service the engine doesn't wrap) or `engine-gap` (could be an engine command,
 /// isn't one yet). `yes` is never written here: an id is `yes` only when it is in [`COMMANDS`], the
-/// registry `loopcraft-cli` and the MCP server load. A [`LINKS`] entry is live for the menu but opens
+/// registry `jam-cli` and the MCP server load. A [`LINKS`] entry is live for the menu but opens
 /// a web page, so it is not `yes`. An unmarked id is `unknown`; [`headless_errors`] rejects stale marks.
 pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("tools.stems", "no", "engine-gap", "stem separation could be an engine command"),
@@ -211,7 +211,7 @@ pub fn report() -> String {
     let no = |r: &str| values.iter().filter(|h| h.0 == "no" && h.1 == Some(r)).count();
     out += &format!(
         "**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): {} yes, {} no (window {}, os {}, engine-gap {}), {} partial, {} unknown.** \
-         An action is `headless: yes` when its id is an engine command, so `loopcraft-cli` and the MCP server reach it; a help link \
+         An action is `headless: yes` when its id is an engine command, so `jam-cli` and the MCP server reach it; a help link \
          is live in the menu but opens the browser. Other values are the hand marks in `HEADLESS` (`crates/engine/src/catalog.rs`).\n\n",
         count("yes"),
         count("no"),

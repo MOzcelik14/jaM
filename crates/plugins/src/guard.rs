@@ -10,7 +10,7 @@
 
 #[cfg(guarded)]
 unsafe extern "C" {
-    fn loopcraft_guarded(body: unsafe extern "C-unwind" fn(*mut std::ffi::c_void), context: *mut std::ffi::c_void) -> u32;
+    fn jam_guarded(body: unsafe extern "C-unwind" fn(*mut std::ffi::c_void), context: *mut std::ffi::c_void) -> u32;
 }
 
 /// Runs `f`, which calls into a plugin, under the guard: the fault's exception code when it crashed.
@@ -30,7 +30,7 @@ pub fn call<R, F: FnOnce() -> R>(f: F) -> Result<R, u32> {
         }
         let mut frame = Frame { f: Some(f), out: None };
         // SAFETY: `body` only touches `frame`, which outlives the call.
-        let code = unsafe { loopcraft_guarded(body::<F, R>, (&mut frame as *mut Frame<F, R>).cast()) };
+        let code = unsafe { jam_guarded(body::<F, R>, (&mut frame as *mut Frame<F, R>).cast()) };
         match frame.out {
             Some(out) if code == 0 => Ok(out),
             _ => Err(code.max(1)),

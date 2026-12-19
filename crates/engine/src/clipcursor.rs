@@ -5,7 +5,7 @@
 //! step, however many clips it changes, and their shortcuts work on the grid only
 //! ([`PLAYLIST_GRID`]): there the plain arrows move the cursor, so the bindings stay free for these.
 
-use loopcraft_project::{MAX_TICK, Tick};
+use jam_project::{MAX_TICK, Tick};
 use serde_json::{Value, json};
 
 use crate::arrange::{clip_list, in_sight};

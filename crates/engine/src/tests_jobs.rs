@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use loopcraft_audio::{PlayMode, render_span};
-use loopcraft_project::ClipSource;
+use jam_audio::{PlayMode, render_span};
+use jam_project::ClipSource;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -14,7 +14,7 @@ use crate::package::RenderOptions;
 /// The demo song, saved (as far as the session knows) in a folder of its own, with a loop region
 /// over its second bar. Jobs are driven by `poll_jobs` alone.
 fn demo(name: &str) -> (Session, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("loopcraft-jobs-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-jobs-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
@@ -98,7 +98,7 @@ fn a_job_writes_byte_for_byte_what_the_render_at_once_writes() {
         // The render the command made before there were jobs: the range in one go, shaped and encoded.
         if at("once").is_file() {
             let o: RenderOptions = serde_json::from_value(params.clone()).unwrap();
-            let project = if o.master_fx { (*s.project).clone() } else { loopcraft_project::Project { mixer: unmastered(&s), ..(*s.project).clone() } };
+            let project = if o.master_fx { (*s.project).clone() } else { jam_project::Project { mixer: unmastered(&s), ..(*s.project).clone() } };
             let (mode, span) = match params["mode"].as_str() {
                 Some("song") => (PlayMode::Song, None),
                 Some("loop") => (PlayMode::Song, s.loop_range),
@@ -127,7 +127,7 @@ fn a_job_writes_byte_for_byte_what_the_render_at_once_writes() {
 }
 
 /// The session's mixer with nothing on the master.
-fn unmastered(s: &Session) -> Vec<loopcraft_project::Insert> {
+fn unmastered(s: &Session) -> Vec<jam_project::Insert> {
     let mut mixer = s.project.mixer.clone();
     mixer[0].effects.clear();
     mixer
@@ -171,7 +171,7 @@ fn a_cancelled_job_leaves_no_file_and_no_change() {
     assert!(!dir.join("stems").exists());
 
     // A job that fails leaves nothing either, and says why.
-    let (mut s, _) = (demo("cancel-2").0, std::fs::remove_dir_all(std::env::temp_dir().join(format!("loopcraft-jobs-cancel-2-{}", std::process::id()))));
+    let (mut s, _) = (demo("cancel-2").0, std::fs::remove_dir_all(std::env::temp_dir().join(format!("jam-jobs-cancel-2-{}", std::process::id()))));
     let (_, failed) =
         background(&mut s, "file.export", &json!({"path": dir.join("no such folder").join("a.wav").to_str().unwrap(), "sample_rate": 8000}), |_, _| {});
     assert!(failed.unwrap_err().contains("a.wav") && files(&dir).len() == 1);
@@ -242,7 +242,7 @@ fn clips_are_consolidated_to_one_audio_clip() {
     assert_eq!((clip.track, clip.start, clip.len, &clip.source), (track, start, end - start, &ClipSource::Audio { channel: channel.id }));
     assert!(out["path"].as_str().unwrap().ends_with("Consolidated 1.wav") && channel.plugin.sample == out["path"].as_str().unwrap() && channel.insert == 0);
     let audio = s.sample(&channel.plugin.sample).unwrap();
-    let seconds = loopcraft_audio::song_secs(&before, f64::from(end)) - loopcraft_audio::song_secs(&before, f64::from(start));
+    let seconds = jam_audio::song_secs(&before, f64::from(end)) - jam_audio::song_secs(&before, f64::from(start));
     assert!(audio.peak() > 0.05 && (audio.frames() as f64 - seconds * 8000.0).abs() < 2.0, "the span to the frame, with no tail");
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(*s.project == *before && Path::new(out["path"].as_str().unwrap()).is_file(), "one undo step; the audio stays on disk");

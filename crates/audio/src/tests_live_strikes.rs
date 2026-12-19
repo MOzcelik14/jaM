@@ -4,7 +4,7 @@
 //! seek, plays the step again.
 
 use super::*;
-use loopcraft_project::{Channel, Note, Plugin, PluginKind, STEP};
+use jam_project::{Channel, Note, Plugin, PluginKind, STEP};
 
 /// A pattern-mode renderer at `tempo` with one Triple Osc channel `set` as given: the renderer,
 /// the project, the channel's index and its id.

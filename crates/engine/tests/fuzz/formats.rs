@@ -3,7 +3,7 @@
 //! to be wrong in the ways files are. A file either loads, into a session that is sound, or is
 //! an error: never a panic, never a hang, never memory by the gigabyte.
 
-use loopcraft_engine::prefs::Prefs;
+use jam_engine::prefs::Prefs;
 
 use super::*;
 
@@ -191,12 +191,12 @@ fn damaged_audio_and_midi_files_decode_or_fail() {
             let hostile = damaged(&mut rng, &bytes);
             let began = Instant::now();
             let decoded = caught(|| match ext {
-                "mid" => loopcraft_midi::read(&hostile).map_err(|e| e.to_string()).and_then(|mut smf| {
+                "mid" => jam_midi::read(&hostile).map_err(|e| e.to_string()).and_then(|mut smf| {
                     // A few hundred bytes hold a few hundred events at most, whatever their sizes claim;
                     // what was read can be counted in other ticks, written, and read again.
                     let events: usize = smf.tracks.iter().map(|t| t.notes.len() + t.changes.len()).sum();
                     smf.rescale(*rng.pick(&[1, 96, 480, 32767]));
-                    let again = loopcraft_midi::read(&loopcraft_midi::write(&smf)).map_err(|e| format!("PANIC: what was read does not read back: {e}"))?;
+                    let again = jam_midi::read(&jam_midi::write(&smf)).map_err(|e| format!("PANIC: what was read does not read back: {e}"))?;
                     let sane =
                         events <= hostile.len() && smf.warnings.len() <= 64 && smf.tracks.iter().flat_map(|t| &t.notes).all(|n| n.len >= 1 && n.vel >= 1);
                     if sane && again.tracks.len() <= smf.tracks.len() {
@@ -205,7 +205,7 @@ fn damaged_audio_and_midi_files_decode_or_fail() {
                         Err(format!("PANIC: {events} events out of {} bytes", hostile.len()))
                     }
                 }),
-                "sf2" => loopcraft_audiofile::parse_sf2(&hostile).map_err(|e| e.to_string()).and_then(|font| {
+                "sf2" => jam_audiofile::parse_sf2(&hostile).map_err(|e| e.to_string()).and_then(|font| {
                     let sane = font.pool.frames() < 1_000_000 && font.presets.iter().map(|preset| preset.regions.len()).sum::<usize>() < 100_000;
                     if sane {
                         Ok(font.presets.len())
@@ -213,7 +213,7 @@ fn damaged_audio_and_midi_files_decode_or_fail() {
                         Err(format!("PANIC: a font of {} frames and {} presets out of {} bytes", font.pool.frames(), font.presets.len(), hostile.len()))
                     }
                 }),
-                _ => loopcraft_audiofile::decode(hostile.clone(), Some(ext)).map_err(|e| e.to_string()).and_then(|audio| {
+                _ => jam_audiofile::decode(hostile.clone(), Some(ext)).map_err(|e| e.to_string()).and_then(|audio| {
                     // A few hundred bytes of file do not hold minutes of sound.
                     let sane = audio.frames() < 10_000_000 && audio.sample_rate > 0 && audio.channels.iter().flatten().all(|x| x.is_finite());
                     if sane {
@@ -312,7 +312,7 @@ const HOSTILE: &[(&str, &str, Result<&[&str], ()>)] = &[
     ("the same key twice", r#"{"tempo": 100, "tempo": 200}"#, Err(())),
     ("an instrument of a later version", r#"{"channels": [{"id": 1, "plugin": {"kind": "quantum-harp"}}]}"#, Err(())),
     ("a file from before versions", r#"{"tempo": 90, "channels": [{"id": 1, "name": "Old"}]}"#, Ok(&[])),
-    ("a later version", r#"{"version": 999, "tempo": 100, "holograms": [{"depth": 3}], "channels": [{"id": 1, "aura": "blue"}]}"#, Ok(&["newer LoopCraft"])),
+    ("a later version", r#"{"version": 999, "tempo": 100, "holograms": [{"depth": 3}], "channels": [{"id": 1, "aura": "blue"}]}"#, Ok(&["newer jaM."])),
     (
         "numbers out of every range",
         r#"{"tempo": 1e39, "swing": -5, "beats_per_bar": 0, "beat_unit": 3, "patterns": [],
@@ -405,7 +405,7 @@ fn hostile_project_files_are_errors_or_load_repaired() {
                 assert_eq!(words.is_empty(), warnings == "[]", "{name}: {warnings}");
                 let unsaid: Vec<&&str> = words.iter().filter(|word| !warnings.contains(**word)).collect();
                 assert!(unsaid.is_empty(), "{name}: the warnings do not say {unsaid:?}: {warnings}");
-                assert_eq!(s.project.version, loopcraft_project::VERSION, "{name}: saved again, the file is one of this version");
+                assert_eq!(s.project.version, jam_project::VERSION, "{name}: saved again, the file is one of this version");
                 sound(&s).and_then(|()| sound_render(&s, &mut rng)).unwrap_or_else(|what| panic!("{name}: {what}"));
             }
             (opened, expected) => panic!("{name}: expected {expected:?}, got {opened:?}"),
@@ -445,7 +445,7 @@ fn the_encoders_take_any_buffer() {
         // What was written reads back as audio or as an error, and never panics the reader.
         for (ext, bytes) in encoded {
             let decoded =
-                caught(|| loopcraft_audiofile::decode(bytes, Some(ext))).unwrap_or_else(|panic| panic!("decoding the {ext} of buffer {n} panicked: {panic}"));
+                caught(|| jam_audiofile::decode(bytes, Some(ext))).unwrap_or_else(|panic| panic!("decoding the {ext} of buffer {n} panicked: {panic}"));
             assert!(decoded.is_err() || decoded.is_ok_and(|audio| audio.channels.iter().flatten().all(|x| x.is_finite())), "the {ext} of buffer {n}");
         }
     }

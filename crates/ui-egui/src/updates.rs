@@ -3,7 +3,7 @@ use craft_update::pins::{Choice, Pins};
 use craft_update::{App, Http, Paths, Platform, Release, Stop, self_update};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-pub const APP: App = App::new("loopcraft", "LoopCraft", "Music production", "storytold/loopcraft");
+pub const APP: App = App::new("jam", "jaM.", "Music production", "storytold/jam");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A pinned, nightly, or unknown launcher choice must never be replaced by a stable update.
@@ -50,7 +50,7 @@ impl Updates {
     pub fn check(&mut self, ctx: &egui::Context) {
         self.check_using(ctx, || {
             let result = stable_choice()
-                .and_then(|()| Http::new(concat!("LoopCraft/", env!("CARGO_PKG_VERSION"))))
+                .and_then(|()| Http::new(concat!("jaM./", env!("CARGO_PKG_VERSION"))))
                 .and_then(|http| craft_update::check_for_update(&APP, &http, VERSION));
             let installable = result
                 .as_ref()
@@ -86,7 +86,7 @@ impl Updates {
         self.install_using(ctx, move || {
             let install = self_update::current(&APP).ok_or("This installation is managed externally. Update it with its package manager or open Releases.")?;
             let platform = Platform::current().ok_or("No installer is available for this platform.")?;
-            let http = Http::new(concat!("LoopCraft/", env!("CARGO_PKG_VERSION")))?;
+            let http = Http::new(concat!("jaM./", env!("CARGO_PKG_VERSION")))?;
             let paths = Paths::for_app(&APP)?;
             self_update::prepare_update(&APP, &install, &release, platform, &http, &paths, &Stop::default(), &mut |_| {}, &stable_choice, Some(VERSION))
         });
@@ -164,7 +164,7 @@ impl Updates {
                 .default_width(440.0)
                 .max_width((ctx.content_rect().width() - 32.0).max(160.0))
                 .show(ctx, |ui| {
-                    ui.label(format!("LoopCraft {VERSION}"));
+                    ui.label(format!("jaM. {VERSION}"));
                     ui.label(&self.message);
                     if !safe_to_install && self.release.is_some() {
                         ui.label("Save your work and stop running tasks before installing an update.");

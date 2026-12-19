@@ -3,7 +3,7 @@
 //! of it allocates.
 
 use super::*;
-use loopcraft_project::{EffectSlot, Plugin, PluginKind};
+use jam_project::{EffectSlot, Plugin, PluginKind};
 
 const BLOCK: usize = 256;
 

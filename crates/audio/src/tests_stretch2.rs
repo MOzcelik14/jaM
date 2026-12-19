@@ -5,7 +5,7 @@
 use super::tests::biggest_step;
 use super::tests_more::rms;
 use super::*;
-use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Channel, Clip, EffectSlot, PPQ, Plugin, PluginKind, TEMPO_RANGE, convolution as cv, sampler};
+use jam_project::{AudioProps, AutoPoint, AutomationClip, Channel, Clip, EffectSlot, PPQ, Plugin, PluginKind, TEMPO_RANGE, convolution as cv, sampler};
 
 const SR: u32 = 48000;
 /// The sample: a click on each of eight beats at 100 BPM, at 24 kHz.
@@ -305,7 +305,7 @@ fn the_tail_of_a_convolution_reverb_rings_out_when_only_its_mix_is_turned_down()
 }
 
 /// Prints what the pitch shifter and the stretches cost:
-/// `cargo test --release -p loopcraft-audio sound_cost -- --ignored --nocapture`.
+/// `cargo test --release -p jam-audio sound_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn sound_cost() {
@@ -313,8 +313,8 @@ fn sound_cost() {
     let input: Vec<f32> = (0..10 * 44100).map(|i| 0.4 * (i as f32 * 0.05).sin() + 0.2 * (i as f32 * 0.31).sin()).collect();
     for (semitones, window) in [(0.0, 50.0), (12.0, 50.0), (-12.0, 20.0), (7.0, 100.0)] {
         let mut plugin = Plugin::new(PluginKind::PitchShifter);
-        plugin.set(loopcraft_project::pitch_shifter::SEMITONES, semitones);
-        plugin.set(loopcraft_project::pitch_shifter::WINDOW, window);
+        plugin.set(jam_project::pitch_shifter::SEMITONES, semitones);
+        plugin.set(jam_project::pitch_shifter::WINDOW, window);
         let slot = [EffectSlot { plugin, ..EffectSlot::default() }];
         let (mut l, mut r, mut chain, mut worst) = (input.clone(), input.clone(), fx::FxChain::default(), 0.0f64);
         let start = Instant::now();
@@ -327,9 +327,9 @@ fn sound_cost() {
         println!("pitch shifter {semitones:+} at {window} ms: {share:.2}% of real time, the slowest 64-frame block {:.0} us", worst * 1e6);
     }
     let sound = AudioBuffer { sample_rate: 44100, channels: vec![input.clone(), input] };
-    for quality in [loopcraft_dsp::Quality::Tonal, loopcraft_dsp::Quality::Rhythmic] {
+    for quality in [jam_dsp::Quality::Tonal, jam_dsp::Quality::Rhythmic] {
         let start = Instant::now();
-        let out = loopcraft_dsp::stretch(&sound, 1.5, quality);
+        let out = jam_dsp::stretch(&sound, 1.5, quality);
         println!("{quality:?} stretch of 10 s of stereo by 1.5: {:.0} ms for {} frames", start.elapsed().as_secs_f64() * 1000.0, out.frames());
     }
     let (p, bank) = song(1.0, Some((60.0, 120.0)));

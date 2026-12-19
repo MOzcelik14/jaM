@@ -2,7 +2,7 @@
 //! colour) written to a `.loopchan` file and read back into any channel of any project, as the
 //! mixer's `.loopmix` files do for a mixer track. The file is the channel as a project stores it.
 
-use loopcraft_project::{Channel, Project, Target};
+use jam_project::{Channel, Project, Target};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, no_history, path_of};
@@ -65,7 +65,7 @@ fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index(p, "channel", s.channel)?;
     let channel = s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?;
     let (id, was, kind) = (channel.id, channel.plugin.kind, state.plugin.kind);
-    let installed = |plugin: &loopcraft_project::Plugin| plugin.hosted.as_deref().map(|h| (h.format, h.path.clone(), h.id.clone()));
+    let installed = |plugin: &jam_project::Plugin| plugin.hosted.as_deref().map(|h| (h.format, h.path.clone(), h.id.clone()));
     let same_installed = installed(&channel.plugin) == installed(&state.plugin);
     adopt(channel, state);
     if was != kind || !same_installed {
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn a_channel_state_round_trips_and_a_wild_or_foreign_file_does_no_harm() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-chanstate-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-chanstate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::default();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap();
@@ -125,7 +125,7 @@ mod tests {
         run(&mut s, "channel.loadState", json!({"channel": 0, "path": wild.to_str().unwrap()}));
         let now = &s.project.channels[0];
         assert_eq!((now.id, now.insert, now.volume, now.pan, now.settings.layer.len()), (before.id, before.insert, 1.0, -1.0, 0));
-        assert_eq!(now.plugin.get(0), loopcraft_project::PluginKind::Pluck.params()[0].max);
+        assert_eq!(now.plugin.get(0), jam_project::PluginKind::Pluck.params()[0].max);
 
         let kept = s.project.clone();
         for (name, text) in [

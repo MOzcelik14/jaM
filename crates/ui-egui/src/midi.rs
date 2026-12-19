@@ -1,4 +1,4 @@
-//! MIDI input and output: the seams a host with MIDI ports fills in, and the messages LoopCraft
+//! MIDI input and output: the seams a host with MIDI ports fills in, and the messages jaM.
 //! takes from a port. Notes, control changes, the pitch wheel and key pressure (aftertouch) are
 //! parsed from the MIDI 1.0 channel-voice messages, and the clock, start, continue, stop and song
 //! position of a device that leads the time with when they arrived; everything else a keyboard
@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use loopcraft_midi::sync::{Cue, SyncMessage};
-use loopcraft_project::PITCH_BEND;
+use jam_midi::sync::{Cue, SyncMessage};
+use jam_project::PITCH_BEND;
 
 /// A key going down or up on a MIDI keyboard, and the MIDI channel it came on (which only the
 /// performance pads go by: a keyboard plays on any channel).
@@ -75,7 +75,7 @@ impl MidiControl {
 /// The sustain pedal's controller.
 const SUSTAIN: u8 = 64;
 
-/// What LoopCraft takes from a MIDI input port.
+/// What jaM. takes from a MIDI input port.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MidiEvent {
     Note(MidiNote),
@@ -142,7 +142,7 @@ pub trait MidiOutputHost {
     /// Sends one complete message (status byte first) to the open port; nothing when none is open.
     fn send(&mut self, message: &[u8]);
     /// The transport as it is now and what the sync sends, once a frame: the host times the
-    /// clock and time code from it on a clock of its own (`loopcraft_midi::sync::Master`), so
+    /// clock and time code from it on a clock of its own (`jam_midi::sync::Master`), so
     /// they go out evenly whatever the frame rate.
     fn cue(&mut self, cue: Cue);
 }

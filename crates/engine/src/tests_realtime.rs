@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_audio::{PlayMode, Renderer, SampleBank, fingerprint, render_offline, song_secs};
+use jam_audio::{PlayMode, Renderer, SampleBank, fingerprint, render_offline, song_secs};
 use serde_json::json;
 
 use crate::Session;

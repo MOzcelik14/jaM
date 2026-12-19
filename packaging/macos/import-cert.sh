@@ -18,8 +18,8 @@ if [ -z "${APPLE_CERTIFICATE:-}" ]; then
 fi
 
 TMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-KEYCHAIN="$TMP/loopcraft-signing.keychain-db"
-CERT="$TMP/loopcraft-signing.p12"
+KEYCHAIN="$TMP/jam-signing.keychain-db"
+CERT="$TMP/jam-signing.p12"
 KC_PASS="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
 
 trap 'rm -f "$CERT"' EXIT

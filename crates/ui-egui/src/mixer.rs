@@ -6,13 +6,13 @@
 use std::f32::consts::FRAC_PI_2;
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::{MixerLayout, Session, presets, userpresets};
-use loopcraft_project::{EffectSlot, MAX_EFFECTS};
+use jam_engine::{MixerLayout, Session, presets, userpresets};
+use jam_project::{EffectSlot, MAX_EFFECTS};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::Icon;
-use crate::{FileDialog, LoopcraftApp, PluginTarget, focus, widgets};
+use crate::{FileDialog, JamApp, PluginTarget, focus, widgets};
 
 const FX_W: f32 = 190.0;
 /// The effect slots the rack shows at the least; it grows a row at a time up to [`MAX_EFFECTS`].
@@ -114,7 +114,7 @@ pub fn insert_name(session: &Session, i: usize) -> String {
 /// parameters): the one picked, if any. Agents click an item as `<id>.menu.<label>`, the label
 /// spelled as [`widgets::menu_id`] has it.
 pub(crate) fn menu<const N: usize>(
-    app: &mut LoopcraftApp,
+    app: &mut JamApp,
     resp: &Response,
     id: &str,
     items: impl FnOnce() -> [(&'static str, &'static str, Value); N],
@@ -141,7 +141,7 @@ pub(crate) fn target_items(target: Value) -> [(&'static str, &'static str, Value
 }
 
 /// The right-click menu of the control `id` (painted earlier this frame) over `target`.
-pub(crate) fn target_menu(app: &mut LoopcraftApp, ui: &Ui, id: &str, target: Value) {
+pub(crate) fn target_menu(app: &mut JamApp, ui: &Ui, id: &str, target: Value) {
     if let Some((command, params)) = ui.ctx().read_response(egui::Id::unique(id)).and_then(|resp| menu(app, &resp, id, || target_items(target))) {
         app.exec(command, params);
     }
@@ -149,14 +149,14 @@ pub(crate) fn target_menu(app: &mut LoopcraftApp, ui: &Ui, id: &str, target: Val
 
 /// Mixer tracks were renumbered, or one took another's effects: the peaks held were other tracks'.
 /// (The open effect editors see to themselves: `plugin::show_windows`.)
-fn renumbered(app: &mut LoopcraftApp) {
+fn renumbered(app: &mut JamApp) {
     app.mixer.held.clear();
 }
 
 /// A click on strip `i`'s name plate: Ctrl+click (with Shift or without) adds it to the tracks
 /// selected together or takes it out, Shift+click selects the run from the selected insert to
 /// it, a plain click it alone.
-fn pick(app: &mut LoopcraftApp, i: usize, (ctrl, shift): (bool, bool)) {
+fn pick(app: &mut JamApp, i: usize, (ctrl, shift): (bool, bool)) {
     let (now, was) = (app.session.insert, app.session.inserts());
     let picked: Vec<usize> = if ctrl && was.contains(&i) {
         was.into_iter().filter(|t| *t != i).collect()
@@ -183,7 +183,7 @@ fn grid() -> egui::Id {
     egui::Id::unique("mixer.strips")
 }
 
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub fn show(app: &mut JamApp, ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     app.mixer_under_drag(ui.layer_id());
@@ -237,7 +237,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     effects(app, ui, fx);
 }
 
-fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics) {
+fn strip(app: &mut JamApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics) {
     let project = app.session.project.clone();
     let Some(ins) = project.mixer.get(i) else { return };
     // To a screen reader a strip is a group named by its track, and its controls are named by
@@ -449,7 +449,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics)
 
 /// The right-click menu of strip `i`'s name plate (a double-click renames too): what is done to a
 /// mixer track as a whole.
-fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
+fn head_menu(app: &mut JamApp, resp: &Response, i: usize) {
     let project = app.session.project.clone();
     let Some(ins) = project.mixer.get(i) else { return };
     let last = project.mixer.len().saturating_sub(1);
@@ -526,7 +526,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
 
 /// The peak readout over strip `i`'s meter: the highest level since it was last clicked, in dB.
 /// It stays red once the track went over full scale, until it is clicked. Returns the peak held.
-fn peak(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) -> f32 {
+fn peak(app: &mut JamApp, ui: &Ui, i: usize, rect: Rect) -> f32 {
     let held = app.mixer.held.get(i).copied().unwrap_or(0.0);
     let clipped = held > 1.0;
     let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
@@ -548,7 +548,7 @@ fn peak(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) -> f32 {
 /// light is the accent colour when that feeds the sidechain bus), or on the master whether the
 /// selected insert feeds it. Right-click for the routing menu. The selected strip and the master's
 /// own selection show none.
-fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
+fn send(app: &mut JamApp, ui: &Ui, i: usize, center: Pos2) {
     let from = app.session.insert;
     let project = app.session.project.clone();
     let Some(src) = project.mixer.get(from).filter(|_| from != 0 && from != i) else { return };
@@ -595,7 +595,7 @@ fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
 /// a sidechain in the accent colour on a rail of its own, and a low send is faint. `foot` is where
 /// a cable meets a strip, and whether that strip is in sight (the cable runs on to the edge when
 /// it is not).
-fn cables(app: &LoopcraftApp, p: &egui::Painter, foot: impl Fn(usize) -> (f32, bool), bottom: f32) {
+fn cables(app: &JamApp, p: &egui::Painter, foot: impl Fn(usize) -> (f32, bool), bottom: f32) {
     let from = app.session.insert;
     let Some(src) = app.session.project.mixer.get(from).filter(|_| from != 0) else { return };
     let (x0, source_shown) = foot(from);
@@ -616,11 +616,11 @@ fn cables(app: &LoopcraftApp, p: &egui::Painter, foot: impl Fn(usize) -> (f32, b
 }
 
 /// The kinds on offer for an effect slot, the favourites first.
-fn effect_kinds() -> impl Iterator<Item = loopcraft_project::PluginKind> {
-    loopcraft_engine::workspace::visible_kinds().into_iter().filter(|kind| !kind.is_generator())
+fn effect_kinds() -> impl Iterator<Item = jam_project::PluginKind> {
+    jam_engine::workspace::visible_kinds().into_iter().filter(|kind| !kind.is_generator())
 }
 
-fn effects(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
+fn effects(app: &mut JamApp, ui: &mut Ui, rect: Rect) {
     let project = app.session.project.clone();
     let insert = app.session.insert;
     let Some(ins) = project.mixer.get(insert) else { return };
@@ -710,7 +710,7 @@ fn effects(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
 /// Returns where the line goes that shows a drag's landing place. Of a row cut off by the rack's
 /// edge (`clip`), the name answers where it is in sight, and the light and knob only while their
 /// middle is.
-fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): (usize, usize, usize), fx: &EffectSlot, row: Rect, clip: Rect) -> Option<f32> {
+fn slot(app: &mut JamApp, ui: &Ui, p: &egui::Painter, (insert, s, count): (usize, usize, usize), fx: &EffectSlot, row: Rect, clip: Rect) -> Option<f32> {
     let id = format!("mixer.slot{s}");
     let name = Rect::from_min_max(row.min + vec2(20.0, 0.0), row.max - vec2(24.0, 0.0));
     let hint = "Effect: click to open, drag to reorder, right-click for presets and more";
@@ -806,7 +806,7 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
 
 /// The drag `resp` of the effect in slot `s` of `count` on `insert`, laid out at `row`: let go, it
 /// moves the effect to the slot under the pointer. Returns where the line goes that shows where it lands.
-fn reorder(app: &mut LoopcraftApp, resp: &Response, (insert, s, count): (usize, usize, usize), row: Rect) -> Option<f32> {
+fn reorder(app: &mut JamApp, resp: &Response, (insert, s, count): (usize, usize, usize), row: Rect) -> Option<f32> {
     let over = resp.interact_pointer_pos().map(|ptr| (s as f32 + ((ptr.y - row.top()) / SLOT_H).floor()).clamp(0.0, count.saturating_sub(1) as f32) as usize);
     let landing = over.filter(|to| *to != s);
     if let Some(to) = landing.filter(|_| resp.drag_stopped()) {
@@ -817,7 +817,7 @@ fn reorder(app: &mut LoopcraftApp, resp: &Response, (insert, s, count): (usize, 
 
 /// An empty slot: a click lists the effects, narrowed by what is typed (Enter takes the first),
 /// with the copied effect to paste at the top. It answers where it is in sight inside `clip`.
-fn empty_slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, insert: usize, s: usize, row: Rect, clip: Rect) {
+fn empty_slot(app: &mut JamApp, ui: &Ui, p: &egui::Painter, insert: usize, s: usize, row: Rect, clip: Rect) {
     let id = format!("mixer.slot{s}");
     let resp = widgets::hit(app, ui, &id, row.intersect(clip), Sense::click(), "Empty slot: click to add an effect, or to paste the one copied");
     widgets::sunken(p, row, 2.0, if resp.hovered() { t::WINDOW() } else { t::INSET_DARK() });
@@ -865,7 +865,7 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton};
 
-    type Harness = egui_kittest::Harness<'static, LoopcraftApp>;
+    type Harness = egui_kittest::Harness<'static, JamApp>;
 
     fn harness() -> Harness {
         // Without the browser: what a command asks of it waits process-wide for the first browser
@@ -873,7 +873,7 @@ mod tests {
         let mut session = Session::default();
         session.view.browser = false;
         crate::rig::tiled(&mut session);
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| JamApp::new(session));
         h.run_steps(3);
         h
     }
@@ -1185,7 +1185,7 @@ mod tests {
     fn clipped_floating_rack_scrolls_to_the_last_mix_knob() {
         let mut h = harness();
         let view = &mut h.state_mut().session.view;
-        view.layout = loopcraft_engine::views::Layout::Windows;
+        view.layout = jam_engine::views::Layout::Windows;
         view.channel_rack = false;
         view.playlist = false;
         view.floating.mixer = true;

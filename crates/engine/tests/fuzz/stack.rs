@@ -23,7 +23,7 @@ fn commands_files_and_renders_fit_a_small_stack() {
             let path = root().join("seeds").join(name);
             let ext = name.rsplit('.').next();
             // Whether it decodes is another test's business: here it only has to come back.
-            let _ = loopcraft_audiofile::decode(bytes, ext);
+            let _ = jam_audiofile::decode(bytes, ext);
             let command = match ext {
                 Some("loopproj") => "file.open",
                 Some("zip") => "file.openZip",

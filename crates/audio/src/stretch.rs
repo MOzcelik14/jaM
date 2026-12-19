@@ -24,8 +24,8 @@
 
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, MAX_RATIO, Quality};
-use loopcraft_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
+use jam_dsp::{AudioBuffer, MAX_RATIO, Quality};
+use jam_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
 use crate::{SampleBank, key_ratio, sane_tempo, span_time};
 
@@ -80,13 +80,13 @@ struct Recipe {
 impl Recipe {
     fn make(&self, source: &AudioBuffer) -> AudioBuffer {
         let mut audio = match &self.bend {
-            None => loopcraft_dsp::stretch(source, self.time * self.pitch, self.quality),
+            None => jam_dsp::stretch(source, self.time * self.pitch, self.quality),
             Some(bend) => {
                 // The clip ends where the sample's region does, if that comes first.
                 let ticks = f64::from(bend.clip.2).min((bend.to - bend.from) / bend.per_tick).max(0.0);
                 let rate = f64::from(source.sample_rate) * self.pitch;
                 let len = ((bend.secs_at(ticks) * rate) as usize).min(source.frames().saturating_mul(MAX_RATIO as usize));
-                loopcraft_dsp::warp(source, len, self.quality, |frame| bend.from + bend.tick_at(frame / rate) * bend.per_tick)
+                jam_dsp::warp(source, len, self.quality, |frame| bend.from + bend.tick_at(frame / rate) * bend.per_tick)
             }
         };
         // Read `pitch` times as fast: that is the resampling, done by the voice as it plays.

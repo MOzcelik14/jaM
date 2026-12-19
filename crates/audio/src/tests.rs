@@ -1,5 +1,5 @@
 use super::*;
-use loopcraft_project::{Channel, Clip, EffectSlot, Note, Plugin, PluginKind, STEP};
+use jam_project::{Channel, Clip, EffectSlot, Note, Plugin, PluginKind, STEP};
 
 fn bank() -> Arc<SampleBank> {
     Arc::new(SampleBank::new())
@@ -190,7 +190,7 @@ fn swing_delays_the_off_beat_sixteenths() {
 
 #[test]
 fn automation_clips_drive_their_target_only_while_they_last() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Target};
+    use jam_project::{AutoPoint, AutomationClip, Target};
     let mut p = Project { tempo: 120.0, ..Project::default() };
     let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 1, volume: 1.0, ..Channel::default() }).unwrap();
     let id = p.channels[ch].id;
@@ -231,7 +231,7 @@ fn automation_clips_drive_their_target_only_while_they_last() {
 
 /// The kick pattern with the kick on `insert`, which leaves the master route and sends to `to`.
 fn sent(insert: usize, to: &[(usize, f32)]) -> Project {
-    use loopcraft_project::Send;
+    use jam_project::Send;
     let mut p = kick_pattern();
     p.channels[0].insert = insert;
     p.mixer[insert].to_master = false;
@@ -287,7 +287,7 @@ fn feedback_loops_and_stale_sends_in_a_file_render_finite_audio() {
 
 #[test]
 fn a_sidechained_compressor_ducks_on_the_beats_and_the_send_stays_out_of_the_mix() {
-    use loopcraft_project::Send;
+    use jam_project::Send;
     // The kick is heard nowhere: it only keys the compressor on the pad's insert.
     let mut p = sent(1, &[]);
     p.tempo = 120.0;
@@ -315,7 +315,7 @@ fn a_sidechained_compressor_ducks_on_the_beats_and_the_send_stays_out_of_the_mix
 
 // ---- sampler depth, wavetable, parametric EQ ----
 
-use loopcraft_project::{parametric_eq as peq, sampler, wavetable as wt};
+use jam_project::{parametric_eq as peq, sampler, wavetable as wt};
 
 fn plugin_with(kind: PluginKind, set: &[(usize, f32)]) -> Plugin {
     let mut plugin = Plugin::new(kind);
@@ -480,7 +480,7 @@ fn parametric_eq_boosts_and_cuts_where_set() {
             chain.process(&slot, l, r, &Default::default(), &Default::default(), sr, 120.0);
         }
         assert_eq!(l, r, "both sides get the same curve");
-        loopcraft_dsp::gain_to_db(l[11025..].iter().fold(0.0f32, |m, s| m.max(s.abs())) / 0.25)
+        jam_dsp::gain_to_db(l[11025..].iter().fold(0.0f32, |m, s| m.max(s.abs())) / 0.25)
     };
     let near = |db: f32, want: f32| (db - want).abs() < 0.3;
     assert!(near(gain_at(&[], 1000.0), 0.0), "flat by default");
@@ -728,7 +728,7 @@ fn every_generator_survives_a_slide_and_a_bent_string_rings_in_tune() {
 
 // ---- gate, multiband, transient shaper, distortion curves, auto-pan, vibrato, ring modulator, ping-pong ----
 
-use loopcraft_project::{auto_pan, multiband as mb};
+use jam_project::{auto_pan, multiband as mb};
 
 const SR: f32 = 44100.0;
 
@@ -776,7 +776,7 @@ fn gate_silences_what_is_below_the_threshold_and_passes_what_is_above() {
     assert!((rms(&out[loud.clone()]) / rms(&input[loud.clone()]) - 1.0).abs() < 0.01, "open: {}", rms(&out[loud.clone()]));
     // The range is how far a closed gate turns the signal down.
     let ducked = rms(&gate(&[(4, -12.0)])[quiet.clone()]) / rms(&input[quiet]);
-    assert!((loopcraft_dsp::gain_to_db(ducked) + 12.0).abs() < 0.2, "{ducked}");
+    assert!((jam_dsp::gain_to_db(ducked) + 12.0).abs() < 0.2, "{ducked}");
     // Keyed, it listens to the sidechain bus, and nothing is on it.
     assert!(rms(&gate(&[(5, 1.0)])[loud]) < 1e-4);
 }
@@ -788,7 +788,7 @@ fn multiband_sums_flat_when_neutral_and_turns_down_only_the_loud_band() {
     // Across the bands and right on both crossovers.
     for hz in [50.0, 200.0, 1000.0, 3000.0, 10000.0] {
         let [out, _] = through(plugin_with(PluginKind::Multiband, &neutral), &sine(hz, 0.25, second));
-        let db = loopcraft_dsp::gain_to_db(level_at(&out[half..], hz) / 0.25);
+        let db = jam_dsp::gain_to_db(level_at(&out[half..], hz) / 0.25);
         assert!(db.abs() < 0.1, "{hz} Hz comes out {db} dB off");
     }
     // A loud bass note under a quiet high one: only the low band is over its threshold.
@@ -910,7 +910,7 @@ fn ping_pong_delay_alternates_sides() {
 #[test]
 fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_within_full_scale() {
     let frames = 11025;
-    let mut noise = loopcraft_dsp::Noise::default();
+    let mut noise = jam_dsp::Noise::default();
     let mut impulse = vec![0.0; frames];
     impulse[0] = 1.0;
     let signals = [vec![0.0; frames], impulse, (0..frames).map(|_| noise.next()).collect::<Vec<f32>>()];
@@ -919,7 +919,7 @@ fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_w
     let b = Arc::new(b);
     for kind in PluginKind::ALL.iter().filter(|k| !k.is_generator()) {
         let table = kind.params();
-        let picks: [fn(&loopcraft_project::ParamDesc) -> f32; 3] = [|d| d.default, |d| d.min, |d| d.max];
+        let picks: [fn(&jam_project::ParamDesc) -> f32; 3] = [|d| d.default, |d| d.min, |d| d.max];
         for params in picks.map(|pick| table.iter().map(pick).collect::<Vec<f32>>()) {
             let plugin = Plugin { params, ..Plugin::new(*kind) };
             for signal in &signals {
@@ -948,7 +948,7 @@ fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_w
 
 // ---- tempo and instrument-parameter automation ----
 
-use loopcraft_project::{AutoPoint, AutomationClip, TEMPO_RANGE, osc3};
+use jam_project::{AutoPoint, AutomationClip, TEMPO_RANGE, osc3};
 
 /// The curve value of a tempo automation clip that stands for `bpm`.
 fn tempo_value(bpm: f32) -> f32 {
@@ -1074,8 +1074,8 @@ fn a_span_renders_to_the_frame_and_its_tail_is_counted_apart() {
     assert_eq!(render_span(Arc::new(Project::default()), bank(), 8000, PlayMode::Song, None, 1.0).0.frames(), 0);
 }
 
-use loopcraft_dsp::{Adsr, Onset, Preset, Region, SoundFont};
-use loopcraft_project::{additive as add, slicer, soundfont as sf};
+use jam_dsp::{Adsr, Onset, Preset, Region, SoundFont};
+use jam_project::{additive as add, slicer, soundfont as sf};
 
 /// A bank whose "kit" is both a sample for the Slicer (a ramp from 0 to 1 over 16000 frames, with
 /// two transients marked by hand) and a SoundFont over two sines at 44.1 kHz: 441 frames of
@@ -1217,7 +1217,7 @@ fn additive_parameters_shape_the_spectrum() {
 
 // ---- piano ----
 
-use loopcraft_project::piano;
+use jam_project::piano;
 
 /// A Piano note at 44.1 kHz: `key` struck at `vel` and held for `gate` frames, left side (at most `max` frames).
 fn piano_voice(set: &[(usize, f32)], key: u8, vel: f32, gate: f64, max: usize) -> Vec<f32> {
@@ -1393,7 +1393,7 @@ fn slicer_plays_the_slice_of_the_key() {
 fn the_new_generators_are_finite_and_within_full_scale_at_every_extreme() {
     let bank = kit();
     for kind in [PluginKind::Additive, PluginKind::SoundFont, PluginKind::Slicer] {
-        let all = |pick: fn(&loopcraft_project::ParamDesc) -> f32| kind.params().iter().map(pick).enumerate().collect::<Vec<_>>();
+        let all = |pick: fn(&jam_project::ParamDesc) -> f32| kind.params().iter().map(pick).enumerate().collect::<Vec<_>>();
         // The defaults, everything at its lowest, everything at its highest, and each parameter
         // alone at either end.
         let (lowest, highest) = (all(|d| d.min), all(|d| d.max));

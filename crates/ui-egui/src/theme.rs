@@ -9,7 +9,7 @@ use std::cell::Cell;
 
 use craft_fonts_build::EmbeddedFace;
 use egui::{Color32, Stroke};
-use loopcraft_engine::Theme;
+use jam_engine::Theme;
 
 thread_local! {
     /// The UI is drawn on one thread; apps on threads side by side (tests) each have their own.

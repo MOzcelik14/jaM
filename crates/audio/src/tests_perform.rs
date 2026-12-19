@@ -2,8 +2,8 @@
 //! same clips at the same lines, sample for sample, so that "in time" and "exactly at the bar
 //! line" mean what they say.
 
-use loopcraft_project::perform::{LaunchMode, Quantize};
-use loopcraft_project::{Clip, Note, PPQ, STEP};
+use jam_project::perform::{LaunchMode, Quantize};
+use jam_project::{Clip, Note, PPQ, STEP};
 
 use super::perform::{MAX_PASSES, Pass};
 use super::tests_realtime::busy;

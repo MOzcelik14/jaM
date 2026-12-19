@@ -1,8 +1,8 @@
 //! Markers that act on song playback: jump, pause, stop, record and skip, live and in an export.
 
 use super::*;
-use loopcraft_project::perform::Quantize;
-use loopcraft_project::{Marker, Note};
+use jam_project::perform::Quantize;
+use jam_project::{Marker, Note};
 
 const SR: u32 = 8000;
 /// Frames a tick at 125 BPM, and a bar of 4/4.

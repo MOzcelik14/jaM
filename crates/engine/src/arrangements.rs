@@ -1,8 +1,8 @@
 //! Arrangements: several versions of the song in one project, each with playlist tracks, clips and
 //! markers of its own over the patterns, channels and mixer they share. The playlist shows the
-//! current one, and song playback and export play it ([`loopcraft_project::Arrangement`]).
+//! current one, and song playback and export play it ([`jam_project::Arrangement`]).
 
-use loopcraft_project::{Arrangement, MAX_ARRANGEMENTS};
+use jam_project::{Arrangement, MAX_ARRANGEMENTS};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, text};
@@ -109,8 +109,8 @@ fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_audio::{PlayMode, render_offline};
-    use loopcraft_project::{ClipSource, MarkerKind};
+    use jam_audio::{PlayMode, render_offline};
+    use jam_project::{ClipSource, MarkerKind};
 
     use super::*;
 
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(run(&mut s, "playlist.quantizeJumps", json!({"value": "bar"}))["value"], "bar");
         assert!(s.execute("playlist.quantizeJumps", &json!({"value": "3bars"})).is_err());
         run(&mut s, "edit.undo", json!({}));
-        assert_eq!(s.project.jumps, loopcraft_project::perform::Quantize::None);
+        assert_eq!(s.project.jumps, jam_project::perform::Quantize::None);
         assert!((*s.project).clone().sanitise().is_empty());
     }
 

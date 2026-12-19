@@ -1,6 +1,6 @@
 //! What the renderer costs, for people to read: none of this runs in CI (wall-clock time is not
 //! something a test can assert on a busy machine). Run it in a release build, one at a time:
-//! `cargo test --release -p loopcraft-audio bench -- --ignored --nocapture --test-threads=1`.
+//! `cargo test --release -p jam-audio bench -- --ignored --nocapture --test-threads=1`.
 //! Every figure is the best of several passes ([`PASSES`], fewer for the long ones), in milliseconds of one core per second of
 //! audio, with the worst single block of that pass beside it; each table ends with how far the
 //! passes were apart, which is the noise of the machine. The projects built here are also what the
@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use loopcraft_project::{AutoPoint, AutomationClip, Channel, Clip, EffectSlot, Insert, Lfo, Note, Plugin, PluginKind, Send, osc3};
+use jam_project::{AutoPoint, AutomationClip, Channel, Clip, EffectSlot, Insert, Lfo, Note, Plugin, PluginKind, Send, osc3};
 
 use super::tests::kit;
 use super::*;
@@ -82,9 +82,9 @@ pub(super) fn bank() -> Arc<SampleBank> {
     Arc::new(bank)
 }
 
-/// The kinds to time: all of them, or with `LOOPCRAFT_BENCH=Fm,Reverb` the ones named.
+/// The kinds to time: all of them, or with `JAM_BENCH=Fm,Reverb` the ones named.
 fn wanted(kind: &PluginKind) -> bool {
-    std::env::var("LOOPCRAFT_BENCH").map_or(true, |only| only.split(',').any(|name| name.eq_ignore_ascii_case(&format!("{kind:?}"))))
+    std::env::var("JAM_BENCH").map_or(true, |only| only.split(',').any(|name| name.eq_ignore_ascii_case(&format!("{kind:?}"))))
 }
 
 /// But for the Drum Pads, which came after the fingerprints of [`super::tests_exact`] were taken over
@@ -111,7 +111,7 @@ fn chord(kind: PluginKind, notes: usize) -> impl Iterator<Item = u8> {
 /// ([`super::tests_sampler2`] turns the rest).
 pub(super) fn plugin(kind: PluginKind, turned: Option<f32>) -> Plugin {
     let mut plugin = Plugin { sample: "kit".into(), ..Plugin::new(kind) };
-    let pinned = if kind == PluginKind::Sampler { loopcraft_project::sampler::CLASSIC } else { usize::MAX };
+    let pinned = if kind == PluginKind::Sampler { jam_project::sampler::CLASSIC } else { usize::MAX };
     for (index, d) in kind.params().iter().enumerate().take(pinned) {
         if let Some(turned) = turned {
             plugin.set(index, d.min + (d.max - d.min) * turned);
@@ -132,7 +132,7 @@ pub(super) fn solo(plugin: Plugin) -> Arc<Project> {
 
 /// A second of sound with something in every band, per side: what an effect is timed on.
 pub(super) fn busy_input(sr: u32) -> [Vec<f32>; 2] {
-    let mut noise = loopcraft_dsp::Noise::default();
+    let mut noise = jam_dsp::Noise::default();
     let mut side = |shift: f32| {
         let tone = |i: usize, hz: f32| ((i as f32 * hz / sr as f32 + shift).fract() * std::f32::consts::TAU).sin();
         // A beat four times a second, so that the dynamics have something to follow.

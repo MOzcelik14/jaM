@@ -5,10 +5,10 @@
 //! from the keyboard as they move any scroll bar.
 
 use egui::{Rect, Sense, Ui, pos2};
-use loopcraft_project::Project;
+use jam_project::Project;
 
 use crate::theme::{self as t, line};
-use crate::{LoopcraftApp, playlist, widgets};
+use crate::{JamApp, playlist, widgets};
 
 pub(crate) const HEIGHT: f32 = 18.0;
 /// How far above and below the strip the blocks keep, how tall a track's row is at most and at
@@ -33,7 +33,7 @@ pub(crate) struct State {
 }
 
 /// The strip in `bar`, for a grid `wide` points across showing `total` ticks of song in all.
-pub(crate) fn show(app: &mut LoopcraftApp, ui: &Ui, project: &Project, bar: Rect, wide: f32, total: f32) {
+pub(crate) fn show(app: &mut JamApp, ui: &Ui, project: &Project, bar: Rect, wide: f32, total: f32) {
     let view = &app.playlist;
     let (scroll, page) = (view.scroll, wide / view.px_per_tick);
     let total = view.overview.grab.map_or(total, |(_, then)| then).max(page).max(1.0);

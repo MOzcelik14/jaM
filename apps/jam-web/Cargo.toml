@@ -1,0 +1,40 @@
+[package]
+name = "jam-web"
+description = "jaM. in the browser (wasm32): eframe web runner (WebGPU, WebGL2 fallback) and Web Audio output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# The browser shell is wasm32-only; on other targets the binary just says how to build it, so
+# `cargo build --workspace` still works. Build the site with `trunk build --release` (docs/web.md).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+jam-engine = { workspace = true }
+jam-audio = { workspace = true }
+jam-ui-egui = { workspace = true }
+# `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.
+eframe = { workspace = true, features = ["default_fonts", "wgpu"] }
+serde_json = { workspace = true }
+log = { workspace = true }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AudioBuffer",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioProcessingEvent",
+    "BaseAudioContext",
+    "Document",
+    "Element",
+    "EventTarget",
+    "HtmlCanvasElement",
+    "Location",
+    "MediaQueryList",
+    "Performance",
+    "ScriptProcessorNode",
+    "Window",
+] }

@@ -1,6 +1,6 @@
 {
   "schema": "craft-nightly-release-policy/v3",
-  "repository": "storytold/loopcraft",
+  "repository": "storytold/jam",
   "repository_id": 1420081607,
   "producer_workflow_id": 439035200,
   "producer_workflow_path": ".github/workflows/nightly.yml",
@@ -19,8 +19,8 @@
   "max_age_seconds": 86400,
   "candidate_policy": {
     "schema": "craft-nightly-candidate-policy/v3",
-    "epoch": "loopcraft-nightly-20261202-initial",
-    "repository": "storytold/loopcraft",
+    "epoch": "jam-nightly-20261202-initial",
+    "repository": "storytold/jam",
     "branch": "main",
     "required_workflows": [
       {
@@ -37,7 +37,7 @@
     ],
     "sonar": {
       "organization": "storytold",
-      "project": "storytold_loopcraft",
+      "project": "storytold_jam",
       "app_id": 12526,
       "check_name": "SonarCloud Code Analysis",
       "details_url": "https://sonarcloud.io/dashboard?id=storytold_loopcraft&branch=main",

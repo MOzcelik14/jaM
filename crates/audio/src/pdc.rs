@@ -19,7 +19,7 @@
 //! front of the keyed one on that same track makes the key early by its delay; give the chain a
 //! delay for its key when a looking-ahead effect is ever meant to sit before a compressor.
 
-use loopcraft_project::Project;
+use jam_project::Project;
 
 use crate::Hosts;
 use crate::fx::latency;

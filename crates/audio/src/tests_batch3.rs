@@ -5,7 +5,7 @@ use super::more::Song;
 use super::tests::biggest_step;
 use super::tests_more::{SR, energy, level_at, plugin_with, rms, sine, through, voice_of};
 use super::*;
-use loopcraft_project::{
+use jam_project::{
     AutoPoint, AutomationClip, Channel, Clip, EffectSlot, Note, ParamDesc, Plugin, PluginKind, formant as vw, granular as gr, lofi as lf, loudness as ld,
     maximizer as mx, shaper as sh, strings as sg, stutter as st, tone_gen as tg, tuner as tn, vocoder as vc,
 };
@@ -48,7 +48,7 @@ fn playing(plugin: &Plugin, input: &[f32], block: usize) -> Vec<f32> {
 }
 
 fn white(frames: usize, amp: f32) -> Vec<f32> {
-    let mut noise = loopcraft_dsp::Noise(12345);
+    let mut noise = jam_dsp::Noise(12345);
     (0..frames).map(|_| noise.next() * amp).collect()
 }
 
@@ -68,7 +68,7 @@ fn density(x: &[f32], from: f32, to: f32) -> f32 {
     for (i, (re, s)) in re.iter_mut().zip(x).enumerate() {
         *re = s * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / SIZE as f32).cos());
     }
-    loopcraft_dsp::Fft::new(SIZE).forward(&mut re, &mut im);
+    jam_dsp::Fft::new(SIZE).forward(&mut re, &mut im);
     let hz = |bin: usize| bin as f32 * SR / SIZE as f32;
     let power =
         re.iter().zip(&im).take(SIZE / 2).enumerate().filter(|(bin, _)| hz(*bin) >= from && hz(*bin) < to).map(|(_, (re, im))| re * re + im * im).sum::<f32>();
@@ -454,7 +454,7 @@ fn loudness_meter_reads_the_reference_levels_and_gates_what_is_too_quiet() {
     assert_eq!(loudness(&[f32::NAN; 44100], &[f32::INFINITY; 44100], 0.0), [ld::FLOOR; 4]);
     // The true peak is the peak between the samples (see the maximizer's test for the tone).
     let between: Vec<f32> = (0..44100).map(|i| (std::f32::consts::TAU * ((i % 4) as f32 / 4.0 + 0.125)).sin()).collect();
-    assert!(loudness(&between, &between, 0.0)[3].abs() < 0.3 && loopcraft_dsp::gain_to_db(peak(&between)) < -2.9);
+    assert!(loudness(&between, &between, 0.0)[3].abs() < 0.3 && jam_dsp::gain_to_db(peak(&between)) < -2.9);
 
     // The integrated figure is the song's since it last started: what was heard before is forgotten.
     let slot = [EffectSlot { plugin: Plugin::new(PluginKind::Loudness), ..EffectSlot::default() }];
@@ -653,7 +653,7 @@ fn string_ensemble_spreads_each_partial_and_mixes_its_ranks() {
     assert!(partial(&[(sg::SHAPE, 1.0), (sg::OCTAVE, 1.0)], 2.0) > partial(&[(sg::SHAPE, 1.0), (sg::OCTAVE, 1.0)], 1.0) * 0.8);
     // The body lifts what lies at its resonances.
     let body = |amount: f32, hz: f32| level_at(&strings(&[(sg::ENSEMBLE, 0.0), (sg::BODY, amount)], 36)[0][8820..8820 + 32768], hz);
-    let c = loopcraft_dsp::note_hz(36.0);
+    let c = jam_dsp::note_hz(36.0);
     assert!(body(1.0, c * 8.0) > body(0.0, c * 8.0) * 1.5 && body(1.0, c * 60.0) < body(0.0, c * 60.0) * 1.2, "{} {}", body(1.0, c * 8.0), body(0.0, c * 8.0));
     // It comes in slowly and rings out after the key is let go.
     let note = |attack: f32, release: f32| {
@@ -779,7 +779,7 @@ fn feature_project() -> (Arc<Project>, Arc<SampleBank>) {
     let slot = |kind: PluginKind| EffectSlot { plugin: Plugin::new(kind), ..EffectSlot::default() };
     p.mixer[1].effects = [PluginKind::Stutter, PluginKind::LoFi, PluginKind::Formant].map(slot).into();
     p.mixer[2].effects = [PluginKind::VolumeShaper, PluginKind::Vocoder, PluginKind::Tuner].map(slot).into();
-    p.mixer[3].sends.push(loopcraft_project::Send { to: 2, level: 1.0, sidechain: true });
+    p.mixer[3].sends.push(jam_project::Send { to: 2, level: 1.0, sidechain: true });
     p.mixer[0].effects = [PluginKind::Maximizer, PluginKind::Loudness].map(slot).into();
     let clip = |track: usize, source: ClipSource| Clip { track, start: 0, len: PPQ * 16, offset: 0, source, muted: false, group: 0, audio: Default::default() };
     p.clips.push(clip(0, ClipSource::Pattern { index: 0 }));
@@ -862,7 +862,7 @@ fn a_sleeping_lofi_wakes_and_hisses_as_the_song_starts() {
     assert!(r.effects_asleep() == 1 && peak(&block) == 0.0, "stopped again, it sleeps again");
 }
 
-/// Prints what the heavier of the new kinds cost: `cargo test --release -p loopcraft-audio batch3_cost -- --ignored --nocapture`.
+/// Prints what the heavier of the new kinds cost: `cargo test --release -p jam-audio batch3_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn batch3_cost() {

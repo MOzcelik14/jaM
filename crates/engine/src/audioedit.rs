@@ -1,7 +1,7 @@
 //! The audio editor and the properties of audio clips.
 //!
 //! The editor works on the sample of a sampler channel (or of one pad of a Drum Pads channel) and
-//! never on the user's file. Its edits (`loopcraft_dsp::edit`, `audio.op`) make a chain of their
+//! never on the user's file. Its edits (`jam_dsp::edit`, `audio.op`) make a chain of their
 //! own, kept in memory with its own undo and redo ([`crate::audiochain`]): nothing is written
 //! while the sample is being worked on. Applying the chain (`audio.commit`, or closing the editor
 //! with edits in it) writes one new WAV into the recordings folder, `<name> edit <n>.wav`, with
@@ -15,13 +15,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use loopcraft_audio::{CLIP_GAIN_DB, FxRender};
-use loopcraft_audiofile::WavFormat;
-use loopcraft_dsp::edit::{self, CURVES, Curve, Edit, MAX_REPAIR, RATES};
-use loopcraft_dsp::{AudioBuffer, Quality};
-use loopcraft_project::{
-    CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ClipSource, EffectSlot, MAX_TICK, Plugin, PluginKind, Tick, drum_pads, sampler, slicer,
-};
+use jam_audio::{CLIP_GAIN_DB, FxRender};
+use jam_audiofile::WavFormat;
+use jam_dsp::edit::{self, CURVES, Curve, Edit, MAX_REPAIR, RATES};
+use jam_dsp::{AudioBuffer, Quality};
+use jam_project::{CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ClipSource, EffectSlot, MAX_TICK, Plugin, PluginKind, Tick, drum_pads, sampler, slicer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -681,13 +679,13 @@ fn effect(
         return Err(Error::BadParam("the sample was edited while the effect rendered: run it again".into()));
     }
     // The effects run at the audio's own rate: one far outside the usual is not rendered at.
-    if !loopcraft_audio::IMPULSE_RATES.contains(&buf.sample_rate) {
-        let (lo, hi) = (loopcraft_audio::IMPULSE_RATES.start(), loopcraft_audio::IMPULSE_RATES.end());
+    if !jam_audio::IMPULSE_RATES.contains(&buf.sample_rate) {
+        let (lo, hi) = (jam_audio::IMPULSE_RATES.start(), jam_audio::IMPULSE_RATES.end());
         return Err(Error::BadParam(format!("effects cannot be applied to audio at {} Hz: its rate must be {lo} to {hi} Hz", buf.sample_rate)));
     }
     // Nor is a reverb's impulse response taken to a rate it cannot be resampled to.
     for path in slots.iter().filter(|slot| slot.plugin.kind == PluginKind::Convolution).flat_map(|slot| slot.plugin.files()) {
-        if let Some(why) = s.sample(path).and_then(|ir| loopcraft_audio::impulse_rate_problem(ir.sample_rate, buf.sample_rate)) {
+        if let Some(why) = s.sample(path).and_then(|ir| jam_audio::impulse_rate_problem(ir.sample_rate, buf.sample_rate)) {
             return Err(Error::BadParam(format!("{path}: {why}")));
         }
     }
@@ -978,11 +976,8 @@ pub(crate) fn float_wav_bytes(frames: usize, channels: usize, cues: usize) -> u6
 /// file may have.
 pub(crate) fn float_wav_unfit(frames: usize, channels: usize, cues: usize) -> Option<String> {
     let advice = "make the sample shorter, mono or of a lower rate first";
-    if frames > loopcraft_audiofile::MAX_FRAMES {
-        return Some(format!(
-            "the WAV file would hold {frames} frames, more than the {} a sample can have to load again: {advice}",
-            loopcraft_audiofile::MAX_FRAMES
-        ));
+    if frames > jam_audiofile::MAX_FRAMES {
+        return Some(format!("the WAV file would hold {frames} frames, more than the {} a sample can have to load again: {advice}", jam_audiofile::MAX_FRAMES));
     }
     let (bytes, mb) = (float_wav_bytes(frames, channels, cues), |n: u64| n.div_ceil(1 << 20));
     (bytes > crate::MAX_FILE_BYTES)
@@ -1004,8 +999,8 @@ fn markers_to_slicer(s: &mut Session, _: &Value) -> Result<Value> {
         return Err(Error::BadParam("mark the sample first: a slice starts at each marker inside it".into()));
     }
     // A slice for each key the Slicer has: more would leave the last ones unplayed.
-    if markers.len() >= loopcraft_audio::SLICE_KEYS {
-        let most = loopcraft_audio::SLICE_KEYS - 1;
+    if markers.len() >= jam_audio::SLICE_KEYS {
+        let most = jam_audio::SLICE_KEYS - 1;
         return Err(Error::BadParam(format!("a Slicer plays {} slices at most: keep {most} markers inside the sample, not {}", most + 1, markers.len())));
     }
     // A file that cannot be loaded again would leave the saved Slicer silent: nothing is made.
@@ -1076,7 +1071,7 @@ fn detect_tempo(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, pad) = target(s, p)?;
     let buf = audio(s, i, pad)?;
     let (from, to) = range(s, p, i, pad, buf.frames());
-    let bpm = loopcraft_dsp::tempo(&edit::cut(&buf, from, to)).ok_or_else(|| Error::BadParam("no steady beat was found: it needs a few clear hits".into()))?;
+    let bpm = jam_dsp::tempo(&edit::cut(&buf, from, to)).ok_or_else(|| Error::BadParam("no steady beat was found: it needs a few clear hits".into()))?;
     if shown(s, i, pad) {
         s.view.audio_editor.tempo = Some(bpm);
     }
@@ -1133,7 +1128,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let audio_file = |path: &PathBuf| {
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-        path.is_file() && loopcraft_audiofile::EXTENSIONS.contains(&ext.as_str())
+        path.is_file() && jam_audiofile::EXTENSIONS.contains(&ext.as_str())
     };
     let mut files: Vec<PathBuf> = std::fs::read_dir(&folder).map_err(io)?.filter_map(|e| e.ok().map(|e| e.path())).filter(audio_file).take(MAX_BATCH).collect();
     files.sort();
@@ -1195,14 +1190,14 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use loopcraft_project::{AudioProps, Channel, Plugin};
+    use jam_project::{AudioProps, Channel, Plugin};
 
     use super::*;
 
     /// A session "saved" in its own temporary folder, with a sampler channel playing a stereo
     /// sample of a thousand frames that is no file.
     fn session(name: &str) -> (Session, std::path::PathBuf, usize) {
-        let dir = std::env::temp_dir().join(format!("loopcraft-audioedit-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-audioedit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() };
         let wave = |phase: f32| (0..1000).map(|i| (i as f32 * 0.05 + phase).sin() * 0.25).collect();
@@ -1226,7 +1221,7 @@ mod tests {
         assert_eq!((out["path"].as_str(), out["frames"].as_u64(), sample(&s, i)), (first.to_str(), Some(1000), first.to_str().unwrap()));
         assert_eq!(s.history().0, ["Edit audio"]);
         // The file holds what plays, and what plays is the edit.
-        let disk = loopcraft_audiofile::decode(std::fs::read(&first).unwrap(), Some("wav")).unwrap();
+        let disk = jam_audiofile::decode(std::fs::read(&first).unwrap(), Some("wav")).unwrap();
         let playing = s.sample(sample(&s, i)).unwrap().clone();
         assert_eq!((disk.frames(), disk.channels.len(), disk.sample_rate), (1000, 2, 8000));
         assert!(disk.channels.iter().flatten().zip(playing.channels.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6));
@@ -1352,7 +1347,7 @@ mod tests {
         let (_, len, offset, audio) = set(json!({"stretch": 1, "transpose": 99, "fine": -7, "curve_in": "equalPower", "curve_out": "sCurve"}));
         // (Each change rounds where the clip starts in its sample to a tick: here 10 has become 11.)
         assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (100, 11, 1.0, 24.0, -7.0));
-        assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
+        assert_eq!((audio.curve_in, audio.curve_out), (jam_project::FadeCurve::EqualPower, jam_project::FadeCurve::SCurve));
         // Left-edge stretch (`anchor_end`) keeps the end fixed while moving start, and `resample` toggles cleanly.
         let end = start + len;
         let (anchored_start, anchored_len, _, audio) = set(json!({"len": 150, "anchor_end": true, "resample": true}));
@@ -1365,12 +1360,12 @@ mod tests {
 
     #[test]
     fn a_clip_raised_an_octave_keeps_its_length_after_reopening() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-keep-length-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-keep-length-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sample = dir.join("tone.wav");
         let tone =
             AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| (i as f32 * 220.0 * std::f32::consts::TAU / 8000.0).sin() * 0.5).collect()] };
-        std::fs::write(&sample, loopcraft_audiofile::encode_wav(&tone, loopcraft_audiofile::WavFormat::Float32)).unwrap();
+        std::fs::write(&sample, jam_audiofile::encode_wav(&tone, jam_audiofile::WavFormat::Float32)).unwrap();
         let mut s = Session::default();
         s.execute("transport.tempo", &json!({"bpm": 60})).unwrap();
         let channel = s.execute("file.importSample", &json!({"path": sample})).unwrap()["channel"].clone();
@@ -1392,8 +1387,7 @@ mod tests {
         let mut reopened = Session::default();
         assert_eq!(reopened.execute("file.open", &json!({"path": path})).unwrap()["warnings"], json!([]));
         assert!(reopened.project.clips[0].audio.keep_length && !reopened.project.clips[1].audio.keep_length);
-        let out =
-            loopcraft_audio::render_offline(reopened.project.clone(), reopened.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
+        let out = jam_audio::render_offline(reopened.project.clone(), reopened.bank(), 8000, jam_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
         let heard = |part: &[f32]| {
             let end = part.iter().rposition(|x| x.abs() > 0.05).map_or(0, |i| i + 1);
             let middle = &part[end / 4..end * 3 / 4];
@@ -1434,7 +1428,7 @@ mod tests {
         }
         assert_eq!(s.project.clips[0].audio, AudioProps::default());
         // A project from before clips had properties loads with none.
-        let old: loopcraft_project::Clip = serde_json::from_str(r#"{"track": 0, "start": 0, "len": 96, "source": {"type": "audio", "channel": 1}}"#).unwrap();
+        let old: jam_project::Clip = serde_json::from_str(r#"{"track": 0, "start": 0, "len": 96, "source": {"type": "audio", "channel": 1}}"#).unwrap();
         assert_eq!(old.audio, AudioProps::default());
     }
 }

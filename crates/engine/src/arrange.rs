@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, Project, Tick, Track, TrackGroup, settle_groups};
+use jam_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, Project, Tick, Track, TrackGroup, settle_groups};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ fn relocate(then: &Project, now: &Project, source: &ClipSource) -> Option<ClipSo
     })
 }
 
-pub use loopcraft_project::MAX_TRACKS;
+pub use jam_project::MAX_TRACKS;
 const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 
 pub(crate) const SNAP_PARAMS: &str = "snap (auto|step|halfbeat|beat|bar|none, or null for Main)";
@@ -1113,10 +1113,10 @@ fn sort_channels(s: &mut Session, p: &Value) -> Result<Value> {
 fn fill_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let every = need(p, "every")?.clamp(1.0, 64.0) as u32;
     let offset = num(p, "offset").unwrap_or(0.0).clamp(0.0, 63.0) as u32;
-    let steps = s.project.bar_ticks() / loopcraft_project::STEP;
+    let steps = s.project.bar_ticks() / jam_project::STEP;
     let notes = notes_mut(s, p)?;
-    notes.retain(|n| n.start >= steps * loopcraft_project::STEP);
-    notes.extend((offset..steps).step_by(every as usize).map(|step| loopcraft_project::Note { start: step * loopcraft_project::STEP, ..Default::default() }));
+    notes.retain(|n| n.start >= steps * jam_project::STEP);
+    notes.extend((offset..steps).step_by(every as usize).map(|step| jam_project::Note { start: step * jam_project::STEP, ..Default::default() }));
     Ok(json!({"steps": (offset..steps).step_by(every as usize).count()}))
 }
 
@@ -1243,9 +1243,9 @@ mod tests {
 
     #[test]
     fn a_clip_sliced_inside_a_note_plays_the_rest_of_it_only_when_asked() {
-        use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
-        use loopcraft_project::PPQ;
-        let dir = std::env::temp_dir().join(format!("loopcraft-cut-notes-{}", std::process::id()));
+        use jam_audio::{PlayMode, render_span, ticks_to_secs};
+        use jam_project::PPQ;
+        let dir = std::env::temp_dir().join(format!("jam-cut-notes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("song.loopproj");
         let mut s = Session::default();
@@ -1274,7 +1274,7 @@ mod tests {
 
         // The clip is audible at the boundary, but was muted when its note was due.
         run(&mut s, "playlist.muteClips", json!({"clips": [0], "muted": true}));
-        let mut live = loopcraft_audio::Renderer::new(s.project.clone(), s.bank(), 8000.0);
+        let mut live = jam_audio::Renderer::new(s.project.clone(), s.bank(), 8000.0);
         live.mode = PlayMode::Song;
         live.play();
         let mut before = vec![0.0; 2 * (beat / 2)];
@@ -1313,8 +1313,8 @@ mod tests {
 
     #[test]
     fn slicing_a_playing_clip_keeps_the_original_voice() {
-        use loopcraft_audio::{PlayMode, Renderer, ticks_to_secs};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, Renderer, ticks_to_secs};
+        use jam_project::PPQ;
         let mut s = Session::default();
         let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
         run(&mut s, "note.add", json!({"channel": ch, "key": 60, "start": 0, "len": 2 * PPQ}));
@@ -1358,7 +1358,7 @@ mod tests {
         assert!(actual == expected, "moving the track keeps the voice");
 
         // A fresh render of the surviving piece alone still plays the remaining beat.
-        let rest = loopcraft_audio::render_span(s.project.clone(), s.bank(), 8000, PlayMode::Song, Some((PPQ, 2 * PPQ)), 0.0).0;
+        let rest = jam_audio::render_span(s.project.clone(), s.bank(), 8000, PlayMode::Song, Some((PPQ, 2 * PPQ)), 0.0).0;
         assert!(rest.channels[0][7 * beat / 8..beat].iter().any(|v| v.abs() > 0.01));
 
         // A copy stacked over a placement that plays on past its start sounds a note of its own.
@@ -1377,8 +1377,8 @@ mod tests {
 
     #[test]
     fn a_sliced_copy_on_another_track_starts_its_own_note() {
-        use loopcraft_audio::{PlayMode, render_span};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, render_span};
+        use jam_project::PPQ;
         let mut s = Session::default();
         let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
         run(&mut s, "note.add", json!({"channel": ch, "key": 60, "start": 0, "len": 2 * PPQ}));
@@ -1396,9 +1396,9 @@ mod tests {
 
         // Unmuted after its missed onset, before the cut: the first clip is still on its track,
         // so its voice stays with it and the right piece starts its own, as if never unmuted.
-        let beat = (loopcraft_audio::ticks_to_secs(&s.project, PPQ) * 8000.0) as usize;
+        let beat = (jam_audio::ticks_to_secs(&s.project, PPQ) * 8000.0) as usize;
         let start = |s: &Session| {
-            let mut r = loopcraft_audio::Renderer::new(s.project.clone(), s.bank(), 8000.0);
+            let mut r = jam_audio::Renderer::new(s.project.clone(), s.bank(), 8000.0);
             r.mode = PlayMode::Song;
             r.play();
             r.render(&mut vec![0.0; 2 * (beat / 2)]);
@@ -1420,8 +1420,8 @@ mod tests {
 
     #[test]
     fn a_muted_copy_stacked_over_a_sliced_clip_keeps_the_held_voice() {
-        use loopcraft_audio::{PlayMode, Renderer, ticks_to_secs};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, Renderer, ticks_to_secs};
+        use jam_project::PPQ;
         let mut s = Session::default();
         let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
         run(&mut s, "note.add", json!({"channel": ch, "key": 60, "start": 0, "len": 2 * PPQ}));
@@ -1455,8 +1455,8 @@ mod tests {
 
     #[test]
     fn moving_a_track_past_a_muted_copy_keeps_the_held_voice() {
-        use loopcraft_audio::{PlayMode, Renderer, ticks_to_secs};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, Renderer, ticks_to_secs};
+        use jam_project::PPQ;
         let mut s = Session::default();
         let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
         run(&mut s, "note.add", json!({"channel": ch, "key": 60, "start": 0, "len": 2 * PPQ}));
@@ -1489,8 +1489,8 @@ mod tests {
 
     #[test]
     fn dense_layered_clip_notes_use_preallocated_continuations() {
-        use loopcraft_audio::{PlayMode, Renderer};
-        use loopcraft_project::{Note, PPQ};
+        use jam_audio::{PlayMode, Renderer};
+        use jam_project::{Note, PPQ};
         let mut s = Session::default();
         let mut synth = || run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].as_u64().unwrap() as usize;
         let (parent, child) = (synth(), synth());
@@ -1516,8 +1516,8 @@ mod tests {
 
     #[test]
     fn adjacent_slices_in_one_block_carry_the_scheduled_note_in_time_order() {
-        use loopcraft_audio::{PlayMode, render_span};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, render_span};
+        use jam_project::PPQ;
         let mut s = Session::default();
         let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
         run(&mut s, "note.add", json!({"channel": ch, "start": 0, "key": 60, "len": PPQ}));
@@ -1538,8 +1538,8 @@ mod tests {
 
     #[test]
     fn sliced_layers_end_at_each_instruments_note_off() {
-        use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, render_span, ticks_to_secs};
+        use jam_project::PPQ;
         let mut s = Session::default();
         let mut synth = || run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].as_u64().unwrap() as usize;
         let (parent, child) = (synth(), synth());
@@ -1568,8 +1568,8 @@ mod tests {
 
     #[test]
     fn sliced_arpeggio_uses_only_the_keys_still_held() {
-        use loopcraft_audio::{PlayMode, render_span};
-        use loopcraft_project::PPQ;
+        use jam_audio::{PlayMode, render_span};
+        use jam_project::PPQ;
         let render = |keys: &[(u8, u32)]| {
             let mut s = Session::default();
             let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
@@ -1716,7 +1716,7 @@ mod tests {
 
         // A time selection spaces the copies by its length, wherever it lies: a one-bar clip at
         // bar 3 with four bars selected repeats at bars 7 and 11.
-        let bar = 4 * loopcraft_project::PPQ;
+        let bar = 4 * jam_project::PPQ;
         let at = s.project.clips.len();
         let fill = Clip { start: 2 * bar, len: bar, group: 0, ..s.project.clips[0].clone() };
         s.edit().clips.push(fill);
@@ -2213,7 +2213,7 @@ mod tests {
         assert!(s.execute("playlist.insertTrack", &json!({"track": 0})).is_err(), "the playlist is full");
         // A project saved before tracks had heights loads with normal ones.
         let old: Track = serde_json::from_str(r#"{"name": "Old", "muted": true}"#).unwrap();
-        assert_eq!((old.height, old.muted), (loopcraft_project::TRACK_H, true));
+        assert_eq!((old.height, old.muted), (jam_project::TRACK_H, true));
     }
 
     #[test]
@@ -2246,7 +2246,7 @@ mod tests {
         let mut expected = before.clips.clone();
         expected[1].source = ClipSource::Pattern { index: 1 };
         assert_eq!(s.project.clips, expected);
-        let song = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0);
+        let song = jam_audio::render_offline(s.project.clone(), s.bank(), 8000, jam_audio::PlayMode::Song, 0.0);
         assert!(song.peak() > 0.1, "only the second bar of the replacement has a note");
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project, before);
@@ -2328,7 +2328,7 @@ mod tests {
 
     #[test]
     fn a_unique_copy_of_a_shared_trimmed_clip_lands_with_its_own_pattern() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-unique-copy-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-unique-copy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("song.loopproj");
         let mut s = Session::default();
@@ -2375,10 +2375,10 @@ mod tests {
 
     #[test]
     fn an_audio_clip_gets_its_own_channel_on_the_same_file() {
-        use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
-        use loopcraft_audiofile::{WavFormat, encode_wav};
-        use loopcraft_dsp::AudioBuffer;
-        let dir = std::env::temp_dir().join(format!("loopcraft-unique-{}", std::process::id()));
+        use jam_audio::{PlayMode, render_offline, ticks_to_secs};
+        use jam_audiofile::{WavFormat, encode_wav};
+        use jam_dsp::AudioBuffer;
+        let dir = std::env::temp_dir().join(format!("jam-unique-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("loop.wav");
         let path = dir.join("song.loopproj");
@@ -2475,7 +2475,7 @@ mod tests {
         assert_eq!(plain(&s), marked);
 
         // Saved and opened again, the arrangement in front keeps them.
-        let dir = std::env::temp_dir().join(format!("loopcraft-mark-time-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jam-mark-time-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("song.loopproj");
         run(&mut s, "file.saveAs", json!({"path": path}));
@@ -2670,7 +2670,7 @@ mod tests {
 
     #[test]
     fn sorting_the_rack_reorders_rows_and_nothing_else() {
-        use loopcraft_audio::{Offline, PlayMode};
+        use jam_audio::{Offline, PlayMode};
         let mut s = Session::default();
         for (i, (name, insert)) in [("Kick", 3), ("hats", 1), ("Bass", 2), ("Kick", 1)].into_iter().enumerate() {
             run(&mut s, "channel.set", json!({"channel": i, "name": name, "insert": insert}));
@@ -2853,7 +2853,7 @@ mod tests {
         run(&mut s, "channel.step", json!({"channel": 0, "step": 0}));
         run(&mut s, "playlist.addClip", json!({"track": 2, "start": 0}));
         run(&mut s, "playlist.groupTracks", json!({"from": 1, "to": 2}));
-        let peak = |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), 22050, loopcraft_audio::PlayMode::Song, 0.2).peak();
+        let peak = |s: &Session| jam_audio::render_offline(s.project.clone(), s.bank(), 22050, jam_audio::PlayMode::Song, 0.2).peak();
         assert!(peak(&s) > 0.1);
         run(&mut s, "playlist.trackGroup", json!({"group": 1, "folded": true}));
         assert!(peak(&s) > 0.1, "a folded group still plays");

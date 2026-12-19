@@ -1,11 +1,11 @@
 [package]
 name = "xtask"
-description = "LoopCraft developer tasks: ci, layers, assets, wasm"
+description = "jaM. developer tasks: ci, layers, assets, wasm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-loopcraft-engine = { workspace = true }
-loopcraft-project = { workspace = true }
+jam-engine = { workspace = true }
+jam-project = { workspace = true }

@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use loopcraft_project::{BEAT_UNITS, Project};
+use jam_project::{BEAT_UNITS, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -127,7 +127,7 @@ impl Snap {
     /// The ticks between its lines, where `auto` is the editor's own grid and `beat` and `bar` the
     /// signature's in force.
     pub fn cell(self, auto: u32, beat: u32, bar: u32) -> u32 {
-        let step = loopcraft_project::STEP;
+        let step = jam_project::STEP;
         match self {
             Snap::Auto => auto,
             Snap::SixthStep => (step / 6).max(1),
@@ -259,7 +259,7 @@ fn used(project: &Project, generators: bool) -> Vec<Value> {
     if generators {
         project.channels.iter().enumerate().map(|(i, ch)| json!({"channel": i, "name": ch.name, "kind": ch.plugin.kind.id()})).collect()
     } else {
-        let slots = |i: usize, insert: &loopcraft_project::Insert| -> Vec<Value> {
+        let slots = |i: usize, insert: &jam_project::Insert| -> Vec<Value> {
             insert.effects.iter().enumerate().map(|(slot, fx)| json!({"insert": i, "slot": slot, "kind": fx.plugin.kind.id(), "enabled": fx.enabled})).collect()
         };
         project.mixer.iter().enumerate().flat_map(|(i, insert)| slots(i, insert)).collect()

@@ -3,9 +3,9 @@
 // ending the process. 0 when the body returned normally.
 #include <windows.h>
 
-typedef void (*loopcraft_body)(void *context);
+typedef void (*jam_body)(void *context);
 
-unsigned long loopcraft_guarded(loopcraft_body body, void *context) {
+unsigned long jam_guarded(jam_body body, void *context) {
     __try {
         body(context);
         return 0;

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=jaM.
+GenericName=Music Workstation
+Comment=Make beats, patterns and songs
+Exec=jam %f
+TryExec=jam
+Icon=com.prism.jam
+Terminal=false
+StartupNotify=true
+StartupWMClass=com.prism.jam
+Categories=AudioVideo;Audio;Music;Sequencer;Midi;
+Keywords=music;beat;daw;sequencer;piano roll;synth;drums;mixer;midi;loop;
+MimeType=application/x-jam;

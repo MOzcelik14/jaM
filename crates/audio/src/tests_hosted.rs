@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use hosted::{Loader, Plugin as Hosted, Touch, Transport};
-use loopcraft_project::{EffectSlot, Hosted as Entry, Note as Placed, Plugin};
+use jam_project::{EffectSlot, Hosted as Entry, Note as Placed, Plugin};
 
 /// The stand-in instrument: the keys it holds, each with its level.
 struct Held(Vec<(u8, f32)>);
@@ -236,7 +236,7 @@ fn touches_played_live_reach_a_hosted_instrument_once_and_before_the_notes_they_
 
 #[test]
 fn hosted_plugins_are_told_the_tempo_the_signature_and_where_the_song_is() {
-    use loopcraft_project::{Clip, Marker};
+    use jam_project::{Clip, Marker};
     // A song of four bars at 90 BPM, two of 4/4 then two of 3/4; a clock for an instrument and
     // one for an effect on the master.
     let mut p = Project { tempo: 90.0, ..project() };
@@ -296,7 +296,7 @@ fn hosted_plugins_are_told_the_tempo_the_signature_and_where_the_song_is() {
 
 #[test]
 fn the_time_a_hosted_plugin_is_told_runs_on_through_a_tempo_change() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
     // 120 BPM for two bars, then a tempo clip holds 60 BPM for two more.
     let mut p = project();
     p.channels[0].plugin = Plugin::of_hosted(entry("clock", 62), true);
@@ -325,7 +325,7 @@ fn the_time_a_hosted_plugin_is_told_runs_on_through_a_tempo_change() {
 
 #[test]
 fn a_hosted_plugin_is_told_the_loop_region_playback_goes_round() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
     // 120 BPM for two bars, then 60: a loop over the third bar starts 4 s in and ends 8 s in.
     let mut p = project();
     p.channels[0].plugin = Plugin::of_hosted(entry("clock", 90), true);
@@ -387,7 +387,7 @@ fn a_hosted_plugin_is_told_every_frame_played_from_a_seek_half_way_between_two()
 
 /// A song of four bars at 120 BPM whose one channel is the stand-in [`Clock`] with `uid`.
 fn clocked_song(uid: u64, rate: f32) -> Renderer {
-    use loopcraft_project::Clip;
+    use jam_project::Clip;
     let mut p = project();
     p.channels[0].plugin = Plugin::of_hosted(entry("clock", uid), true);
     let source = ClipSource::Pattern { index: 0 };
@@ -581,7 +581,7 @@ fn a_pause_marker_keeps_the_time_a_hosted_plugin_is_told() {
     // A pause marker at tick 770, which falls between two frames, just past quarter 8 (four
     // seconds in at 120 BPM); the tempo drops to 60 on the way, which would put it at eight.
     let mut r = clocked_song(70, 8000.0);
-    let pause = loopcraft_project::Marker { tick: 770, kind: MarkerKind::Pause, ..Default::default() };
+    let pause = jam_project::Marker { tick: 770, kind: MarkerKind::Pause, ..Default::default() };
     r.set_project(Arc::new(Project { markers: vec![pause], ..(*r.project).clone() }));
     r.play();
     let mut out = vec![0.0; 2 * 256];
@@ -613,7 +613,7 @@ fn a_pause_marker_keeps_the_time_a_hosted_plugin_is_told() {
 
 #[test]
 fn a_hosted_plugin_is_told_the_tempo_where_a_loop_wraps_to() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
     // A 60 BPM tempo clip from quarter 4 on, the loop the first eight quarters: the stored 120 BPM
     // plays where the loop starts.
     let mut r = clocked_song(71, 8000.0);
@@ -639,7 +639,7 @@ fn a_hosted_plugin_is_told_the_tempo_where_a_loop_wraps_to() {
 
 /// [`clocked_song`] with a 60 BPM tempo clip over quarters `from..to`; the stored tempo is 120.
 fn clocked_song_at_sixty(uid: u64, (from, to): (u32, u32)) -> Renderer {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
     let mut r = clocked_song(uid, 8000.0);
     let mut p = (*r.project).clone();
     let sixty = (60.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
@@ -681,8 +681,8 @@ fn a_jump_that_waits_for_its_bar_lands_at_the_tempo_where_it_lands() {
     // Under a 60 BPM clip over the first two bars, a jump marker on beat 3 waits for the bar line
     // (quarter 4) and goes on to quarter 12, where the stored 120 BPM plays.
     let mut r = clocked_song_at_sixty(73, (0, 8));
-    let jump = loopcraft_project::Marker { tick: 2 * PPQ, kind: MarkerKind::Jump, to: 12 * PPQ, ..Default::default() };
-    r.set_project(Arc::new(Project { markers: vec![jump], jumps: loopcraft_project::perform::Quantize::Bar, ..(*r.project).clone() }));
+    let jump = jam_project::Marker { tick: 2 * PPQ, kind: MarkerKind::Jump, to: 12 * PPQ, ..Default::default() };
+    r.set_project(Arc::new(Project { markers: vec![jump], jumps: jam_project::perform::Quantize::Bar, ..(*r.project).clone() }));
     // From a tick in, so that the bar line falls inside a block (83.3 frames before 32000).
     r.seek(1.0);
     r.play();
@@ -703,7 +703,7 @@ fn a_jump_that_waits_for_its_bar_lands_at_the_tempo_where_it_lands() {
 
 #[test]
 fn a_tempo_map_of_a_dense_curve_is_made_in_a_moment() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    use jam_project::{AutoPoint, AutomationClip, Clip};
     // A tempo clip of 200 000 points: read from its first point at each, its map would take
     // hours; found by halving, a moment.
     let mut p = project();
@@ -719,7 +719,7 @@ fn a_tempo_map_of_a_dense_curve_is_made_in_a_moment() {
 
 #[test]
 fn staging_keeps_the_tempo_map_until_the_tempo_changes() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    use jam_project::{AutoPoint, AutomationClip, Clip};
     let mut p = project();
     p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, 0.5), AutoPoint::at(PPQ, 0.25)], ..AutomationClip::default() });
     p.clips.push(Clip {
@@ -758,7 +758,7 @@ fn staging_keeps_the_tempo_map_until_the_tempo_changes() {
 
 #[test]
 fn the_time_a_hosted_plugin_is_told_never_runs_back_under_a_pulsing_tempo() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, CurveMode, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, CurveMode, TEMPO_RANGE};
     // A tempo that pulses between 60 and 120 BPM in two steps over 36 ticks, played from tick 17.
     let mut p = project();
     p.channels[0].plugin = Plugin::of_hosted(entry("clock", 65), true);
@@ -794,7 +794,7 @@ fn a_loop_that_wraps_many_times_a_block_tells_each_part_where_it_is_in_the_loop(
     let mut p = Project { tempo: 522.0, ..project() };
     p.channels[0].plugin = Plugin::of_hosted(entry("clock", 66), true);
     let pattern = ClipSource::Pattern { index: 0 };
-    p.clips.push(loopcraft_project::Clip { track: 0, start: 0, len: 4 * PPQ, offset: 0, source: pattern, muted: false, group: 0, audio: Default::default() });
+    p.clips.push(jam_project::Clip { track: 0, start: 0, len: 4 * PPQ, offset: 0, source: pattern, muted: false, group: 0, audio: Default::default() });
     let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 48000.0);
     r.mode = PlayMode::Song;
     r.set_loop(Some((PPQ, PPQ + 1)));
@@ -819,7 +819,7 @@ fn hosted_plugins_are_told_where_each_part_of_a_block_actually_starts() {
     p.channels[0].plugin = Plugin::of_hosted(entry("clock", 63), true);
     p.mixer[0].effects.push(EffectSlot { plugin: Plugin::of_hosted(entry("clock", 64), false), ..EffectSlot::default() });
     let pattern = ClipSource::Pattern { index: 0 };
-    p.clips.push(loopcraft_project::Clip { track: 0, start: 0, len: 4 * PPQ, offset: 0, source: pattern, muted: false, group: 0, audio: Default::default() });
+    p.clips.push(jam_project::Clip { track: 0, start: 0, len: 4 * PPQ, offset: 0, source: pattern, muted: false, group: 0, audio: Default::default() });
     let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 8000.0);
     r.mode = PlayMode::Song;
     r.set_loop(Some((0, PPQ)));
@@ -854,7 +854,7 @@ fn hosted_plugins_are_told_where_each_part_of_a_block_actually_starts() {
 
 #[test]
 fn an_export_tells_hosted_plugins_the_song_stopped_from_its_last_frame_at_the_tempo_it_ended_at() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
     // A bar held at 60 BPM by a tempo clip (the project is at 120; past the bar the clip has run
     // out): four seconds. At 8 kHz that is 32000 frames, which ends 256 frames into the 32nd block
     // of 1024 an export renders in; at 8192 Hz it is 32768, which ends with the 32nd.
@@ -904,7 +904,7 @@ fn an_export_tells_hosted_plugins_the_song_stopped_from_its_last_frame_at_the_te
 
 #[test]
 fn a_file_export_tells_hosted_plugins_the_tempo_its_last_block_played_at_through_the_tail() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
+    use jam_project::{AutoPoint, AutomationClip, Clip, TEMPO_RANGE};
     // A bar at 125 BPM whose tempo rises to 250 over its last ticks but one (382 to 383). At 48 kHz
     // its last block starts before the rise and ends a hair short of the bar's end, where the
     // export stops it: the tempo there is 250, but what was last played at is 125.
@@ -1008,7 +1008,7 @@ fn a_held_note_ends_with_its_note_off_and_the_copies_survive_a_new_build() {
 
 #[test]
 fn a_key_let_go_while_its_instrument_was_busy_leaves_no_note_held() {
-    use loopcraft_project::envelope_controller as ev;
+    use jam_project::envelope_controller as ev;
     // The stand-in instrument and an Envelope Controller that follows its notes.
     let mut p = project();
     let mut envelope = Plugin::new(PluginKind::EnvelopeController);
@@ -1058,7 +1058,7 @@ fn a_key_let_go_while_its_instrument_was_busy_leaves_no_note_held() {
 /// [`project`] with an Envelope Controller on mixer track 3 that follows every note within
 /// milliseconds, and its level after the last block.
 fn enveloped() -> (Project, fn(&Renderer) -> f32) {
-    use loopcraft_project::envelope_controller as ev;
+    use jam_project::envelope_controller as ev;
     let mut p = project();
     let mut envelope = Plugin::new(PluginKind::EnvelopeController);
     for (param, value) in [(ev::ATTACK, 1.0), (ev::DECAY, 1.0), (ev::SUSTAIN, 1.0), (ev::RELEASE, 5.0)] {
@@ -1106,16 +1106,16 @@ fn a_hosted_note_and_its_controller_let_go_together_whatever_the_tempo_does() {
 
 #[test]
 fn a_hosted_note_and_its_controller_let_go_where_a_launched_clip_is_cut() {
-    use loopcraft_project::perform::{LaunchMode, Quantize};
+    use jam_project::perform::{LaunchMode, Quantize};
     let (mut p, level) = enveloped();
     let id = p.channels[0].id;
     p.patterns[0].notes.insert(id, vec![Placed { start: 0, len: 3 * PPQ, vel: 1.0, ..Placed::default() }]);
-    p.clips = vec![loopcraft_project::Clip {
+    p.clips = vec![jam_project::Clip {
         track: 0,
         start: 0,
         len: 4 * PPQ,
         offset: 0,
-        source: loopcraft_project::ClipSource::Pattern { index: 0 },
+        source: jam_project::ClipSource::Pattern { index: 0 },
         muted: false,
         group: 0,
         audio: Default::default(),
@@ -1138,16 +1138,16 @@ fn a_hosted_note_and_its_controller_let_go_where_a_launched_clip_is_cut() {
 
 #[test]
 fn a_clip_cut_while_its_instrument_is_busy_leaves_no_note_held() {
-    use loopcraft_project::perform::{LaunchMode, Quantize};
+    use jam_project::perform::{LaunchMode, Quantize};
     let (mut p, level) = enveloped();
     let id = p.channels[0].id;
     p.patterns[0].notes.insert(id, vec![Placed { start: 0, len: 3 * PPQ, vel: 1.0, ..Placed::default() }]);
-    p.clips = vec![loopcraft_project::Clip {
+    p.clips = vec![jam_project::Clip {
         track: 0,
         start: 0,
         len: 4 * PPQ,
         offset: 0,
-        source: loopcraft_project::ClipSource::Pattern { index: 0 },
+        source: jam_project::ClipSource::Pattern { index: 0 },
         muted: false,
         group: 0,
         audio: Default::default(),
@@ -1177,7 +1177,7 @@ fn a_clip_cut_while_its_instrument_is_busy_leaves_no_note_held() {
 
 #[test]
 fn a_plugin_that_reports_a_delay_is_made_up_for_on_the_paths_beside_it() {
-    use loopcraft_project::Channel;
+    use jam_project::Channel;
     let mut p = project();
     // Two copies of the instrument, a note each at 0.25 s: one through the late effect on track 1,
     // one straight through track 2.
@@ -1197,7 +1197,7 @@ fn a_plugin_that_reports_a_delay_is_made_up_for_on_the_paths_beside_it() {
 
 #[test]
 fn a_curve_on_an_installed_plugins_parameter_reaches_the_plugin_as_each_block_starts() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    use jam_project::{AutoPoint, AutomationClip, Clip};
     let mut p = project();
     p.channels[0].plugin = Plugin::of_hosted(entry("knobs", 130), true);
     p.mixer[0].effects.push(EffectSlot { plugin: Plugin::of_hosted(entry("knobs", 131), false), ..EffectSlot::default() });
@@ -1245,7 +1245,7 @@ fn a_curve_on_an_installed_plugins_parameter_reaches_the_plugin_as_each_block_st
 
 #[test]
 fn an_installed_effect_switched_off_under_a_curve_is_not_left_holding_its_values() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    use jam_project::{AutoPoint, AutomationClip, Clip};
     let mut p = project();
     p.mixer[0].effects.push(EffectSlot { plugin: Plugin::of_hosted(entry("knobs", 132), false), enabled: false, ..EffectSlot::default() });
     // A beat-long curve: half a second, 4000 frames.
@@ -1284,7 +1284,7 @@ fn an_installed_effect_switched_off_under_a_curve_is_not_left_holding_its_values
 
 #[test]
 fn a_curve_meant_for_a_plugin_not_loaded_yet_never_reaches_the_one_it_replaces_under_its_uid() {
-    use loopcraft_project::{AutoPoint, AutomationClip, Clip};
+    use jam_project::{AutoPoint, AutomationClip, Clip};
     let mut p = project();
     p.channels[0].plugin = Plugin::of_hosted(entry("knobs", 133), true);
     let channel = p.channels[0].id;

@@ -1,7 +1,7 @@
 //! Optional build input: with `CRAFT_FONTS_DIR=<absolute path to a storytold/craft-fonts checkout>`,
 //! embed its sans faces as fallbacks behind Roboto Condensed, so names typed in other scripts
 //! (Japanese, Chinese, Korean, Arabic, Hebrew, Thai, Devanagari, Georgian, symbols) are drawn
-//! instead of boxes. Unset, the table is empty and LoopCraft uses its own font alone. craft-fonts is
+//! instead of boxes. Unset, the table is empty and jaM. uses its own font alone. craft-fonts is
 //! never a Cargo dependency (craftrules standards/fonts.md); release builds set
 //! `CRAFT_FONTS_REQUIRED=1`. The web build embeds none: it has a size budget.
 

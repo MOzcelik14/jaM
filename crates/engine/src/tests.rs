@@ -1,5 +1,5 @@
 use super::*;
-use loopcraft_project::{ClipSource, Note, STEP};
+use jam_project::{ClipSource, Note, STEP};
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
@@ -271,7 +271,7 @@ fn mixer_effects_and_plugin_params() {
 
 #[test]
 fn save_open_export_round_trip() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-engine-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-engine-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
     run(&mut s, "file.openDemo", json!({}));
@@ -291,7 +291,7 @@ fn save_open_export_round_trip() {
     let wav = dir.join("pattern.wav");
     let out = run(&mut s, "file.export", json!({"path": wav.to_str().unwrap(), "mode": "pattern", "bits": 16, "sample_rate": 22050, "tail": 0.5}));
     assert!(out["peak"].as_f64().unwrap() > 0.05);
-    let audio = loopcraft_audiofile::decode(std::fs::read(&wav).unwrap(), Some("wav")).unwrap();
+    let audio = jam_audiofile::decode(std::fs::read(&wav).unwrap(), Some("wav")).unwrap();
     assert_eq!(audio.frames() as u64, out["frames"].as_u64().unwrap());
 
     // The exported file is a sample the sampler can load back and place as an audio clip.
@@ -307,7 +307,7 @@ fn save_open_export_round_trip() {
 
 #[test]
 fn a_portamento_note_keeps_its_flag_through_save_and_open() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-engine-porta-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-engine-porta-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
     run(&mut s, "note.add", json!({"start": 0, "key": 57, "len": 48}));
@@ -333,7 +333,7 @@ fn demo_song_renders_music() {
     let mut s = Session::default();
     run(&mut s, "file.openDemo", json!({}));
     assert_eq!(s.project.song_len(), 16 * 384);
-    let audio = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 22050, PlayMode::Song, 1.0);
+    let audio = jam_audio::render_offline(s.project.clone(), s.bank(), 22050, PlayMode::Song, 1.0);
     let secs = audio.frames() as f32 / 22050.0;
     assert!((30.0..33.0).contains(&secs), "{secs}");
     assert!(audio.peak() > 0.3 && audio.peak() <= 1.0);
@@ -398,14 +398,14 @@ fn pattern_reordering_keeps_clips_on_their_patterns() {
 
 #[test]
 fn midi_export_and_import_round_trip() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-midi-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-midi-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mid = dir.join("song.mid");
     let mut s = Session::default();
     run(&mut s, "file.openDemo", json!({}));
     let out = run(&mut s, "file.exportMidi", json!({"path": mid.to_str().unwrap()}));
     assert_eq!(out["tracks"], 9, "every channel with notes in the arrangement");
-    let smf = loopcraft_midi::read(&std::fs::read(&mid).unwrap()).unwrap();
+    let smf = jam_midi::read(&std::fs::read(&mid).unwrap()).unwrap();
     assert_eq!(smf.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Kick", "Clap", "Hat", "Open Hat", "Snare", "Bass", "Chords", "Lead", "Arp"]);
     let kick = &smf.tracks[0].notes;
     assert_eq!(kick[0].start, 4 * 384, "drums enter at bar 5");
@@ -426,7 +426,7 @@ fn midi_export_and_import_round_trip() {
 
 #[test]
 fn versions_revert_metronome_and_view() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-version-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-version-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
     assert!(s.execute("file.saveNewVersion", &json!({})).is_err() && s.execute("file.revert", &json!({})).is_err());
@@ -636,7 +636,7 @@ fn automation_reaches_the_tempo_and_instrument_parameters() {
 
 #[test]
 fn stems_export_one_file_per_sounding_channel() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-stems-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-stems-test-{}", std::process::id()));
     let mut s = Session::default();
     run(&mut s, "channel.step", json!({"channel": 0, "step": 0}));
     run(&mut s, "channel.step", json!({"channel": 2, "step": 4}));
@@ -666,14 +666,14 @@ fn history_is_labelled_and_can_be_walked() {
     assert_eq!(s.project.patterns.len(), 2);
 }
 
-/// The SoundFont writer of `loopcraft-audiofile`'s tests, to load a real file through a session.
+/// The SoundFont writer of `jam-audiofile`'s tests, to load a real file through a session.
 #[path = "../../audiofile/src/sf2_fixture.rs"]
 mod sf2_fixture;
 
 #[test]
 fn a_soundfont_file_loads_and_plays_its_zones_in_tune() {
     use sf2_fixture::{Sample, build, range};
-    let dir = std::env::temp_dir().join(format!("loopcraft-sf2-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jam-sf2-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
     // Two key zones at 44.1 kHz: one cycle of 100 Hz, looped, recorded at key 60 and played up to
@@ -706,7 +706,7 @@ fn a_soundfont_file_loads_and_plays_its_zones_in_tune() {
     for (beat, key) in [(0, 60), (2, 48), (4, 72), (6, 84)] {
         run(&mut s, "note.add", json!({"start": beat * 96, "len": 96, "key": key}));
     }
-    let audio = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Pattern(0), 0.0);
+    let audio = jam_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Pattern(0), 0.0);
     let span = |from: f64, to: f64| &audio.channels[0][(from * 44100.0) as usize..(to * 44100.0) as usize];
     let cycles = |from: f64| span(from, from + 0.2).windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
     for (from, hz) in [(0.1, 100), (1.1, 50), (2.1, 300), (3.02, 600)] {

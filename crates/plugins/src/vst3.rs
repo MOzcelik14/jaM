@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use loopcraft_audio::hosted::{Change, Note, Param, Plugin as Played, Saver, Touch, Transport};
+use jam_audio::hosted::{Change, Note, Param, Plugin as Played, Saver, Touch, Transport};
 use vst3::Steinberg::Linux::{FileDescriptor, IEventHandler, IEventHandlerTrait, IRunLoop, IRunLoopTrait, ITimerHandler, ITimerHandlerTrait, TimerInterval};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Chord, Event, Event_, Event__type0, FrameRate, IAudioProcessor, IAudioProcessorTrait,
@@ -267,7 +267,7 @@ impl IHostApplicationTrait for Host {
         // SAFETY: the plugin hands room for 128 UTF-16 units.
         let Some(name) = (unsafe { name.as_mut() }) else { return kInvalidArgument };
         name.fill(0);
-        for (slot, unit) in name.iter_mut().zip("LoopCraft".encode_utf16()) {
+        for (slot, unit) in name.iter_mut().zip("jaM.".encode_utf16()) {
             *slot = unit;
         }
         kResultOk
@@ -366,7 +366,7 @@ impl IBStreamTrait for Stream {
         let n = usize::try_from(count).unwrap_or(0);
         let mut bytes = self.bytes.borrow_mut();
         let at = self.at.get().min(bytes.len());
-        if buffer.is_null() || at + n > loopcraft_project::hosted::MAX_STATE {
+        if buffer.is_null() || at + n > jam_project::hosted::MAX_STATE {
             return kInvalidArgument;
         }
         // SAFETY: the plugin hands `count` bytes at `buffer`.

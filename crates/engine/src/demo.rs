@@ -1,8 +1,8 @@
-//! The built-in demo song: sixteen bars in A minor, made only from LoopCraft's own synthesised
+//! The built-in demo song: sixteen bars in A minor, made only from jaM.'s own synthesised
 //! instruments (no samples), so it ships in every build and is original work under the project
 //! licence.
 
-use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Note, Pattern, Plugin, PluginKind, Project, Rgb, STEP, drum, osc3};
+use jam_project::{Channel, Clip, ClipSource, EffectSlot, Note, Pattern, Plugin, PluginKind, Project, Rgb, STEP, drum, osc3};
 
 pub(crate) const GREEN: Rgb = [88, 150, 118];
 pub(crate) const BLUE: Rgb = [84, 132, 178];
