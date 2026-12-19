@@ -2308,13 +2308,13 @@ impl LoopcraftApp {
     /// that names the project.
     fn project_panel(&mut self, ui: &egui::Ui, p: &egui::Painter, panel: Rect) {
         widgets::sunken(p, panel, 5.0, t::INSET());
-        let file = self.session.path.as_deref().and_then(|path| std::path::Path::new(path).file_name()).and_then(|f| f.to_str()).unwrap_or("untitled");
+        let file = self.session.path.as_deref().and_then(|path| std::path::Path::new(path).file_name()).and_then(|f| f.to_str()).unwrap_or(tr("untitled"));
         let title = &self.session.project.title;
         let text = Rect::from_min_max(panel.min + vec2(8.0, 0.0), pos2(panel.right() - 30.0, panel.bottom()));
         let clip = p.with_clip_rect(text);
         let dirty = if self.session.dirty { " •" } else { "" };
         clip.text(text.left_top() + vec2(0.0, 2.0), Align2::LEFT_TOP, format!("[{file}]{dirty}"), t::font(13.0), t::TEXT_DIM());
-        clip.text(text.left_bottom() - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, if title.is_empty() { "New project" } else { title }, t::font(14.0), t::TEXT());
+        clip.text(text.left_bottom() - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, if title.is_empty() { tr("New project") } else { title }, t::font(14.0), t::TEXT());
         let key = Rect::from_center_size(pos2(panel.right() - 15.0, panel.center().y), egui::Vec2::splat(widgets::MIN_HIT + 2.0));
         if widgets::bare_button(self, ui, "options.project", key, Icon::Settings, false, t::TEXT_DIM(), "Project settings: name the project").clicked() {
             self.invoke("options.project");
@@ -3387,7 +3387,7 @@ const SNAPS: [Snap; 13] = [
 /// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
 /// (Main). The picker and its command share an id.
 pub(crate) fn snap_picker(app: &mut LoopcraftApp, ui: &egui::Ui, id: &str, rect: Rect, local: Option<Snap>) {
-    let shown = local.map_or_else(|| format!("Main: {}", app.session.view.snap.label()), |snap| snap.label().to_string());
+    let shown = local.map_or_else(|| i18n::trf("Main: {snap}", &[("snap", &tr(app.session.view.snap.label()))]), |snap| tr(snap.label()).to_string());
     let options: Vec<&str> = std::iter::once("Main").chain(SNAPS.iter().map(|snap| snap.label())).collect();
     let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
     let hint = "Snap in this window: a grid of its own, or Main to follow the toolbar's";

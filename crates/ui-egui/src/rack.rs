@@ -343,13 +343,13 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let length = Rect::from_center_size(pos2(graph.left() - 27.0, bar.center().y), vec2(46.0, 22.0));
     let hint = "Pattern length: click for the next of auto, 1, 2, 4 and 8 bars; right-click to choose. Auto follows the notes";
     let resp = widgets::hit(app, ui, "rack.length", length, Sense::click(), hint);
-    let shown_as = if set == 0 { format!("Auto {bars}") } else { bars_label(bars) };
+    let shown_as = if set == 0 { crate::i18n::trf("Auto {bars}", &[("bars", &bars)]) } else { bars_label(bars) };
     widgets::lcd(&p, length, &shown_as, 11.0, widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&p, &resp)), Align2::CENTER_CENTER);
     // A length that is none of the steps (set by a command) goes back to auto.
     let mut wanted = resp.clicked().then(|| LENGTHS.iter().position(|len| *len == set).and_then(|at| LENGTHS.get(at + 1)).copied().unwrap_or(0));
     resp.context_menu(|ui| {
         for len in LENGTHS {
-            let label = if len == 0 { "Auto: follow the notes".to_string() } else { bars_label(len) };
+            let label = if len == 0 { crate::i18n::tr("Auto: follow the notes").to_string() } else { bars_label(len) };
             if widgets::menu_item(app, ui, "rack.length.menu", &len.to_string(), &label, len != set) {
                 wanted = Some(len);
             }

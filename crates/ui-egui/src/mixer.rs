@@ -105,8 +105,8 @@ pub(crate) fn db_reading(gain: f32) -> String {
 pub fn insert_name(session: &Session, i: usize) -> String {
     match session.project.mixer.get(i) {
         Some(ins) if !ins.name.is_empty() => ins.name.clone(),
-        _ if i == 0 => "Master".into(),
-        _ => format!("Insert {i}"),
+        _ if i == 0 => crate::i18n::tr("Master").into(),
+        _ => crate::i18n::trf("Insert {n}", &[("n", &i)]),
     }
 }
 
@@ -629,7 +629,13 @@ fn effects(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     p.line_segment([rect.left_top(), rect.left_bottom()], line(t::BORDER()));
     let head = Rect::from_min_size(rect.min + vec2(8.0, 2.0), vec2(rect.width() - 14.0, widgets::MIN_HIT));
     let (title, keys) = head.split_left_right_at_x(head.right() - 78.0);
-    widgets::label(&p, title.with_max_x(title.right() - 4.0), &format!("Mixer – {}", insert_name(&app.session, insert)), 11.0, t::TEXT());
+    widgets::label(
+        &p,
+        title.with_max_x(title.right() - 4.0),
+        &crate::i18n::trf("Mixer – {name}", &[("name", &insert_name(&app.session, insert))]),
+        11.0,
+        t::TEXT(),
+    );
     let (add, width) = keys.split_left_right_at_x(keys.left() + widgets::MIN_HIT);
     if widgets::icon_button(app, ui, "mixer.addInsert", add, Icon::Plus, false, t::TEXT(), "Add a mixer track after this one").clicked() {
         renumbered(app);
@@ -815,7 +821,7 @@ fn empty_slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, insert: usize,
     let id = format!("mixer.slot{s}");
     let resp = widgets::hit(app, ui, &id, row.intersect(clip), Sense::click(), "Empty slot: click to add an effect, or to paste the one copied");
     widgets::sunken(p, row, 2.0, if resp.hovered() { t::WINDOW() } else { t::INSET_DARK() });
-    widgets::label(p, row.with_min_x(row.left() + 24.0), &format!("Slot {}", s + 1), 11.0, t::TEXT_DIM().gamma_multiply(0.7));
+    widgets::label(p, row.with_min_x(row.left() + 24.0), &crate::i18n::trf("Slot {n}", &[("n", &(s + 1))]), 11.0, t::TEXT_DIM().gamma_multiply(0.7));
     if resp.clicked() {
         app.mixer.search.clear();
     }

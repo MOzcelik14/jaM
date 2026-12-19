@@ -513,7 +513,7 @@ impl Tree {
     /// Adds a section and says whether it is open; a search opens them all.
     fn folder(&mut self, key: &'static str, depth: usize, title: &str, tint: Color32) -> bool {
         let open = self.narrowed() || !self.closed.contains(&key);
-        self.fixed(format!("browser.folder.{key}"), depth, Glyph::Folder { open }, title, tint, Kind::Folder(key));
+        self.fixed(format!("browser.folder.{key}"), depth, Glyph::Folder { open }, crate::i18n::tr(title), tint, Kind::Folder(key));
         open
     }
 
@@ -686,7 +686,15 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
             let (undo, redo) = app.session.history();
             let done = undo.len();
             let step = |steps: i64| if steps == 0 { Kind::Note } else { run("edit.step", json!({"steps": steps})) };
-            tree.leaf("browser.history.start".into(), 2, Glyph::History, "Project as opened", t::TREE_HISTORY(), done == 0, step(-(done as i64)));
+            tree.leaf(
+                "browser.history.start".into(),
+                2,
+                Glyph::History,
+                crate::i18n::tr("Project as opened"),
+                t::TREE_HISTORY(),
+                done == 0,
+                step(-(done as i64)),
+            );
             for (i, label) in undo.iter().enumerate() {
                 tree.leaf(format!("browser.history.{i}"), 2, Glyph::History, label, t::TREE_HISTORY(), i + 1 == done, step(-((done - 1 - i) as i64)));
             }
@@ -1314,7 +1322,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     if widgets::bare_button(app, ui, "browser.back", key(33.0), widgets::Icon::Left, false, dim, "Back: to the row selected before").clicked() {
         chosen = Some("back");
     }
-    p.text(header.left_center() + vec2(52.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(14.0), t::TEXT_DIM());
+    p.text(header.left_center() + vec2(52.0, 0.0), egui::Align2::LEFT_CENTER, crate::i18n::tr("Browser"), t::display(14.0), t::TEXT_DIM());
     // The row Back went to is brought into view.
     let mut went_back = false;
     match chosen {
@@ -1382,12 +1390,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     let near = widgets::hover(&p, &resp);
     let face = if tagged { widgets::mix(t::ACCENT(), widgets::accent_light(), near) } else { widgets::mix(t::BUTTON(), t::HAIRLINE(), 0.35 * near) };
     p.rect_filled(tag_key, 3.0, face);
-    p.text(tag_key.center(), egui::Align2::CENTER_CENTER, "TAGS", font(11.0), if tagged { t::TEXT_DARK() } else { t::TEXT() });
+    p.text(tag_key.center(), egui::Align2::CENTER_CENTER, crate::i18n::tr("TAGS"), font(11.0), if tagged { t::TEXT_DARK() } else { t::TEXT() });
     let mut all: Vec<String> = library::tags().into_values().flatten().collect();
     all.sort();
     all.dedup();
     egui::Popup::menu(&resp).show(|ui| {
-        widgets::menu_header(ui, if all.is_empty() { "No tags yet: tag a row from its menu" } else { "Show what carries" });
+        widgets::menu_header(ui, crate::i18n::tr(if all.is_empty() { "No tags yet: tag a row from its menu" } else { "Show what carries" }));
         for tag in &all {
             let on = st.filter.contains(tag);
             let row = widgets::MenuRow::new(tag.as_str()).mark(widgets::Mark::Tick(on));

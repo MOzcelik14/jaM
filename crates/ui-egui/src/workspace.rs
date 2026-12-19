@@ -65,7 +65,8 @@ pub fn desk(p: &egui::Painter, rect: Rect) {
 
 /// A plugin's name as the pickers, the browser and the menus show it: a favourite carries a star.
 pub fn kind_label(kind: PluginKind) -> Cow<'static, str> {
-    if engine::is_favorite(kind) { format!("★ {}", kind.label()).into() } else { kind.label().into() }
+    let label = crate::i18n::tr(kind.label());
+    if engine::is_favorite(kind) { format!("★ {label}").into() } else { label.into() }
 }
 
 /// The egui id of a window: each has its own, since egui remembers a window's size by it.

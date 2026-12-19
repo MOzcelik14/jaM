@@ -796,11 +796,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
         let key = place(key);
         let on = switch == Some(true);
-        let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
+        let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(crate::i18n::tr(label), command));
         if let Some(on) = switch {
             widgets::access(app, ui, resp.id, |node| node.set_toggled(on.into()));
         }
-        p.text(key.center(), Align2::CENTER_CENTER, caption, font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+        p.text(key.center(), Align2::CENTER_CENTER, crate::i18n::tr(caption), font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
         }
@@ -818,7 +818,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         stretch_on,
         "Stretch mode: drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)",
     );
-    p.text(str_key.center(), Align2::CENTER_CENTER, "STR", font(10.5), if stretch_on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+    p.text(str_key.center(), Align2::CENTER_CENTER, crate::i18n::tr("STR"), font(10.5), if stretch_on { t::TEXT_DARK() } else { t::TEXT_DIM() });
     if str_resp.clicked() {
         app.playlist.stretch_mode = !app.playlist.stretch_mode;
     }
@@ -1061,7 +1061,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let (arm_at, lock_at) = (led_at - vec2(18.0, 0.0), led_at - vec2(34.0, 0.0));
         let name_rect =
             Rect::from_min_max(head.min, pos2(head.right() - if two { 6.0 } else { ONE_LINE_NAME }, if two { head.top() + 22.0 } else { head.bottom() }));
-        let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
+        let name = if track.name.is_empty() { crate::i18n::trf("Track {n}", &[("n", &(i + 1))]) } else { track.name.clone() };
         let lettering = if track.muted { t::TEXT_DIM().gamma_multiply(0.6) } else { t::TEXT_DIM() };
         widgets::label(&h, name_rect.with_min_x(head.left() + 9.0).with_min_y(head.top() + 1.0), &name, 14.0, lettering);
         let name_rect = name_rect.intersect(heads);
@@ -1436,15 +1436,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Grid: what the pointer does depends on the tool; Ctrl+drag on empty space always selects.
-    let hint = TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| hint);
+    let hint = TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| crate::i18n::tr(hint));
     let resp = widgets::hit(
         app,
         ui,
         "playlist.grid",
         grid,
         Sense::click_and_drag(),
-        &format!(
-            "{hint}. Alt: off the grid. Right-click deletes a clip, Alt+right-click opens its menu. Shift+click adds to the selection, Shift+drag copies, Ctrl+click slices, Ctrl+drag on empty space selects. On an audio clip Shift+drag on its end stretches it and Ctrl+Alt+drag slides what it plays. Ctrl+X, C, V cut, copy and paste; Ctrl+B duplicates, Ctrl+E splits at the playhead, Ctrl+F crossfades; Ctrl+Enter selects the time of the selected clips, else of the view"
+        &crate::i18n::trf(
+            "{hint}. Alt: off the grid. Right-click deletes a clip, Alt+right-click opens its menu. Shift+click adds to the selection, Shift+drag copies, Ctrl+click slices, Ctrl+drag on empty space selects. On an audio clip Shift+drag on its end stretches it and Ctrl+Alt+drag slides what it plays. Ctrl+X, C, V cut, copy and paste; Ctrl+B duplicates, Ctrl+E splits at the playhead, Ctrl+F crossfades; Ctrl+Enter selects the time of the selected clips, else of the view",
+            &[("hint", &hint)],
         ),
     );
     // The grid is a drawing: a screen reader is told what is on it, and of each clip in sight as an item of a list.

@@ -199,7 +199,7 @@ menu	Macros	Makrolar
 	House in C minor: a sidechained bass line and a pumping pad	Do minörde house: sidechain bas hattı ve pompalayan pad
 	A swung lo-fi beat: worn keys, strings and vinyl hiss	Swing lo-fi ritim: yıpranmış tuşlar, yaylılar ve plak hışırtısı
 	Ambient in 6/8: wavetable pads, arpeggiated mallets, a hall	6/8 ambiyans: wavetable padler, arpejli tokmaklar, yankı salonu
-	LoopCraft website	LoopCraft web sitesi
+	LoopCraft website	jaM. web sitesi
 	All Crafting Apps	Tüm Crafting Uygulamaları
 	LoopCraft on GitHub	GitHub'da LoopCraft
 	Help index	Yardım dizini
@@ -324,3 +324,58 @@ menu	Macros	Makrolar
 	Type in value…	Değer gir…
 	Unlink	Bağlantıyı kes
 	Use as stretch tempo	Esnetme temposu olarak kullan
+	untitled	adsız
+	New project	Yeni proje
+	Main	Ana
+	Main: {snap}	Ana: {snap}
+	Snap in this window: a grid of its own, or Main to follow the toolbar's	Bu penceredeki hizalama: kendi ızgarası veya araç çubuğunu takip etmek için Ana
+	Half beat	Yarım vuruş
+	Current project	Geçerli proje
+	Patterns	Desenler
+	Automation clips	Otomasyon klipleri
+	Project as opened	Açıldığı haliyle proje
+	Generators	Üreticiler
+	Add as channel	Kanal olarak ekle
+	Add to selected mixer track	Seçili mikser kanalına ekle
+	TAGS	ETİKET
+	Tags: show only what carries the tags you choose (tag a row from its menu)	Etiketler: yalnızca seçtiğiniz etiketlere sahip öğeleri göster (satır menüsünden etiketleyin)
+	No tags yet: tag a row from its menu	Henüz etiket yok: satır menüsünden etiket ekleyin
+	Show what carries	Şu etiketleri içerenleri göster
+	Back: to the row selected before	Geri: önceki seçili satıra dön
+	Track {n}	İz {n}
+	FIT	SIĞ
+	SEL	SEÇ
+	BPM	BPM
+	STEP	ADIM
+	STR	ESN
+	Zoom to fit the song	Şarkıya sığdır
+	Zoom to the selected clips or time	Seçili kliplere veya zamana yakınlaştır
+	Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler	Tempo ve ölçü şeridi: cetvel altında şarkı boyunca tempo ve ölçü değişimleri
+	Step drawing: the pencil's drag through an automation clip writes a point on each grid line it crosses; with Shift, levels that hold until the next	Adımlı çizim: otomasyon klibinde kalemi sürüklerken geçilen her ızgara çizgisine nokta yazar
+	Draw: click to place the selected pattern, drag a clip to move it or an edge to resize	Çiz: seçili deseni yerleştirmek için tıklayın, taşımak için sürükleyin, boyutlandırmak için kenardan çekin
+	Paint: drag to lay copies of the selected pattern end to end along a track	Boya: seçili desenin kopyalarını bir iz boyunca art arda dizmek için sürükleyin
+	Delete: click or drag over clips to remove them	Sil: klipleri kaldırmak için tıklayın veya üzerlerinden sürükleyin
+	Mute: click a clip to mute or unmute it	Sessiz: klibi susturmak veya açmak için tıklayın
+	Slice: click a clip to cut it in two at the grid, or drag up or down across lanes to cut every clip crossed	Kes: klibi ızgarada ikiye bölmek için tıklayın veya dikey sürükleyin
+	Select: drag a box around clips, click one to pick it, drag the selection to move it	Seç: kliplerin etrafına kutu çizin, seçmek için tıklayın, taşımak için sürükleyin
+	{hint}. Alt: off the grid. Right-click deletes a clip, Alt+right-click opens its menu. Shift+click adds to the selection, Shift+drag copies, Ctrl+click slices, Ctrl+drag on empty space selects. On an audio clip Shift+drag on its end stretches it and Ctrl+Alt+drag slides what it plays. Ctrl+X, C, V cut, copy and paste; Ctrl+B duplicates, Ctrl+E splits at the playhead, Ctrl+F crossfades; Ctrl+Enter selects the time of the selected clips, else of the view	{hint}. Alt: ızgara dışı. Sağ tık klibi siler, Alt+sağ tık menüsünü açar. Shift+tık seçime ekler, Shift+sürükle kopyalar, Ctrl+tık keser, boş alanda Ctrl+sürükle seçer. Ses klibinde kenardan Shift+sürükle esnetir, Ctrl+Alt+sürükle içeriği kaydırır. Ctrl+X/C/V kes/kopyala/yapıştır; Ctrl+B çoğaltır, Ctrl+E böler, Ctrl+F çapraz geçiş yapar
+	Arrangements: show and play another version of the song, or make one	Düzenlemeler: şarkının başka bir sürümünü gösterin ve çalın ya da yeni bir tane oluşturun
+	Master	Ana Kanal
+	Insert {n}	Kanal {n}
+	Mixer – {name}	Mikser – {name}
+	Slot {n}	Yuva {n}
+	Compact	Dar
+	Wide	Geniş
+	Add a mixer track after this one	Bundan sonra bir mikser kanalı ekle
+	Strip width: compact, wide, or large with taller meters	Kanal genişliği: dar, geniş veya uzun göstergeli büyük
+	Auto {bars}	Oto {bars}
+	Auto: follow the notes	Oto: notaları takip et
+	Pattern length: click for the next of auto, 1, 2, 4 and 8 bars; right-click to choose. Auto follows the notes	Desen uzunluğu: otomatik, 1, 2, 4 ve 8 ölçü arasında geçmek için tıklayın; seçmek için sağ tıklayın. Oto notaları takip eder
+	What the graph's bars edit	Grafik çubuklarının düzenlediği parametre
+	Drum Synth	Davul Sentezleyici
+	Drum Machine	Davul Makinesi
+	Drum Pads	Davul Padleri
+	String Ensemble	Yaylı Topluluğu
+	Noise & Tone	Gürültü ve Ton
+	Equalizer	Ekolayzır
+	Compressor	Kompresör
