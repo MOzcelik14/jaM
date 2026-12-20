@@ -1254,7 +1254,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let inner =
                 Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + CLIP_TITLE + 1.0), vec2((ticks * ppt).max(1.0), cr.height() - CLIP_TITLE - 3.0));
             let c = g.with_clip_rect(cr.intersect(grid));
-            crate::plugin::waveform_from(&c, inner, buf, clip.audio.reversed);
+            // (One that starts past the end of the sample plays none of it, either way round.)
+            if (clip.offset as f32) < ticks {
+                crate::plugin::waveform_from(&c, inner, buf, clip.audio.reversed);
+            }
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
             let (top, audio) = (cr.top() + CLIP_TITLE + 1.0, clip.audio);
