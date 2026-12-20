@@ -129,8 +129,8 @@ the parameter had none. The whole pass is one undo step.
   bend (its **Bend range** of the wheel's travel), back to the middle when you let it go. Where
   none of the curve's clips plays, a new clip of it is placed there. You hear the bend once, from
   the wheel, for as long as you hold it: the curve's bend is set aside until you let go. While
-  recording as on playback, the built-in synths bend held notes; the sample players take the pitch
-  as each note starts and keep it. A plugin instrument's wheel is not recorded: it bends by its own range, which a
+  recording as on playback, every built-in synth bends held notes; the sample players (Sampler,
+  Slicer, SoundFont, Granular, Drum Pads) and the drum synths take the pitch as each note starts and keep it. A plugin instrument's wheel is not recorded: it bends by its own range, which a
   channel's pitch curve does not reach.
 - **Mod wheel and other controllers**: a controller [linked to a parameter](#midi-controller-links)
   writes that parameter's curve, with Remote control on. An unlinked mod wheel does nothing.

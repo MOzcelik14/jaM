@@ -615,3 +615,58 @@ fn a_key_struck_after_a_seek_starts_at_the_pitch_there() {
     let after = heard_pitch(&mut r);
     assert!(base > 300.0 && after > base * 0.95 && after < base * 1.05, "{base} {after}");
 }
+
+#[test]
+fn every_built_in_instrument_takes_a_wheel_written_over_a_held_note_as_the_take_plays_it_back() {
+    use super::voice::HeldPitch;
+    // (Fine enough that a lag of whole frames tells an octave from a seventh.)
+    const RATE: f32 = 48000.0;
+    // A key held under a pitch curve at its middle; then, as a recording does, the wheel goes up a
+    // full octave and the curve takes the bend. Played back, the curve moves the held note alike.
+    let held = |kind: PluginKind, key: u8, written: bool| {
+        let mut p = Project::default();
+        let mut plugin = Plugin { sample: "kit".into(), samples: vec!["kit".into(); 16], ..Plugin::new(kind) };
+        // (The test tone's sine: its noise has no pitch to hear.)
+        if kind == PluginKind::ToneGen {
+            plugin.set(loopcraft_project::tone_gen::SIGNAL, 3.0);
+        }
+        let ch = p.add_channel(Channel { plugin, ..Channel::default() }).unwrap();
+        p.channels[ch].settings.bend_range = 12.0;
+        let target = Target::ChannelPitch { channel: p.channels[ch].id };
+        p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, 0.5)], ..Default::default() }];
+        let source = ClipSource::Automation { index: 0 };
+        p.clips = vec![Clip { track: 0, start: 0, len: 16 * 384, offset: 0, source, muted: false, group: 0, audio: Default::default() }];
+        let mut r = Renderer::new(Arc::new(p.clone()), Arc::new(super::tests::kit()), RATE);
+        r.mode = PlayMode::Song;
+        r.play();
+        r.render(&mut vec![0.0f32; 2 * 500]);
+        r.note_on(ch, key, 1.0);
+        r.render(&mut vec![0.0f32; 2 * 500]);
+        if written {
+            p.automation[0].points = vec![loopcraft_project::AutoPoint::at(0, 0.625)];
+            r.set_project(Arc::new(p));
+            r.bend(ch, 1.0);
+            r.bend_written(ch, true);
+        }
+        let mut out = vec![0.0f32; 2 * 4000];
+        out.chunks_mut(2 * 250).for_each(|block| r.render(block));
+        out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>()
+    };
+    // The pitch in Hz of a tone of any colour: its shortest lag that matches it nearly as well as
+    // the best one does (up to 2 kHz). 0 for silence.
+    let pitch = |x: &[f32]| {
+        let matched = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>();
+        let lags = 24..800;
+        let best = lags.clone().map(matched).fold(0.0f32, f32::max);
+        lags.into_iter().find(|&lag| best > 1e-6 && matched(lag) >= 0.95 * best).map_or(0.0, |lag| RATE / lag as f32)
+    };
+    for &kind in PluginKind::ALL.iter().filter(|kind| kind.is_generator()) {
+        // As high as the key an octave up, struck as it is; or as the key was.
+        let (from, up, to) = (pitch(&held(kind, 60, false)), pitch(&held(kind, 72, false)), pitch(&held(kind, 60, true)));
+        let like = |a: f32, b: f32| (a - b).abs() <= 0.1 * b;
+        match HeldPitch::of(kind) {
+            HeldPitch::Reads | HeldPitch::Speeds => assert!(up > from && like(to, up), "{kind:?} should go up with the wheel: {from} {up} {to}"),
+            HeldPitch::Keeps => assert!(like(to, from), "{kind:?} should keep its pitch: {from} {to}"),
+        }
+    }
+}
