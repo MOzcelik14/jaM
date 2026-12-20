@@ -674,11 +674,91 @@ fn open(s: &mut Session, target: &Target, flat: f32, song: f64, held: bool) -> R
     placing.map(drop)
 }
 
+/// The playlist clip that places curve `curve` with its start at song tick `origin`, from `start`.
+fn clip_of(p: &Project, curve: usize, (origin, start): (i64, Tick)) -> Option<usize> {
+    p.clips.iter().position(|c| {
+        c.start == start && i64::from(c.start) - i64::from(c.offset) == origin && matches!(c.source, ClipSource::Automation { index } if index == curve)
+    })
+}
+
+/// The curve playlist clip `clip` plays, given to that clip alone first when another clip plays
+/// the same curve over any of its ticks from `from` up to `to`: what is held there is held in this clip only.
+fn own(s: &mut Session, clip: usize, (from, to): (Tick, Tick)) -> Result<usize> {
+    let p = &s.project;
+    let gone = || Error::NotFound("the automation clip is gone".into());
+    let source = p.clips.get(clip).ok_or_else(gone)?.source.clone();
+    let ClipSource::Automation { index } = source else { return Err(gone()) };
+    let shared = p.clips.iter().enumerate().any(|(i, c)| i != clip && c.source == source && c.offset < to && from < c.offset.saturating_add(c.len));
+    if !shared {
+        return Ok(index);
+    }
+    let copy = p.automation.get(index).cloned().ok_or_else(gone)?;
+    let p = s.edit();
+    p.automation.push(copy);
+    let own = p.automation.len() - 1;
+    if let Some(c) = p.clips.get_mut(clip) {
+        c.source = ClipSource::Automation { index: own };
+    }
+    Ok(own)
+}
+
+/// Holds curve `curve` at `level` from its tick `from` up to `to`, leaving it as it was before
+/// `from` and, unless `newest` takes its place, from `to` on.
+fn hold(s: &mut Session, curve: usize, (from, to): (Tick, Tick), level: f32, newest: Option<AutoPoint>) -> Result<()> {
+    let clip = s.project.automation.get(curve).ok_or_else(|| Error::NotFound("the automation clip is gone".into()))?;
+    let has = |tick: Tick| clip.points.iter().any(|pt| pt.tick == tick);
+    let left = from.checked_sub(1).filter(|tick| !has(*tick)).map(|tick| AutoPoint::at(tick, clip.curve_at(f64::from(tick)).unwrap_or(level)));
+    // (Past the curve's last point nothing is kept: the curve is no longer for it.)
+    let there = || clip.points.iter().find(|pt| pt.tick == to).copied();
+    let right = clip.points.iter().any(|pt| pt.tick >= to).then(|| there().unwrap_or_else(|| AutoPoint::at(to, clip.curve_at(f64::from(to)).unwrap_or(level))));
+    let held = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(from, level) };
+    let lo = left.as_ref().map_or(from, |pt| pt.tick);
+    let points = points_mut(s, curve)?;
+    let new: Vec<AutoPoint> = left.into_iter().chain([held]).chain(newest.or(right).filter(|pt| pt.tick > from)).collect();
+    splice(points, lo, to, new).map(drop)
+}
+
+/// A played control held at `level` since song tick `since`, where it was last written, moving
+/// at song position `song` where another clip of `target` plays, or none: every clip of the
+/// target that plays in between holds that level there, and the bars between without one are
+/// given one ([`open`]). The clip that plays at `song` is left to [`write`].
+fn carry(s: &mut Session, target: &Target, level: f32, since: i64, song: f64) -> Result<()> {
+    const MOST: usize = 64;
+    let end = song.clamp(0.0, f64::from(MAX_TICK)) as Tick;
+    let mut at = Tick::try_from(since.saturating_add(1).max(0)).unwrap_or(end).min(end);
+    for _ in 0..MOST {
+        if at >= end {
+            break;
+        }
+        let Some((curve, _, place)) = placed(s, target, f64::from(at)) else {
+            let clips = s.project.clips.len();
+            open(s, target, level, f64::from(at), true)?;
+            if s.project.clips.len() == clips || placed(s, target, f64::from(at)).is_none() {
+                break;
+            }
+            continue;
+        };
+        let Some(clip) = clip_of(&s.project, curve, place) else { break };
+        let Some(over) = s.project.clips.get(clip).map(loopcraft_project::Clip::end).filter(|over| *over > at) else { break };
+        if over > end {
+            // The clip the move is in.
+            break;
+        }
+        let origin = place.0;
+        let local = |tick: Tick| Tick::try_from(i64::from(tick) - origin).unwrap_or(0);
+        let curve = own(s, clip, (local(at), local(over)))?;
+        hold(s, curve, (local(at), local(over)), level, None)?;
+        at = over;
+    }
+    Ok(())
+}
+
 /// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
 /// (see the module notes). A target without a clip is given one, lying where the parameter stood
 /// (`before`, else `level`). Answers whether a point was written: not while the level has not
 /// changed enough, and not where none of the target's clips plays, unless it was `played` (a
-/// wheel or a linked controller): that is given a clip there ([`open`]). A level `at_rest` (the
+/// wheel or a linked controller): that is given a clip there ([`open`]), and the level it was held
+/// at since its last write in another clip is carried up to the move ([`carry`]). A level `at_rest` (the
 /// pitch wheel let back to its middle) is written however near the last it is.
 fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64, (played, at_rest): (bool, bool)) -> Result<bool> {
     let level = level.clamp(0.0, 1.0);
@@ -694,20 +774,25 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
             points.iter_mut().for_each(|point| point.value = flat);
         }
     }
-    let held = s.live.automation.last.iter().find(|w| w.target == *target).map(|w| (w.level, w.clip.1.saturating_add(i64::from(w.wrote))));
-    if played
-        && let (Some((level, wrote)), Some((.., (_, start)))) = (held, placed(s, target, song))
-        && let Some(before_start) = start.checked_sub(1).filter(|tick| i64::from(*tick) > wrote)
-        && placed(s, target, f64::from(before_start)).is_none()
-    {
-        // A control held since it was last written, over bars without its clips into another of
-        // them: the bars between hold the level it was held at.
-        open(s, target, level, f64::from(before_start), true)?;
+    let held = s.live.automation.last.iter().find(|w| w.target == *target).map(|w| (w.level, w.clip, w.clip.1.saturating_add(i64::from(w.wrote))));
+    // A control held since it was last written, in another clip of the target: every clip and bar
+    // between plays the level it was held at, up to the move.
+    let carried = held.filter(|(_, clip, _)| played && placed(s, target, song).map(|(curve, _, (origin, start))| (curve, origin, start)) != Some(*clip));
+    if let Some((level, _, since)) = carried {
+        carry(s, target, level, since, song)?;
     }
     if played && placed(s, target, song).is_none() {
         // (A wheel still held since its last clip ended goes on at the level it was held at, from there.)
-        let held = held.map(|(level, _)| level);
+        let held = held.map(|(level, ..)| level);
         open(s, target, held.unwrap_or(flat), song, held.is_some())?;
+    }
+    if let Some((.., since)) = carried
+        && let Some((curve, at, place)) = placed(s, target, song)
+        && let Some(clip) = clip_of(&s.project, curve, place)
+    {
+        // (What this clip plays of a curve another clip plays too is this clip's alone from here.)
+        let from = Tick::try_from(since.saturating_add(1).max(i64::from(place.1)) - place.0).unwrap_or(at).min(at);
+        own(s, clip, (from, at.saturating_add(1)))?;
     }
     let Some((clip, at, (origin, start))) = placed(s, target, song) else { return Ok(false) };
     let clip_at = (clip, origin, start);
@@ -728,10 +813,19 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     }
     let last = known.and_then(|i| take.last.get(i)).filter(|w| w.clip == clip_at && w.stays <= at).map(|w| (w.stays, w.wrote, w.moved));
     let held = s.project.automation.get(clip).and_then(|a| a.curve_at(f64::from(at))).unwrap_or(level);
-    let points = points_mut(s, clip)?;
     // The newest point holds its level, as the control does, until the curve's next point.
     let newest = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(at, level) };
+    // Held into this clip from another: it holds that level from where it comes in.
+    let came_in = carried.filter(|_| last.is_none()).and_then(|(level, _, since)| {
+        let from = Tick::try_from(since.saturating_add(1).max(i64::from(start)) - origin).ok()?;
+        (from < at).then_some((from, level))
+    });
+    if let Some((from, level)) = came_in {
+        hold(s, clip, (from, at), level, Some(newest))?;
+    }
+    let points = points_mut(s, clip)?;
     let stays = match last {
+        _ if came_in.is_some() => at,
         // The control held still (it sent nothing) since its last point: that level holds right up to the move.
         Some((_, wrote, moved)) if at.saturating_sub(moved) >= STEP => {
             splice(points, wrote.saturating_add(1).min(at), at, vec![newest])?;
@@ -1616,7 +1710,10 @@ mod tests {
             let tick = s.with_renderer(|r| r.pos_ticks());
             let want = 0.5 + amount as f32 * 12.0 / 96.0;
             assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, want)), "{kept}: {:?}", heard(&s, &pitch, tick));
-            assert!(s.project.automation[0].points.iter().any(|pt| pt.tick == 300 && close(pt.value, 0.3)), "{kept}: {:?}", s.project.automation[0].points);
+            // The wheel held between the moves plays over the point at 300, in both placements.
+            for at in [49.0, 300.0, 384.0 + 12.0] {
+                assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, 0.625)), "{kept} {at}: {:?}", heard(&s, &pitch, at));
+            }
         }
     }
 
@@ -1715,8 +1812,55 @@ mod tests {
         // Held through bar 2, which has no clip of the curve, and let go inside bar 3's clip.
         play_to(&s, 2.5 * 384.0);
         run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
-        for tick in [1.1 * 384.0, 1.9 * 384.0] {
+        let released = s.with_renderer(|r| r.pos_ticks());
+        // Up to the release inside bar 3's clip too, though it plays the curve bar 1 starts with.
+        for tick in [1.1 * 384.0, 1.9 * 384.0, 2.0 * 384.0, 792.0, released - 2.0] {
             assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{tick}: {:?}", heard(&s, &pitch, tick));
+        }
+        // Bar 1 as it was before the bend, and the middle after the release.
+        for tick in [24.0, released + 1.0] {
+            assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.5)), "{tick}: {:?}", heard(&s, &pitch, tick));
+        }
+    }
+
+    #[test]
+    fn a_control_held_over_bars_and_the_pieces_of_a_split_curve_is_played_back_held_up_to_its_next_move() {
+        for wheel in [true, false] {
+            let mut s = Session::default();
+            run(&mut s, "channel.settings", json!({"bend_range": 12}));
+            let id = s.project.channels[0].id;
+            let target = if wheel { Target::ChannelPitch { channel: id } } else { Target::ChannelVolume { channel: id } };
+            first_bar(&mut s, &target);
+            // Bars 3 to 5: one curve with points of its own, split at bar 4; bar 2 has no clip.
+            run(&mut s, "automation.add", json!({"target": target, "points": [[0, 0.5], [200, 0.2], [500, 0.8], [1152, 0.5]]}));
+            run(&mut s, "playlist.addClip", json!({"automation": 1, "track": 2, "start": 2 * 384, "len": 3 * 384}));
+            let later = s.project.clips.len() - 1;
+            run(&mut s, "playlist.split", json!({"clips": [later], "tick": 3 * 384}));
+            record_song(&mut s);
+            if !wheel {
+                run(&mut s, "options.midiRemote", json!({"on": true}));
+                run(&mut s, "controller.link", json!({"target": target, "cc": 1}));
+            }
+            let moved = |s: &mut Session, up: bool| {
+                if wheel {
+                    run(s, "channel.bend", json!({"channel": 0, "amount": if up { 1.0 } else { 0.0 }}));
+                } else {
+                    run(s, "controller.input", json!({"cc": 1, "value": if up { 0.9 } else { 0.1 }}));
+                }
+                s.with_renderer(|r| r.pos_ticks())
+            };
+            play_to(&s, 48.0);
+            let pushed = moved(&mut s, true);
+            let up = heard(&s, &target, pushed + 1.0).unwrap();
+            assert!(!close(up, 0.5), "{wheel}: {up}");
+            // Held still through bars 2, 3 and 4, let go halfway through bar 5.
+            play_to(&s, 4.5 * 384.0);
+            let released = moved(&mut s, false);
+            for tick in [300.0, 1.5 * 384.0, 2.0 * 384.0 + 200.0, 3.0 * 384.0, 3.5 * 384.0, 4.0 * 384.0, released - 2.0] {
+                assert!(heard(&s, &target, tick).is_some_and(|level| close(level, up)), "{wheel} {tick}: {:?}", heard(&s, &target, tick));
+            }
+            assert!(heard(&s, &target, 24.0).is_some_and(|level| close(level, 0.5)), "{wheel}: {:?}", heard(&s, &target, 24.0));
+            assert!(heard(&s, &target, released + 1.0).is_some_and(|level| !close(level, up)), "{wheel}");
         }
     }
 
@@ -1738,7 +1882,10 @@ mod tests {
             let want = 0.5 + amount as f32 * 12.0 / 96.0;
             assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, want)), "{kept}: {:?}", heard(&s, &pitch, tick));
             assert!(heard(&s, &pitch, 49.0).is_some_and(|level| close(level, 0.625)), "{kept}: {:?}", s.project.automation[0].points);
-            assert!(s.project.automation[0].points.iter().any(|pt| pt.tick == 300 && close(pt.value, 0.3)), "{kept}: {:?}", s.project.automation[0].points);
+            // The wheel held between the moves plays over the point at 300 and into the second piece.
+            for at in [300.0, 400.0] {
+                assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, 0.625)), "{kept} {at}: {:?}", s.project.automation[0].points);
+            }
         }
     }
 
