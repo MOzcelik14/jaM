@@ -318,6 +318,17 @@ fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
     }
 }
 
+/// Where a reversed clip `len` ticks long at `offset` draws its sample, `ticks` long, of which the
+/// sampler plays the `region` (fractions): how far before the clip's start the mirrored sample
+/// begins, and for how many ticks from the clip's start it plays the region before falling
+/// silent. `None` when it plays none of it.
+fn reversed_window(offset: f32, len: f32, ticks: f32, region: (f32, f32)) -> Option<(f32, f32)> {
+    let (lo, hi) = (region.0.clamp(0.0, 1.0) * ticks, region.1.clamp(0.0, 1.0) * ticks);
+    // It plays from where its length reaches in the region (or the region ends) back to its offset.
+    let top = (offset + len).min(hi - lo);
+    (top > offset).then_some((ticks - lo - top, top - offset))
+}
+
 /// The line a fade's level follows: from nothing at the clip's `corner` (at `floor`) to full
 /// level `reach` pixels into the clip (at `top`), shaped as the fade is.
 fn fade_line(corner: f32, reach: f32, top: f32, floor: f32, shape: FadeCurve) -> Vec<Pos2> {
@@ -1244,19 +1255,26 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &project, index, None, t::TEXT().gamma_multiply(0.85 * ink));
         }
         if let ClipSource::Audio { channel } = clip.source
-            && let Some(buf) = project.channels.iter().find(|c| c.id == channel).and_then(|c| app.session.sample(&c.plugin.sample))
+            && let Some(ch) = project.channels.iter().find(|c| c.id == channel)
+            && let Some(buf) = app.session.sample(&ch.plugin.sample)
         {
             // The sample at the length the clip plays it in song time, shifted by the clip's trim.
             let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0 / clip.audio.speed() as f32;
             // Reversed, it plays what it shows forwards from the far end back: the mirrored sample
-            // lies so that the end of that part is at the clip's start.
-            let lead = if clip.audio.reversed { ticks - ((clip.offset + clip.len) as f32).min(ticks) } else { clip.offset as f32 };
+            // lies so that the end of that part is at the clip's start, and only what it plays shows.
+            let (lead, shown) = if clip.audio.reversed {
+                let (region, _) = loopcraft_project::sampler::regions(&ch.plugin);
+                reversed_window(clip.offset as f32, clip.len as f32, ticks, region).unwrap_or((0.0, 0.0))
+            } else {
+                (clip.offset as f32, clip.len as f32)
+            };
             let inner =
                 Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + CLIP_TITLE + 1.0), vec2((ticks * ppt).max(1.0), cr.height() - CLIP_TITLE - 3.0));
             let c = g.with_clip_rect(cr.intersect(grid));
             // (One that starts past the end of the sample plays none of it, either way round.)
-            if (clip.offset as f32) < ticks {
-                crate::plugin::waveform_from(&c, inner, buf, clip.audio.reversed);
+            if (clip.offset as f32) < ticks && shown > 0.0 {
+                let played = Rect::from_x_y_ranges(cr.left()..=cr.left() + shown * ppt, cr.y_range());
+                crate::plugin::waveform_from(&c.with_clip_rect(c.clip_rect().intersect(played)), inner, buf, clip.audio.reversed);
             }
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
@@ -2223,6 +2241,19 @@ mod tests {
     use super::*;
     use crate::ControlRequest;
     use loopcraft_engine::Session;
+
+    #[test]
+    fn a_reversed_clip_shows_only_what_its_sampler_region_plays() {
+        // A 192-tick sample whose sampler plays its first half: a 192-tick reversed clip plays
+        // the half from its end back, then is silent.
+        let half = (0.0, 0.5);
+        let (lead, shown) = reversed_window(0.0, 192.0, 192.0, half).unwrap_or_default();
+        assert!(shown < 192.0 && lead > 0.0, "the silence stays blank and the second half out of sight: {lead} {shown}");
+        // Cut at 144, the tail lies past the region: it draws nothing.
+        assert_eq!(reversed_window(144.0, 48.0, 192.0, half), None);
+        // With the whole sample, the window is the clip's own.
+        assert_eq!(reversed_window(0.0, 192.0, 192.0, (0.0, 1.0)), Some((0.0, 192.0)));
+    }
 
     #[test]
     fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {
