@@ -1703,12 +1703,21 @@ impl LoopcraftApp {
                 let from = if song { self.session.with_renderer(|r| r.recording_start.take()).unwrap_or(tick) } else { tick };
                 self.record(json!({"from": from, "song": song}));
             }
-            Some(false) if tick < last => {
+            Some(false) => {
                 // Seeking back is no lap: the take goes on from where it lands, and what waits for
-                // the next lap lands in this one.
-                match movement.take() {
-                    Some(m) if !m.wrapped => self.record_landing(m.from, m.to, false),
-                    _ => self.record_landing(f64::from(self.session.project.pattern_len(self.session.pattern)), 0.0, true),
+                // the next lap lands in this one. A wrap counts even when the playhead is already past where it was.
+                let wrapped = match movement.take() {
+                    Some(m) if !m.wrapped => {
+                        if tick < last {
+                            self.record_landing(m.from, m.to, false);
+                        }
+                        false
+                    }
+                    Some(_) => true,
+                    None => tick < last,
+                };
+                if wrapped {
+                    self.record_landing(f64::from(self.session.project.pattern_len(self.session.pattern)), 0.0, true);
                 }
             }
             _ => {}
@@ -1797,8 +1806,11 @@ impl LoopcraftApp {
             note["start"] = json!(last.max(next.unwrap_or(0)));
             // On the last grid position it ends with the loop too; on the next lap it keeps its length.
             note["len"] = json!(len.min(boundary.saturating_sub(last).max(1)));
-            if next.is_some() && self.session.record.loop_record {
-                self.next_lap.push((channel, note, len));
+            if let Some(next) = next
+                && self.session.record.loop_record
+            {
+                // A lap shorter than the grid's step cuts it to fit there too.
+                self.next_lap.push((channel, note, len.min(boundary.saturating_sub(next).max(1))));
                 return;
             }
         }
@@ -4137,6 +4149,39 @@ mod tests {
         let notes = notes(&app);
         assert!(!notes.is_empty() && notes.iter().all(|n| n.0 + n.2 <= bar), "{notes:?} in a bar of {bar}");
         assert_eq!(app.session.project.pattern_len(0), bar);
+    }
+
+    #[test]
+    fn a_note_carried_to_the_next_lap_of_a_short_pattern_ends_inside_it() {
+        // A 1/32 bar is shorter than the grid's step: struck on its end, the note starts the next lap and fits it.
+        let (mut app, _dir) = app("pattern-end-short-wrap");
+        app.exec("pattern.timeSignature", json!({"numerator": 1, "denominator": 32}));
+        let bar = app.session.project.bar_ticks();
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, bar as usize * 250);
+        app.play(62, true, None);
+        app.play(62, false, None);
+        advance(&mut app, 1000);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let notes = notes(&app);
+        assert!(notes.iter().any(|n| n.0 == 0) && notes.iter().all(|n| n.0 + n.2 <= bar), "{notes:?} in a bar of {bar}");
+        assert_eq!(app.session.project.pattern_len(0), bar);
+    }
+
+    #[test]
+    fn a_wrap_the_app_sees_only_past_the_tick_it_last_saw_ends_a_take_with_loop_record_off() {
+        let (mut app, _dir) = app("pattern-wrap-past");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        assert!(app.session.live.recording_pass());
+        // A whole bar and four ticks go by before the next frame.
+        advance(&mut app, 96000 + 1000);
+        assert!(app.transport.tick > 0.0 && !app.session.live.recording_pass(), "the lap closed the take");
     }
 
     #[test]
