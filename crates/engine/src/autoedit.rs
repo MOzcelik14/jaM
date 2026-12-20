@@ -174,8 +174,8 @@ pub(crate) struct Take {
     pass: u64,
     /// Where the song was at the last write: a write before it belongs to the next pass (the song looped).
     at: f64,
-    /// Per parameter written in this pass: the tick (in its clip) of the last point that stays, and the level last written.
-    last: Vec<(Target, Tick, f32)>,
+    /// Per parameter written in this pass: the curve written, the tick (in its clip) of the last point that stays, and the level last written.
+    last: Vec<(Target, usize, Tick, f32)>,
     /// The command that is running is part of the pass.
     wrote: bool,
 }
@@ -579,13 +579,17 @@ fn playhead(s: &Session) -> Option<f64> {
     s.with_renderer(|r| r.playing.then(|| r.pos_ticks())).filter(|_| s.song_mode)
 }
 
-/// The automation clip of `target` that plays at song position `song`, and where in it that is.
+/// The automation clip of `target` that plays at song position `song`, and where in it that is:
+/// the one the renderer plays there (the last of its clips heard), else the last of them unmuted.
 fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
-    s.project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
+    let p = &s.project;
+    let under = || p.clips.iter().rev().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end()));
+    let of = |c: &loopcraft_project::Clip| {
         let ClipSource::Automation { index } = c.source else { return None };
-        let playing = s.project.automation.get(index).is_some_and(|a| a.target == *target);
+        let playing = p.automation.get(index).is_some_and(|a| a.target == *target);
         playing.then(|| (index, (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick))
-    })
+    };
+    under().filter(|c| p.track_audible(c.track)).find_map(of).or_else(|| under().find_map(of))
 }
 
 /// The level of `target` the song plays at song position `song`: read as the renderer reads it,
@@ -638,10 +642,17 @@ fn open(s: &mut Session, target: &Target, flat: f32, song: f64) -> Result<()> {
     let from = theirs().map(loopcraft_project::Clip::end).filter(|end| *end <= at).fold(bars.floor(at), Tick::max);
     let to = theirs().map(|c| c.start).filter(|start| *start > at).min().unwrap_or_else(|| bars.ceil(p.song_len()).max(bars.ceil(at.saturating_add(1))));
     let len = to.saturating_sub(from).max(1);
+    let (curves, clips) = (s.project.automation.len(), s.project.clips.len());
     let made = automation_add(s, &json!({"target": target, "points": [[0, flat], [len, flat]]}))?;
     let track = free_track(&s.project);
-    playlist_add_clip(s, &json!({"automation": made["automation"], "track": track, "start": from, "len": len}))?;
-    Ok(())
+    let placing = playlist_add_clip(s, &json!({"automation": made["automation"], "track": track, "start": from, "len": len}));
+    if placing.is_err() {
+        // A curve that cannot be placed (every track is locked) is not left behind unplayed.
+        let p = s.edit();
+        p.clips.truncate(clips);
+        p.automation.truncate(curves);
+    }
+    placing.map(drop)
 }
 
 /// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
@@ -654,8 +665,12 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     let level = level.clamp(0.0, 1.0);
     let flat = before.unwrap_or(level).clamp(0.0, 1.0);
     if !s.project.automation.iter().any(|a| a.target == *target) {
-        // (Flat, and as long as `automation.add` makes a new clip.)
-        automation_add(s, &json!({"target": target, "place": true}))?;
+        // (Flat, and as long as `automation.add` makes a new clip.) One that cannot be placed is not kept.
+        let curves = s.project.automation.len();
+        if let Err(e) = automation_add(s, &json!({"target": target, "place": true})) {
+            s.edit().automation.truncate(curves);
+            return Err(e);
+        }
         if let Some(points) = s.edit().automation.last_mut().map(|clip| &mut clip.points) {
             points.iter_mut().for_each(|point| point.value = flat);
         }
@@ -669,7 +684,9 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     }
     take.at = song;
     let known = take.last.iter().position(|(of, ..)| of == target);
-    let last = known.and_then(|i| take.last.get(i)).map(|(_, stays, level)| (*stays, *level)).filter(|(stays, _)| *stays <= at);
+    // (What another curve of the target was last written says nothing of this one.)
+    let last =
+        known.and_then(|i| take.last.get(i)).filter(|(_, of, ..)| *of == clip).map(|(.., stays, level)| (*stays, *level)).filter(|(stays, _)| *stays <= at);
     if last.is_some_and(|(_, was)| (was - level).abs() <= EPSILON && !(at_rest && was != level)) {
         return Ok(false);
     }
@@ -694,9 +711,9 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     };
     let take = &mut s.live.automation;
     if let Some(entry) = known.and_then(|i| take.last.get_mut(i)) {
-        (entry.1, entry.2) = (stays, level);
+        (entry.1, entry.2, entry.3) = (clip, stays, level);
     } else if take.last.len() < MAX_TAKES {
-        take.last.push((target.clone(), stays, level));
+        take.last.push((target.clone(), clip, stays, level));
     }
     take.wrote = true;
     Ok(true)
@@ -1474,6 +1491,55 @@ mod tests {
         assert!(heard(&s, &pitch, tick).is_some_and(|level| level > 0.5));
         assert!(heard(&s, &pitch, 100.0).is_some_and(|level| close(level, 0.5)));
         assert_eq!(s.project.automation[0], first);
+    }
+
+    #[test]
+    fn the_first_move_into_each_clip_of_a_curve_is_written() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        // In the next bar, a clip of its own, nearly where the wheel was: that clip still bends.
+        play_to(&s, 1.5 * 384.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.99}));
+        let tick = s.with_renderer(|r| r.pos_ticks());
+        assert_eq!(s.project.automation.len(), 2);
+        assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.5 + 0.99 * 12.0 / 96.0)), "{:?}", heard(&s, &pitch, tick));
+    }
+
+    #[test]
+    fn the_wheel_writes_the_curve_the_song_plays_where_clips_overlap() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        // A second curve over the same bar, lower: the song plays the later clip.
+        run(&mut s, "automation.add", json!({"target": pitch, "points": [[0, 0.25], [384, 0.25]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "track": 2, "start": 0, "len": 384}));
+        record_song(&mut s);
+        play_to(&s, 96.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        let tick = s.with_renderer(|r| r.pos_ticks());
+        assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{:?}", heard(&s, &pitch, tick));
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_placed_leaves_no_curve_behind() {
+        let mut s = Session::default();
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        record_song(&mut s);
+        for track in 0..s.project.tracks.len() {
+            run(&mut s, "playlist.track", json!({"track": track, "locked": true}));
+        }
+        let (curves, clips) = (s.project.automation.clone(), s.project.clips.len());
+        play_to(&s, 1.5 * 384.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.5}));
+        assert_eq!((&s.project.automation, s.project.clips.len()), (&curves, clips));
     }
 
     #[test]
