@@ -195,4 +195,28 @@ mod tests {
         assert_eq!(s.inspect()["view"]["channel_settings"], true);
         assert_eq!(run(&mut s, "view.channelSettings", json!({"open": false}))["open"], false);
     }
+
+    #[test]
+    fn a_layered_channel_arpeggiates_by_its_own_setting() {
+        // A silent parent with `parent_arp`, and under it a child with `child_arp`, given `keys` at once.
+        let render = |parent_arp: &str, child_arp: &str, keys: &[u8]| {
+            let mut s = Session::default();
+            let parent = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
+            let child = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
+            run(&mut s, "channel.set", json!({"channel": parent, "volume": 0.0}));
+            run(&mut s, "channel.settings", json!({"channel": parent, "arp": parent_arp}));
+            run(&mut s, "channel.settings", json!({"channel": child, "arp": child_arp}));
+            run(&mut s, "channel.layer", json!({"channel": parent, "children": [child]}));
+            for &key in keys {
+                run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": key, "len": 96}));
+            }
+            render_offline(s.project.clone(), s.bank(), 8000, PlayMode::Pattern(0), 0.0).channels
+        };
+        let chord = [60, 64, 67];
+        // The child holds the whole chord, however the parent plays it.
+        assert!(render("up", "off", &chord) == render("off", "off", &chord), "an arpeggiating parent leaves its child the chord");
+        assert!(render("up", "off", &chord) != render("up", "off", &chord[..1]));
+        // And arpeggiates it by its own setting, as its parent would.
+        assert!(render("off", "up", &chord) == render("up", "up", &chord), "a child arpeggiates the chord, not each key");
+    }
 }

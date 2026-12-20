@@ -1493,8 +1493,7 @@ impl Renderer {
     /// arpeggiated chord leads it, and each instrument plays up to its own original note-off.
     fn play_written(&mut self, channels: &[Channel], notes: &[loopcraft_project::Note], written: &Later, tps: f64) {
         let channel = written.channel as usize;
-        let (Some(n), Some(ch)) = (notes.get(written.index as usize), channels.get(channel)) else { return };
-        let grouped = ch.settings.arp() != 0;
+        let Some(n) = notes.get(written.index as usize).filter(|_| channels.get(channel).is_some()) else { return };
         let tone = |m: &loopcraft_project::Note| Tone { key: m.key, cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta };
         // The seed of a random arpeggio is where the note is written.
         let note = Played {
@@ -1528,7 +1527,8 @@ impl Renderer {
                 channel: written.id,
                 instrument: instrument.id,
                 start: n.start,
-                key: (!grouped).then_some(n.key),
+                // An arpeggio's chord, which any of its keys leads, is carried as one.
+                key: (instrument.settings.arp() == 0).then_some(n.key),
                 origin: i64::from(clip.start) - i64::from(clip.offset),
             };
             // Each scheduled note can continue into one matching piece. Keep its note-off

@@ -119,9 +119,10 @@ pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone
 
 /// Visits each instrument on `channel` (itself and its layers) that still plays the written note
 /// `n` of `notes` `into` ticks after it starts, with the chord it arpeggiates and the ticks of its
-/// own gate-scaled length it has left. On an arpeggiating channel the chord (built in `chord`,
-/// each key as `tone` has it) is the keys written with `n` that the instrument still holds, led by
-/// the first of them: an instrument for which `n` does not lead it is not visited. Nothing is
+/// own gate-scaled length it has left. On an arpeggiating instrument (by its own setting, not the
+/// channel's it is layered under) the chord (built in `chord`, each key as `tone` has it) is the
+/// keys written with `n` that the instrument still holds, led by the first of them: an
+/// instrument for which `n` does not lead it is not visited. Nothing is
 /// allocated while `chord` has room for the 16 tones a chord is cut to.
 pub fn written(
     channels: &[Channel],
@@ -132,8 +133,8 @@ pub fn written(
     tone: impl Fn(&Note) -> Tone,
     mut visit: impl FnMut(usize, &Channel, &[Tone], f64),
 ) {
-    let grouped = channels.get(channel).is_some_and(|ch| ch.settings.arp() != 0);
     layers(channels, channel, |index, instrument| {
+        let grouped = instrument.settings.arp() != 0;
         let gate = f64::from(instrument.settings.gate());
         let remaining = f64::from(n.len.max(1)) * gate - into;
         if remaining <= 0.0 {

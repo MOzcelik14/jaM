@@ -1650,7 +1650,6 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                 continue;
             }
             let sounds = |n: &&Note| !n.muted && !n.slide;
-            let grouped = live.settings.arp() != 0;
             for (i, n) in written.iter().enumerate() {
                 let at = if expand {
                     // The channel's time shift is in milliseconds: so many ticks at the tempo there.
@@ -1693,7 +1692,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                             return;
                         };
                         // Each instrument carries on what it played in the piece just before, while that still sounds.
-                        let key = (index, *id, instrument.id, n.start, (!grouped).then_some(i), shift, c.track);
+                        let key = (index, *id, instrument.id, n.start, (instrument.settings.arp() == 0).then_some(i), shift, c.track);
                         // A placement that still plays past the cut from where that piece started
                         // is another copy, stacked over it: this piece starts its own note.
                         let stacked = |start: u32| {
