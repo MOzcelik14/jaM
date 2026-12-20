@@ -123,9 +123,12 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// The channels as the last block's automation left them; `None` when it moved none.
-    pub fn channels(&self) -> Option<&[loopcraft_project::Channel]> {
-        self.moved.then_some(self.project.channels.as_slice())
+    /// Sets the pitch of channel `ch` in the copy, over what automation wrote.
+    pub fn set_pitch(&mut self, ch: usize, pitch: f32) {
+        if let Some(channel) = self.project.channels.get_mut(ch) {
+            channel.pitch = pitch;
+            self.moved = true;
+        }
     }
 
     /// `None` for a project without automation clips or linked Peak Controllers: it plays as it is stored.

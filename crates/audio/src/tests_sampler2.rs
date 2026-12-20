@@ -559,3 +559,59 @@ fn a_wheel_written_into_its_pitch_curve_is_heard_once_from_the_first_key() {
         assert!(base > 300.0 && bent > base * 1.9 && bent < base * 2.1, "{read_first}: {base} {bent}");
     }
 }
+
+/// A tonal sample and a curve of its channel's pitch at `level` over the first bar, in song mode.
+fn sample_under_pitch(level: f32) -> (Renderer, usize) {
+    let mut p = Project::default();
+    let ch = p.add_channel(Shot::looped(tones(&[440.0], 0.5), &[]).channel()).unwrap();
+    p.channels[ch].settings.bend_range = 12.0;
+    let target = Target::ChannelPitch { channel: p.channels[ch].id };
+    p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, level)], ..Default::default() }];
+    let source = ClipSource::Automation { index: 0 };
+    p.clips = vec![Clip { track: 0, start: 0, len: 384, offset: 0, source, muted: false, group: 0, audio: Default::default() }];
+    let mut bank = SampleBank::new();
+    bank.insert("s".into(), Arc::new(AudioBuffer { sample_rate: SR, channels: vec![tones(&[440.0], 0.5)] }));
+    let mut r = Renderer::new(Arc::new(p), Arc::new(bank), SR as f32);
+    r.mode = PlayMode::Song;
+    r.play();
+    (r, ch)
+}
+
+/// The pitch of what `r` plays over the next 4000 frames.
+fn heard_pitch(r: &mut Renderer) -> f32 {
+    let mut out = vec![0.0f32; 2 * 4000];
+    out.chunks_mut(2 * 250).for_each(|block| r.render(block));
+    pitch(&out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>())
+}
+
+#[test]
+fn a_sample_struck_with_the_wheel_written_keeps_its_pitch_as_the_take_plays_it_back() {
+    let (mut base, ch) = sample_under_pitch(0.5);
+    base.note_on(ch, 60, 1.0);
+    let base = heard_pitch(&mut base);
+    // The curve holds the bend the wheel wrote; the key is struck with the wheel up, then the wheel
+    // is let go. Played back, the curve gives the note its pitch as it starts, and it keeps it.
+    let (mut r, ch) = sample_under_pitch(0.625);
+    r.bend(ch, 1.0);
+    r.bend_written(ch, true);
+    r.note_on(ch, 60, 1.0);
+    let bent = heard_pitch(&mut r);
+    r.bend(ch, 0.0);
+    let let_go = heard_pitch(&mut r);
+    assert!(base > 300.0 && bent > base * 1.9 && bent < base * 2.1, "{base} {bent}");
+    assert!(let_go > base * 1.9 && let_go < base * 2.1, "{base} {let_go}");
+}
+
+#[test]
+fn a_key_struck_after_a_seek_starts_at_the_pitch_there() {
+    let (mut base, ch) = sample_under_pitch(0.5);
+    base.note_on(ch, 60, 1.0);
+    let base = heard_pitch(&mut base);
+    // A block read the +12 curve of the first bar; the song then jumps past it.
+    let (mut r, ch) = sample_under_pitch(0.625);
+    r.render(&mut vec![0.0f32; 2 * 512]);
+    r.seek(3.0 * 384.0);
+    r.note_on(ch, 60, 1.0);
+    let after = heard_pitch(&mut r);
+    assert!(base > 300.0 && after > base * 0.95 && after < base * 1.05, "{base} {after}");
+}

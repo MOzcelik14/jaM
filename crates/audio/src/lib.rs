@@ -1143,9 +1143,12 @@ impl Renderer {
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
         // A key struck while automation plays starts as the song's notes do, with what the curves
-        // under the playhead set (a recorded pitch wheel among them).
-        let live = self.live.take();
-        let channels = live.as_ref().and_then(|live| live.channels()).filter(|c| c.len() == project.channels.len()).unwrap_or(&project.channels);
+        // under the playhead set (a recorded pitch wheel among them), read there now: what the last
+        // block read may be from before a seek or an edit.
+        let mut live = self.live.take();
+        let automated = self.automate(live.as_mut(), &project);
+        let channels =
+            live.as_ref().filter(|_| automated).map(|live| &live.project.channels).filter(|c| c.len() == project.channels.len()).unwrap_or(&project.channels);
         if let Some(ch) = channels.get(channel) {
             self.events.clear();
             channel::expand(channels, channel, &note, &self.chord, &mut self.events);
@@ -1222,7 +1225,14 @@ impl Renderer {
             self.written.resize(channel + 1, false);
         }
         if let Some(flag) = self.written.get_mut(channel) {
-            *flag = written && bent;
+            let was = std::mem::replace(flag, written && bent);
+            // Its notes were not bent while it was written: they bend from their middle again.
+            if was
+                && !*flag
+                && let Some(bend) = self.bends.get_mut(channel)
+            {
+                bend[0] = 1.0;
+            }
         }
     }
 
@@ -2289,6 +2299,23 @@ impl Renderer {
         if n.is_finite() && n >= 1.0 && n < frames as f64 { n as usize } else { frames }
     }
 
+    /// Writes into `live` what drives `project` where the playhead is now ([`Live::automate`]).
+    /// A wheel being written into its pitch curve is heard over the stored pitch instead, as a
+    /// pitch of the channel and not by bending its notes: a sample's note takes it as it starts and
+    /// keeps it, as it will when the curve plays the take back. Whether `live` is to be played.
+    fn automate(&self, live: Option<&mut Live>, project: &Project) -> bool {
+        let Some(live) = live else { return false };
+        live.playing = self.playing;
+        let mut automated = live.automate(project, (self.mode == PlayMode::Song).then_some(self.pos), &self.fx);
+        let written = self.written.iter().enumerate().filter(|(_, written)| **written);
+        for (ch, stored) in written.filter_map(|(ch, _)| Some((ch, project.channels.get(ch)?.pitch))) {
+            let bend = self.bends.get(ch).map_or(1.0, |bend| bend[1]);
+            live.set_pitch(ch, stored + 12.0 * bend.log2());
+            automated = true;
+        }
+        automated
+    }
+
     /// [`Renderer::render`], of a block in which the playhead neither wraps nor jumps (but for
     /// what [`Renderer::turn`] did not see coming).
     fn render_block(&mut self, out: &mut [f32]) {
@@ -2296,21 +2323,7 @@ impl Renderer {
         // Automation is read where the block starts, so the notes the block starts play its values.
         // Its copy of the project is taken for the block, so that the rest can change while it is read.
         let (project, mut live) = (self.project.clone(), self.live.take());
-        let song = (self.mode == PlayMode::Song).then_some(self.pos);
-        let playing = self.playing;
-        let automated = live.as_mut().is_some_and(|live| {
-            live.playing = playing;
-            live.automate(&project, song, &self.fx)
-        });
-        // A wheel being written into its pitch curve is heard over the stored pitch instead.
-        if let Some(live) = live.as_mut().filter(|_| automated) {
-            let written = self.written.iter().enumerate().filter(|(_, written)| **written);
-            for (ch, stored) in written.filter_map(|(ch, _)| Some((ch, project.channels.get(ch)?.pitch))) {
-                if let Some(channel) = live.project.channels.get_mut(ch) {
-                    channel.pitch = stored;
-                }
-            }
-        }
+        let automated = self.automate(live.as_mut(), &project);
         // What it sends installed plugins is theirs for this block: each takes its share as it
         // processes it ([`hosted::Sent`]).
         if let Some(live) = live.as_mut() {
@@ -2747,6 +2760,7 @@ impl Renderer {
         loop {
             let hi = self.onsets_at(channels, clock, lo, (&mut heard, &mut next), frames, due).max(lo);
             let (bufs, spare, bends, gates, struck) = (&mut self.mix.bufs, &mut self.spare, &self.bends, &mut self.gates, &mut self.struck);
+            let written = &self.written;
             let (handoffs, by_voice) = (self.handoffs.get(..due).unwrap_or_default(), self.by_voice.as_slice());
             let key = |i: usize| handoffs.get(i).map_or((u64::MAX, u64::MAX, i), |h| (h.voice, h.at, i));
             self.voices.retain_mut(|v| {
@@ -2769,7 +2783,9 @@ impl Renderer {
                     let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
                     let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
                     // The channel's pitch wheel glides across the block as the master pitch does.
-                    let [bent, bending] = bends.get(v.channel).copied().unwrap_or([1.0; 2]);
+                    // (A wheel being written is the channel's pitch instead: [`Renderer::automate`].)
+                    let being_written = written.get(v.channel).copied().unwrap_or(false);
+                    let [bent, bending] = bends.get(v.channel).copied().filter(|_| !being_written).unwrap_or([1.0; 2]);
                     let bend_glide = (bending - bent) / frames.max(1) as f32;
                     let stretch = l.iter_mut().zip(r.iter_mut()).enumerate().take(hi).skip(start);
                     for (i, (l, r)) in stretch {
