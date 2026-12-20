@@ -1923,6 +1923,11 @@ impl LoopcraftApp {
             self.bent = None;
             self.exec("channel.bend", json!({"channel": old, "amount": 0}));
         }
+        // A song started this frame before the poll (the Play shortcut) is recorded from here: what
+        // the wheels move in the poll belongs to its take.
+        if !events.is_empty() {
+            self.open_take();
+        }
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
         let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(Option<u8>, f32)>::new(), None);
@@ -1949,6 +1954,15 @@ impl LoopcraftApp {
             {
                 self.midi_moves(Some(moved), Vec::new(), Vec::new());
                 waited = (self.session.with_renderer(|r| r.leading()) == LeadIn::Input).then_some(moved);
+                // The bend is written once the key has started the song: the key starts at the pitch
+                // the take will play it back at, not bent afresh by the wheel.
+                let s = &self.session;
+                let channel = s.channel;
+                let writes = s.record.record_automation && s.live.armed && s.song_mode;
+                let hosted = s.project.channels.get(channel).is_none_or(|ch| ch.plugin.kind == loopcraft_project::PluginKind::HostedInstrument);
+                if waited.is_some() && writes && !hosted {
+                    s.with_renderer(|r| r.bend_written(channel, true));
+                }
             }
             let wheel = |app: &mut Self| {
                 if waited.is_some() && app.session.with_renderer(|r| r.leading()) == LeadIn::None {
@@ -4646,6 +4660,80 @@ mod tests {
         assert!(!app.session.project.automation.is_empty() && !notes(&app).is_empty(), "the take wrote the wheel and the note");
         app.exec("transport.cancelRecording", json!({}));
         assert_eq!(app.session.project, before);
+    }
+
+    #[test]
+    fn a_sample_struck_with_the_wheel_that_ends_a_wait_starts_bent_as_the_take_plays_it() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (app, dir) = app("wait-wheel-sample");
+        let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wave = dir.join("sine.wav");
+        crate::tests_journeys::write_wav(&wave, 96_000, |i| (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.5);
+        app.exec("channel.add", json!({"kind": "sampler", "sample": wave.to_str().unwrap()}));
+        app.exec("channel.settings", json!({"bend_range": 12}));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        let hz = |app: &LoopcraftApp| {
+            app.session.with_renderer(|r| {
+                let mut out = vec![0.0; 2 * 8192];
+                out.chunks_mut(512).for_each(|block| r.render(block));
+                let left: Vec<f32> = out.iter().step_by(2).skip(2048).copied().collect();
+                left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * r.sample_rate() / left.len() as f32
+            })
+        };
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 1000);
+        queued.borrow_mut().push(vec![0x90, 60, 100]);
+        app.midi_input();
+        let base = hz(&app);
+        app.exec("transport.stop", json!({}));
+        queued.borrow_mut().push(vec![0x80, 60, 0]);
+        app.midi_input();
+        advance(&mut app, 0);
+        app.exec("options.startOnInput", json!({"on": true}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 1000);
+        // The wheel all the way up and the key that starts the song, in one poll.
+        queued.borrow_mut().extend([vec![0xE0, 0x7F, 0x7F], vec![0x90, 60, 100]]);
+        app.midi_input();
+        let bent = hz(&app);
+        assert!(!app.session.project.automation.is_empty(), "the take wrote the wheel");
+        assert!(base > 300.0 && (bent / base - 2.0).abs() < 0.1, "{base} {bent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_moved_in_the_frame_the_play_shortcut_starts_the_song_is_in_the_take() {
+        for cancel in [false, true] {
+            let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (app, _) = app("play-key-wheel");
+            let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+            app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+            app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+            app.exec("transport.mode", json!({"mode": "song"}));
+            app.exec("options.recordAutomation", json!({"on": true}));
+            app.exec("transport.record", json!({"on": true}));
+            advance(&mut app, 0);
+            let before = app.session.project.clone();
+            // Play (as the shortcut runs it) and the wheel in the same frame, before a frame has seen the song playing.
+            app.exec("transport.play", json!({}));
+            queued.borrow_mut().push(vec![0xE0, 0x7F, 0x7F]);
+            app.midi_input();
+            advance(&mut app, 12000);
+            queued.borrow_mut().extend([vec![0x90, 60, 100], vec![0xE0, 0, 0x40]]);
+            app.midi_input();
+            advance(&mut app, 12000);
+            queued.borrow_mut().push(vec![0x80, 60, 0]);
+            app.midi_input();
+            advance(&mut app, 0);
+            assert!(!app.session.project.automation.is_empty() && !notes(&app).is_empty(), "the take wrote the wheel and the note");
+            app.exec(if cancel { "transport.cancelRecording" } else { "edit.undo" }, json!({}));
+            assert_eq!(app.session.project, before, "cancelled: {cancel}");
+        }
     }
 
     #[test]

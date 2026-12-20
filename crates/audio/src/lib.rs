@@ -1147,8 +1147,22 @@ impl Renderer {
         // block read may be from before a seek or an edit.
         let mut live = self.live.take();
         let automated = self.automate(live.as_mut(), &project);
-        let channels =
-            live.as_ref().filter(|_| automated).map(|live| &live.project.channels).filter(|c| c.len() == project.channels.len()).unwrap_or(&project.channels);
+        // A song without automation yet still starts the key at the pitch of a wheel being written.
+        let mut bent = None;
+        if !automated && self.written.contains(&true) {
+            let mut channels = project.channels.clone();
+            for (ch, channel) in channels.iter_mut().enumerate().filter(|(ch, _)| self.written.get(*ch).copied().unwrap_or(false)) {
+                channel.pitch += 12.0 * self.bends.get(ch).map_or(1.0, |bend| bend[1]).log2();
+            }
+            bent = Some(channels);
+        }
+        let channels = live
+            .as_ref()
+            .filter(|_| automated)
+            .map(|live| &live.project.channels)
+            .filter(|c| c.len() == project.channels.len())
+            .or(bent.as_ref())
+            .unwrap_or(&project.channels);
         if let Some(ch) = channels.get(channel) {
             self.events.clear();
             channel::expand(channels, channel, &note, &self.chord, &mut self.events);
