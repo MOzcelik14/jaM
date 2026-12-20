@@ -303,6 +303,21 @@ impl Held {
     }
 }
 
+/// A command's answer with `warnings` added to those it gave (an answer of nothing becomes one of them).
+fn with_warnings(value: Value, warnings: Vec<String>) -> Value {
+    if warnings.is_empty() {
+        return value;
+    }
+    let mut value = if value.is_null() { json!({}) } else { value };
+    if let Some(answer) = value.as_object_mut() {
+        let listed = answer.entry("warnings").or_insert_with(|| json!([]));
+        if let Some(list) = listed.as_array_mut() {
+            list.extend(warnings.into_iter().map(Value::from));
+        }
+    }
+    value
+}
+
 /// Drops the note lists that hold nothing: a channel without notes in a pattern is one the
 /// pattern does not list. Kept true of every project a session holds, so that a command which
 /// only looked at a channel's notes, or took the last of them away, leaves the project as one
@@ -745,7 +760,7 @@ impl Session {
             return result;
         }
         // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.
-        let pass = autoedit::follow(self, id, params, &before);
+        let (pass, failed) = autoedit::follow(self, id, params, &before);
         if !Arc::ptr_eq(&before, &self.project) {
             prune(&mut self.project);
             midiio::follow_channel(self);
@@ -789,7 +804,7 @@ impl Session {
             self.revision += 1;
         }
         self.sync();
-        result
+        result.map(|value| with_warnings(value, failed))
     }
 
     /// The engine half of the control protocol (`engine.execute`, `engine.commands`,
