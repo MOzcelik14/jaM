@@ -1860,13 +1860,7 @@ impl LoopcraftApp {
                 self.exec("record.key", key(channel));
                 // Playback that started in this frame's input (this key ending a wait for input, an
                 // external clock's Start or Continue, Space) opens the take now, for this note.
-                if self.recording && !self.rolling() {
-                    let (playing, at, lead) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.leading()));
-                    if playing && lead == LeadIn::None {
-                        (self.transport, self.lead) = (Transport { playing, tick: at }, lead);
-                        self.record_pass();
-                    }
-                }
+                self.open_take();
                 // Only into an open take: not one a wrap ended earlier this frame (Loop record off).
                 let mut start = (self.recording && self.rolling() && self.session.live.recording_pass()).then_some(self.transport.tick);
                 // Record as steps writes the strike now, and nothing when the key is let go.
@@ -1896,6 +1890,17 @@ impl LoopcraftApp {
             _ => {}
         }
         false
+    }
+
+    /// Opens the take now, not on the next frame, when playback started in this frame's input.
+    fn open_take(&mut self) {
+        if self.recording && !self.rolling() {
+            let (playing, at, lead) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.leading()));
+            if playing && lead == LeadIn::None {
+                (self.transport, self.lead) = (Transport { playing, tick: at }, lead);
+                self.record_pass();
+            }
+        }
     }
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
@@ -1933,6 +1938,13 @@ impl LoopcraftApp {
                     }
                     _ => continue,
                 }
+            }
+            // A key struck after the wheel moved in this poll starts bent, as it would a poll later.
+            if let midi::MidiEvent::Note(note) = &event
+                && note.vel > 0
+                && bend.is_some()
+            {
+                self.midi_moves(bend.take(), Vec::new(), Vec::new());
             }
             match event {
                 midi::MidiEvent::Note(note) if rack::release(self, &port, note) || perform::midi(self, note) || rack::midi(self, &port, note) => {}
@@ -1984,6 +1996,10 @@ impl LoopcraftApp {
                         routing = None;
                     }
                     controllers::clocked(self, message, micros);
+                    // What the wheels move after Start or Continue in this poll belongs to the take.
+                    if matches!(message, loopcraft_midi::sync::SyncMessage::Start | loopcraft_midi::sync::SyncMessage::Continue) {
+                        self.open_take();
+                    }
                 }
             }
         }
@@ -4525,6 +4541,73 @@ mod tests {
         app.session.with_renderer(|r| r.render(&mut out));
         assert!(out.iter().any(|s| s.abs() > 0.01), "it sounds where the song continued");
         app.exec("transport.stop", json!({}));
+        app.exec("edit.undo", json!({}));
+        assert_eq!(app.session.project, before);
+    }
+
+    #[test]
+    fn a_sample_struck_after_the_wheel_in_the_same_poll_starts_bent() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (app, dir) = app("wheel-then-key");
+        let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wave = dir.join("sine.wav");
+        crate::tests_journeys::write_wav(&wave, 96_000, |i| (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.5);
+        app.exec("channel.add", json!({"kind": "sampler", "sample": wave.to_str().unwrap()}));
+        app.exec("channel.settings", json!({"bend_range": 12}));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 1000);
+        let hz = |app: &LoopcraftApp| {
+            app.session.with_renderer(|r| {
+                let mut out = vec![0.0; 2 * 8192];
+                out.chunks_mut(512).for_each(|block| r.render(block));
+                let left: Vec<f32> = out.iter().step_by(2).skip(2048).copied().collect();
+                left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * r.sample_rate() / left.len() as f32
+            })
+        };
+        queued.borrow_mut().push(vec![0x90, 60, 100]);
+        app.midi_input();
+        let base = hz(&app);
+        queued.borrow_mut().push(vec![0x80, 60, 0]);
+        app.midi_input();
+        advance(&mut app, 8192);
+        // The wheel all the way up, then a key, in one poll.
+        queued.borrow_mut().extend([vec![0xE0, 0x7F, 0x7F], vec![0x90, 60, 100]]);
+        app.midi_input();
+        let bent = hz(&app);
+        assert!(base > 300.0 && (bent / base - 2.0).abs() < 0.1, "{base} {bent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_moved_in_the_poll_that_starts_the_song_is_undone_with_the_take() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (app, _) = app("clock-start-wheel");
+        let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("options.midiClockIn", json!({"on": true}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        advance(&mut app, 0);
+        let before = app.session.project.clone();
+        // Start and the wheel arrive together, before any frame has seen the song playing.
+        queued.borrow_mut().extend([vec![0xFA], vec![0xE0, 0x7F, 0x7F]]);
+        app.midi_input();
+        advance(&mut app, 12000);
+        queued.borrow_mut().extend([vec![0x90, 60, 100], vec![0xE0, 0, 0x40]]);
+        app.midi_input();
+        advance(&mut app, 12000);
+        queued.borrow_mut().extend([vec![0x80, 60, 0], vec![0xFC]]);
+        app.midi_input();
+        advance(&mut app, 0);
+        assert!(!app.session.project.automation.is_empty() && !notes(&app).is_empty(), "the take wrote the wheel and the note");
         app.exec("edit.undo", json!({}));
         assert_eq!(app.session.project, before);
     }
