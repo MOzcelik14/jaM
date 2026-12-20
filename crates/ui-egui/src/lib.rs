@@ -689,7 +689,7 @@ pub struct LoopcraftApp {
     pass: (Option<bool>, f64),
     recording_move: Option<loopcraft_audio::RecordingMove>,
     /// Notes rounded to the next lap. Their last playable grid position is used if the take stops first.
-    next_lap: Vec<(HeldChannel, Value)>,
+    next_lap: Vec<(HeldChannel, Value, u32)>,
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down (`None` when it is not to be recorded, or Record as steps wrote it then) and how
     /// hard (see [`LoopcraftApp::play`]).
@@ -1688,9 +1688,8 @@ impl LoopcraftApp {
                 // Switching modes seeks to the other timeline. Only the departure belongs to this pass.
                 moved.map_or(last, |m| m.from)
             } else {
-                if was == Some(true)
-                    && let Some(m) = moved
-                {
+                // A wrap or seek the renderer made before the stop still counts.
+                if let Some(m) = moved {
                     self.record_landing(m.from, m.to, m.wrapped);
                 }
                 self.session.with_renderer(|r| r.recording_end.take().or(r.stopped_at).unwrap_or(tick))
@@ -1705,13 +1704,12 @@ impl LoopcraftApp {
                 self.record(json!({"from": from, "song": song}));
             }
             Some(false) if tick < last => {
-                let len = f64::from(self.session.project.pattern_len(self.session.pattern));
-                // Seeking back is no lap: what waits for the next one lands in this one.
-                if movement.as_ref().is_some_and(|m| !m.wrapped) {
-                    self.finish_held(len);
-                    self.write_next_lap(None);
+                // Seeking back is no lap: the take goes on from where it lands, and what waits for
+                // the next lap lands in this one.
+                match movement.take() {
+                    Some(m) if !m.wrapped => self.record_landing(m.from, m.to, false),
+                    _ => self.record_landing(f64::from(self.session.project.pattern_len(self.session.pattern)), 0.0, true),
                 }
-                self.record_landing(len, 0.0, true);
             }
             _ => {}
         }
@@ -1752,11 +1750,11 @@ impl LoopcraftApp {
             self.next_lap.clear();
             return;
         }
-        for (channel, mut note) in std::mem::take(&mut self.next_lap) {
+        for (channel, mut note, len) in std::mem::take(&mut self.next_lap) {
             // A live step lands on the new lap's start, struck where the playhead is now; with no
             // next lap (a stop or a seek) the playhead never reaches it in this playback.
             match from {
-                Some(from) => (note["start"], note["struck"]) = (json!(from), json!(self.transport.tick.max(from))),
+                Some(from) => (note["start"], note["struck"], note["len"]) = (json!(from), json!(self.transport.tick.max(from)), json!(len)),
                 None => _ = note.as_object_mut().map(|note| note.remove("live")),
             }
             self.record_on_channel(&channel, note);
@@ -1797,8 +1795,10 @@ impl LoopcraftApp {
         {
             let last = (boundary - 1) / grid * grid;
             note["start"] = json!(last.max(next.unwrap_or(0)));
+            // On the last grid position it ends with the loop too; on the next lap it keeps its length.
+            note["len"] = json!(len.min(boundary.saturating_sub(last).max(1)));
             if next.is_some() && self.session.record.loop_record {
-                self.next_lap.push((channel, note));
+                self.next_lap.push((channel, note, len));
                 return;
             }
         }
@@ -4079,6 +4079,64 @@ mod tests {
         app.exec("transport.stop", json!({}));
         advance(&mut app, 0);
         assert_eq!(notes(&app), vec![(15 * STEP, 62, STEP)]);
+    }
+
+    #[test]
+    fn seeking_back_in_a_pattern_keeps_a_take_with_loop_record_off_open() {
+        let (mut app, _dir) = app("pattern-seek-open");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        advance(&mut app, 500);
+        app.play(62, false, None);
+        app.exec("transport.seek", json!({"tick": 4 * STEP}));
+        advance(&mut app, 0);
+        assert!(app.session.live.recording_pass(), "a seek is no lap");
+        app.play(64, true, None);
+        advance(&mut app, 3000);
+        app.play(64, false, None);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let keys: Vec<_> = notes(&app).iter().map(|n| n.1).collect();
+        assert_eq!(keys, vec![64, 62], "the note after the seek is recorded too");
+    }
+
+    #[test]
+    fn a_note_waiting_for_the_next_lap_lands_on_it_when_stop_follows_an_unseen_wrap() {
+        let (mut app, _dir) = app("pattern-wrap-stop");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        advance(&mut app, 500);
+        app.play(62, false, None);
+        // The playhead goes round, and Stop comes before the app's next frame sees it.
+        app.session.with_renderer(|r| r.render(&mut [0.0; 6000]));
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert_eq!(notes(&app), vec![(0, 62, STEP)]);
+    }
+
+    #[test]
+    fn a_note_moved_to_the_last_grid_position_ends_inside_the_pattern() {
+        // A 3/32 bar is shorter than the grid's step after it: the note is cut to fit it.
+        let (mut app, _dir) = app("pattern-end-short");
+        app.exec("pattern.timeSignature", json!({"numerator": 3, "denominator": 32}));
+        let bar = app.session.project.bar_ticks();
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, bar as usize * 250);
+        app.play(62, true, None);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let notes = notes(&app);
+        assert!(!notes.is_empty() && notes.iter().all(|n| n.0 + n.2 <= bar), "{notes:?} in a bar of {bar}");
+        assert_eq!(app.session.project.pattern_len(0), bar);
     }
 
     #[test]
