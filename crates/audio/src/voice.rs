@@ -959,7 +959,9 @@ impl Voice {
     /// would have played of the sample, backwards: the mirror image of the clip played forwards.
     pub fn shape(&mut self, gain: f32, fades: (f64, f64, f64), curves: (FadeCurve, FadeCurve), age: f64, left: f64, reversed: bool) {
         if reversed && let Source::Sample(head) = &mut self.src {
-            head.flip(age, left);
+            // (A repitched clip runs through its sample that much faster both ways.)
+            let ratio = f64::from(self.ratio);
+            head.flip(age * ratio, left * ratio);
         }
         self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1, past: fades.2, curves });
     }

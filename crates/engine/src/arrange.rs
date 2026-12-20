@@ -304,8 +304,10 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if at <= clip.start || at >= clip.end() {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
+    // The part that starts at the cut, and every new part (a reversed clip cut in its sound can
+    // leave a silent one after it).
     let made = cut(s, i, &[at]);
-    Ok(json!({"clip": made.last()}))
+    Ok(json!({"clip": made.first(), "clips": made}))
 }
 
 /// Cuts clip `i` at each of the song ticks `cuts` (ascending) that lies inside it: the first part

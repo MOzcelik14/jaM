@@ -94,7 +94,18 @@ impl Session {
     /// follows the song's tempo plays a copy of it made that much longer.
     pub(crate) fn sound(&self, clip: &Clip) -> Sound {
         let Some(audio) = self.clip_audio(clip).filter(|_| clip.audio.reversed) else { return Sound::whole(clip) };
-        let (rate, time) = match clip.source {
+        let (rate, time) = self.sampler_pace(clip);
+        let (offset, len) = (f64::from(clip.offset), f64::from(clip.len));
+        let top = offset + (audio.ticks() * time - offset).min(len * rate);
+        Sound { heard: ((top - offset) / rate).round().clamp(0.0, len) as Tick, top, rate }
+    }
+
+    /// How the sampler of an audio clip's channel plays its sample, over what [`Session::clip_audio`]
+    /// counts: how many times as fast (its channel's pitch, root key as a whole key, tune, and its
+    /// own pitch when it does not stretch), and how many times as long the stretched copy a sampler
+    /// that follows the song's tempo plays is. `(1, 1)` for any other clip.
+    pub fn sampler_pace(&self, clip: &Clip) -> (f64, f64) {
+        match clip.source {
             ClipSource::Audio { channel } => self.project.channels.iter().find(|c| c.id == channel).map_or((1.0, 1.0), |c| {
                 let p = &c.plugin;
                 let root = p.get(sampler::ROOT);
@@ -108,10 +119,7 @@ impl Session {
                 (if semis.is_finite() { (semis / 12.0).exp2() } else { 1.0 }, if time.is_finite() { time } else { 1.0 })
             }),
             _ => (1.0, 1.0),
-        };
-        let (offset, len) = (f64::from(clip.offset), f64::from(clip.len));
-        let top = offset + (audio.ticks() * time - offset).min(len * rate);
-        Sound { heard: ((top - offset) / rate).round().clamp(0.0, len) as Tick, top, rate }
+        }
     }
 }
 
@@ -483,7 +491,11 @@ mod tests {
         // Sliced in the sound or in the silence after it, each part still plays what it played,
         // and the parts still reach the clip's end.
         for at in [48, 96, 240] {
-            run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+            let sliced = run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+            // It answers with the part that starts at the cut, and lists every new part.
+            let starts = |key: &str| sliced[key].as_u64().and_then(|c| s.project.clips.get(c as usize)).map(|c| c.start);
+            assert_eq!(starts("clip"), Some(at), "sliced at {at}: {sliced} {:?}", shapes(&s));
+            assert_eq!(sliced["clips"].as_array().map(Vec::len), Some(s.project.clips.len() - 1), "sliced at {at}: {sliced}");
             let parts = seconds(&s);
             assert!(parts.iter().zip(&whole).all(|(a, b)| a.is_some_and(|a| (a - b).abs() < 0.01)), "sliced at {at}: {whole:?} became {parts:?}");
             assert_eq!(s.project.clips.iter().map(Clip::end).max(), Some(288), "sliced at {at}: {:?}", shapes(&s));
@@ -583,6 +595,23 @@ mod tests {
         let whole: Vec<f32> = levels(&s, 2, second).into_iter().flatten().collect();
         assert!(whole.len() == 2 && whole[0] < 0.05 && whole[1] > 0.2, "quiet, then loud: {whole:?}");
         slices_keep_levels(&mut s, &[48, 96, 144], 2, second);
+    }
+
+    #[test]
+    fn a_repitched_reversed_clip_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Its own octave up (at its length's pitch, not kept), the sample takes a second:
+        // backwards, loud then quiet, then a silent second.
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "transpose": 12}));
+        let whole: Vec<f32> = levels(&s, 4, second / 2).into_iter().flatten().collect();
+        assert!(whole.len() == 4 && whole[0] > 0.2 && whole[1] < 0.05 && whole[2] < 0.001 && whole[3] < 0.001, "{whole:?}");
+        slices_keep_levels(&mut s, &[48, 96, 144], 4, second / 2);
+        // A short one plays its own window backwards, the mirror of what it plays forwards.
+        s.edit().clips[0].len = 48;
+        let short: Vec<f32> = levels(&s, 2, second / 4).into_iter().flatten().collect();
+        assert!(short.len() == 2 && short.iter().all(|l| *l > 0.01 && *l < 0.05), "the quiet second, all through its half second: {short:?}");
     }
 
     #[test]
