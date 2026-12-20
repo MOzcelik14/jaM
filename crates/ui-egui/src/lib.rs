@@ -1680,17 +1680,18 @@ impl LoopcraftApp {
     fn record_pass(&mut self) {
         let tick = self.transport.tick;
         let on = (self.recording && self.rolling()).then_some(self.session.song_mode);
-        let (was, last) = std::mem::replace(&mut self.pass, (on, tick));
+        // The take that ends keeps its own mode (`record_note`) until it has ended.
+        let (was, last) = self.pass;
         let mut movement = self.recording_move.take();
         if was.is_some() && was != on {
             let moved = movement.take();
             let end = if on.is_some() {
                 // Switching modes seeks to the other timeline. Only the departure belongs to this pass.
-                moved.map_or(last, |m| m.from)
+                moved.map_or(last, |m| m.lap.map_or(m.from, |(from, _)| from))
             } else {
                 // A wrap or seek the renderer made before the stop still counts.
                 if let Some(m) = moved {
-                    self.record_landing(m.from, m.to, m.wrapped);
+                    self.record_move(m);
                 }
                 self.session.with_renderer(|r| r.recording_end.take().or(r.stopped_at).unwrap_or(tick))
             };
@@ -1698,6 +1699,7 @@ impl LoopcraftApp {
             self.write_next_lap(None);
             self.record(json!({"to": end}));
         }
+        self.pass = (on, tick);
         match on {
             Some(song) if was != on => {
                 let from = if song { self.session.with_renderer(|r| r.recording_start.take()).unwrap_or(tick) } else { tick };
@@ -1705,19 +1707,23 @@ impl LoopcraftApp {
             }
             Some(false) => {
                 // Seeking back is no lap: the take goes on from where it lands, and what waits for
-                // the next lap lands in this one. A wrap counts even when the playhead is already past where it was.
-                let wrapped = match movement.take() {
-                    Some(m) if !m.wrapped => {
-                        if tick < last {
-                            self.record_landing(m.from, m.to, false);
-                        }
-                        false
+                // the next lap lands in this one. A wrap counts even when the playhead is already past
+                // where it was, and closes the lap where the renderer wrapped.
+                let (lap, seek) = match movement.take() {
+                    Some(m) if m.wrapped => (Some(m.from), None),
+                    Some(m) => (m.lap.map(|(from, _)| from), Some(m)),
+                    None => {
+                        let pattern = self.session.live.recording_pattern().unwrap_or(self.session.pattern);
+                        ((tick < last).then(|| f64::from(self.session.project.pattern_len(pattern))), None)
                     }
-                    Some(_) => true,
-                    None => tick < last,
                 };
-                if wrapped {
-                    self.record_landing(f64::from(self.session.project.pattern_len(self.session.pattern)), 0.0, true);
+                if let Some(departure) = lap {
+                    self.record_landing(departure, 0.0, true);
+                }
+                if let Some(m) = seek
+                    && (if lap.is_some() { m.to < m.from } else { tick < last })
+                {
+                    self.record_landing(m.from, m.to, false);
                 }
             }
             _ => {}
@@ -1725,8 +1731,16 @@ impl LoopcraftApp {
         if on == Some(true)
             && let Some(m) = movement
         {
-            self.record_landing(m.from, m.to, m.wrapped);
+            self.record_move(m);
         }
+    }
+
+    /// A move of the renderer's playhead: a wrap it made before a seek closes its lap first.
+    fn record_move(&mut self, m: loopcraft_audio::RecordingMove) {
+        if let Some((from, to)) = m.lap {
+            self.record_landing(from, to, true);
+        }
+        self.record_landing(m.from, m.to, m.wrapped);
     }
 
     fn record_landing(&mut self, departure: f64, arrival: f64, wrapped: bool) {
@@ -1789,7 +1803,9 @@ impl LoopcraftApp {
         if steps {
             (note["start"], note["live"]) = (json!(start), json!(true));
         }
-        let boundary = if self.session.song_mode {
+        // A take ended by switching modes is still the one its notes go into.
+        let song = self.pass.0.unwrap_or(self.session.song_mode);
+        let boundary = if song {
             self.session.with_renderer(|r| r.song_recording_boundary())
         } else {
             // The pattern goes round at its end (Record as steps puts a strike there on the next lap itself).
@@ -1797,7 +1813,7 @@ impl LoopcraftApp {
             (!steps).then(|| (Some(0), self.session.project.pattern_len(pattern)))
         };
         // A pattern's playhead can rest on its end between two audio buffers before it wraps.
-        let before = |boundary: f64| if self.session.song_mode { start < boundary } else { start <= boundary };
+        let before = |boundary: f64| if song { start < boundary } else { start <= boundary };
         if let Some((next, boundary)) = boundary
             && before(f64::from(boundary))
             && begin >= boundary
@@ -4182,6 +4198,68 @@ mod tests {
         // A whole bar and four ticks go by before the next frame.
         advance(&mut app, 96000 + 1000);
         assert!(app.transport.tick > 0.0 && !app.session.live.recording_pass(), "the lap closed the take");
+    }
+
+    #[test]
+    fn a_lap_closes_where_the_renderer_wrapped_when_a_longer_pattern_is_selected_first() {
+        let (mut app, _dir) = app("pattern-wrap-select");
+        app.exec("pattern.length", json!({"bars": 1}));
+        let bar = app.session.project.bar_ticks();
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": bar + 4 * STEP, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        // The playhead goes round, and a two-bar pattern is selected before the app's next frame sees it.
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; (96000 + 1000) * 2]));
+        app.exec("pattern.add", json!({}));
+        app.exec("pattern.length", json!({"bars": 2}));
+        advance(&mut app, 0);
+        assert!(!app.session.live.recording_pass(), "the lap closed the take");
+        assert!(notes(&app).iter().any(|n| n.0 == bar + 4 * STEP), "the note past the lap played is kept: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_wrap_before_a_seek_the_app_has_not_seen_still_closes_the_lap() {
+        for looping in [true, false] {
+            let (mut app, _dir) = app("pattern-wrap-seek");
+            app.exec("options.loopRecord", json!({"on": looping}));
+            app.exec("transport.record", json!({}));
+            app.exec("transport.play", json!({}));
+            advance(&mut app, 0);
+            advance(&mut app, 95000);
+            app.play(62, true, None);
+            advance(&mut app, 500);
+            app.play(62, false, None);
+            // The playhead goes round, then seeks, before the app's next frame sees either.
+            app.session.with_renderer(|r| r.render(&mut [0.0; 6000]));
+            app.exec("transport.seek", json!({"tick": 4 * STEP}));
+            advance(&mut app, 0);
+            if looping {
+                app.exec("transport.stop", json!({}));
+                advance(&mut app, 0);
+                assert_eq!(notes(&app), vec![(0, 62, STEP)], "the note lands on the lap played");
+            } else {
+                assert!(!app.session.live.recording_pass(), "the lap closed the take");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_note_of_a_pattern_take_ended_by_song_mode_stays_inside_the_pattern() {
+        let (mut app, _dir) = app("pattern-end-mode");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        app.exec("transport.mode", json!({"mode": "song"}));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let bar = app.session.project.bar_ticks();
+        assert_eq!((notes(&app), app.session.project.pattern_len(0)), (vec![(15 * STEP, 62, STEP)], bar));
     }
 
     #[test]
