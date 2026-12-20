@@ -499,7 +499,7 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32, hold:
     }
 }
 
-/// A discontinuity in armed song playback, in song ticks.
+/// A discontinuity in armed playback, in song or pattern ticks.
 #[derive(Clone, Copy)]
 pub struct RecordingMove {
     pub from: f64,
@@ -1369,7 +1369,7 @@ impl Renderer {
         if self.playing && self.recording && self.lead.is_some() {
             // Moved during the lead-in: the take begins where playback will.
             self.recording_start = Some(to);
-        } else if self.playing && self.recording && self.mode == PlayMode::Song && from != to {
+        } else if self.playing && self.recording && from != to {
             let movement = self.recording_move.get_or_insert(RecordingMove { from, to, wrapped });
             movement.to = to;
             movement.wrapped &= wrapped;
