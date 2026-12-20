@@ -1776,8 +1776,13 @@ impl LoopcraftApp {
         if steps {
             (note["start"], note["live"]) = (json!(start), json!(true));
         }
-        if self.session.song_mode
-            && let Some((next, boundary)) = self.session.with_renderer(|r| r.song_recording_boundary())
+        let boundary = if self.session.song_mode {
+            self.session.with_renderer(|r| r.song_recording_boundary())
+        } else {
+            // The pattern goes round at its end (Record as steps puts a strike there on the next lap itself).
+            (!steps).then(|| (Some(0), self.session.project.pattern_len(self.session.pattern)))
+        };
+        if let Some((next, boundary)) = boundary
             && start < f64::from(boundary)
             && begin >= boundary
         {
@@ -4002,6 +4007,30 @@ mod tests {
         app.record_audio();
         let files = std::fs::read_dir(dir.join("recordings")).map_or(0, Iterator::count);
         assert!(app.take.is_none() && app.session.project.channels.len() == channels && app.session.project.clips.is_empty() && files == 0);
+    }
+
+    #[test]
+    fn a_note_snapped_to_the_end_of_a_looping_pattern_stays_inside_it() {
+        // One bar is 96000 frames; a key struck just before its end snaps to the end. The next lap
+        // starts with it, or with no next lap (Loop record off, or a stop first) it is the last step.
+        for (looping, stop_early, landed) in [(true, false, 0), (false, false, 15 * STEP), (true, true, 15 * STEP)] {
+            let (mut app, _dir) = app("pattern-end");
+            app.exec("options.loopRecord", json!({"on": looping}));
+            app.exec("transport.record", json!({}));
+            app.exec("transport.play", json!({}));
+            advance(&mut app, 0);
+            advance(&mut app, 95000);
+            app.play(62, true, None);
+            advance(&mut app, 500);
+            app.play(62, false, None);
+            if !stop_early {
+                advance(&mut app, 3000);
+            }
+            app.exec("transport.stop", json!({}));
+            advance(&mut app, 0);
+            let bar = app.session.project.bar_ticks();
+            assert_eq!((notes(&app), app.session.project.pattern_len(0)), (vec![(landed, 62, STEP)], bar), "loop {looping}, stopped early {stop_early}");
+        }
     }
 
     #[test]
