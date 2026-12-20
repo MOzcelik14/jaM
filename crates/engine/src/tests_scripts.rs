@@ -97,6 +97,46 @@ fn a_script_is_one_undo_step_unless_it_asks_for_each() {
 }
 
 #[test]
+fn a_script_that_undoes_or_redoes_is_no_edit() {
+    let mut s = Session::default();
+    let start = s.project.tempo;
+    // A line at a time, as `run -c` and View > Script output run them: each is a script.
+    run(&mut s, "transport.tempo {\"bpm\": 120}");
+    run(&mut s, "edit.undo");
+    assert_eq!((s.project.tempo, s.history()), (start, (vec![], vec!["Run script"])));
+    assert_eq!(run(&mut s, "edit.redo")["result"]["changed"], true);
+    assert_eq!((s.project.tempo, s.history()), (120.0, (vec!["Run script"], vec![])));
+    // A second undo steps back further than the first, not back over it.
+    run(&mut s, "transport.tempo {\"bpm\": 130}");
+    run(&mut s, "edit.undo\nedit.undo");
+    assert_eq!((s.project.tempo, s.history().1.len()), (start, 2));
+    // Edits beside a step are each a step, as by hand; one run by a script inside is seen too.
+    run(&mut s, "edit.step {\"steps\": 1}\ntransport.tempo {\"bpm\": 140}");
+    assert_eq!(s.history(), (vec!["Run script", "Set tempo"], vec![]));
+    run(&mut s, "script.run {\"text\": \"edit.undo\"}");
+    assert_eq!((s.project.tempo, s.history().1), (120.0, vec!["Set tempo"]));
+}
+
+#[test]
+fn undo_in_a_script_ends_the_current_drag() {
+    let mut s = Session::default();
+    let start = s.project.tempo;
+    command(&mut s, "transport.tempo", json!({"bpm": 110}));
+    let out = run(
+        &mut s,
+        r#"transport.tempo {"bpm": 120, "drag": "tempo"}
+edit.undo
+transport.tempo {"bpm": 130, "drag": "tempo"}
+edit.undo
+edit.undo"#,
+    );
+    assert_eq!(out["result"]["changed"], true);
+    assert_eq!(s.project.tempo, start);
+    command(&mut s, "edit.redo", json!({}));
+    assert_eq!(s.project.tempo, 110.0);
+}
+
+#[test]
 fn errors_name_their_line_and_leave_the_project_as_it_was() {
     let mut s = Session::default();
     run(&mut s, "transport.tempo {\"bpm\": 100}");

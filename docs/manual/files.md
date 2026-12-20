@@ -17,7 +17,7 @@ uses, which it refers to by path.
 | Recent ▸ | | The ten projects last opened or saved, newest first. One whose file is gone is dimmed: choosing it takes it off the list. **Clear list** empties it |
 | Save | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Asks for a place the first time |
 | Save as… | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | |
-| Save new version | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | Saves beside the project under the next number: `song.loopproj`, then `song_2.loopproj` |
+| Save new version | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | Saves beside the project under the next free number: `song.loopproj`, then `song_2.loopproj`; a version that is already there is never replaced |
 | Revert to saved | | Throws away the changes since the last save |
 | Demo songs ▸ | | One of the four built-in [demo songs](#demo-songs) |
 | Save as template… | | Keeps the project as a named template |

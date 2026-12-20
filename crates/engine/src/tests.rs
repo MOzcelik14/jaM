@@ -433,6 +433,11 @@ fn versions_revert_metronome_and_view() {
     run(&mut s, "file.save", json!({"path": dir.join("beat").to_str().unwrap()}));
     assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_2.loopproj"));
     assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_3.loopproj"));
+    // From the reopened original, a new version skips the numbers taken and leaves them as they are.
+    let beat_2 = std::fs::read(dir.join("beat_2.loopproj")).unwrap();
+    run(&mut s, "file.open", json!({"path": dir.join("beat.loopproj").to_str().unwrap()}));
+    assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_4.loopproj"));
+    assert_eq!(std::fs::read(dir.join("beat_2.loopproj")).unwrap(), beat_2);
     run(&mut s, "transport.tempo", json!({"bpm": 77}));
     run(&mut s, "file.revert", json!({}));
     assert_eq!(s.project.tempo, 130.0);
@@ -447,6 +452,37 @@ fn versions_revert_metronome_and_view() {
     assert_eq!(run(&mut s, "options.typingKeyboard", json!({}))["on"], false);
     run(&mut s, "transport.panic", json!({}));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn concurrent_version_saves_keep_both_projects() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-concurrent-versions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("beat.loopproj");
+    run(&mut Session::default(), "file.save", json!({"path": original}));
+    let ready = std::sync::Barrier::new(2);
+    let save = |bpm| {
+        let mut s = Session::default();
+        run(&mut s, "file.open", json!({"path": original}));
+        run(&mut s, "transport.tempo", json!({"bpm": bpm}));
+        ready.wait();
+        let result = run(&mut s, "file.saveNewVersion", json!({}));
+        assert_eq!(json!(s.path), result["path"]);
+        std::path::PathBuf::from(s.path.unwrap())
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| save(90));
+        let second = save(110);
+        (first.join().unwrap(), second)
+    });
+    let mut paths = [first.clone(), second.clone()];
+    paths.sort();
+    assert_eq!(paths, [dir.join("beat_2.loopproj"), dir.join("beat_3.loopproj")]);
+    for (path, bpm) in [(first, 90.0), (second, 110.0)] {
+        let saved: Project = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.tempo, bpm);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -763,4 +799,23 @@ fn note_commands_that_change_nothing_leave_no_undo_step_and_no_unsaved_work() {
     assert!(Session::new(old.clone()).project.patterns[0].notes.is_empty());
     s.replace_project(old, None);
     assert!(s.project.patterns[0].notes.is_empty());
+}
+
+#[test]
+fn note_set_and_remove_refuse_a_negative_or_fractional_index() {
+    let mut s = Session::default();
+    for start in [0, 24, 48] {
+        run(&mut s, "note.add", json!({"start": start, "key": 60}));
+    }
+    let before = s.project.clone();
+    for bad in [json!(-1), json!(-0.5), json!(0.9), json!(1.5), json!(null)] {
+        assert!(s.execute("note.remove", &json!({"index": bad})).is_err(), "note.remove {bad}");
+        assert!(s.execute("note.set", &json!({"index": bad, "key": 72})).is_err(), "note.set {bad}");
+    }
+    assert!(Arc::ptr_eq(&s.project, &before));
+    // A whole index works however it is written.
+    run(&mut s, "note.set", json!({"index": 1.0, "key": 72}));
+    run(&mut s, "note.remove", json!({"index": 0}));
+    let id = s.project.channels[0].id;
+    assert_eq!(s.project.patterns[0].notes[&id].iter().map(|n| n.key).collect::<Vec<_>>(), [72, 60]);
 }

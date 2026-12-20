@@ -1435,13 +1435,55 @@ fn the_metronome_accents_the_bar_of_the_time_signature() {
         // Two bars and the downbeat of the third, through the pattern's loop point.
         let (project, tps) = (r.project.clone(), r.ticks_per_sample(120.0));
         r.advance(&project.channels, 2 * bar_frames + 8, tps);
-        let mut starts: Vec<(usize, bool)> = r.clicks.iter().map(|c| (c.0, c.2 > 1000.0)).collect();
-        // A click that lands on the loop point may be counted on both sides of it.
-        starts.dedup_by(|a, b| a.0.abs_diff(b.0) < 4);
+        let starts: Vec<(usize, bool)> = r.clicks.iter().map(|c| (c.0, c.2 > 1000.0)).collect();
         let accents: Vec<usize> = starts.iter().filter(|c| c.1).map(|c| c.0).collect();
         assert_eq!(accents.len(), 3, "{beats_per_bar}/{beat_unit}: {starts:?}");
         assert!(accents.iter().enumerate().all(|(bar, at)| at.abs_diff(bar * bar_frames) < 4), "{beats_per_bar}/{beat_unit}: a bar apart, {accents:?}");
         assert_eq!(starts.len(), 2 * beats_per_bar as usize + 1, "{beats_per_bar}/{beat_unit}: a click on every beat of the signature");
+    }
+}
+
+#[test]
+fn the_metronome_clicks_the_loop_point_once_across_blocks() {
+    let p = Project { tempo: 120.0, ..Project::default() };
+    let mut r = Renderer::new(Arc::new(p), bank(), 44100.0);
+    r.metronome = true;
+    r.play();
+    let (project, tps) = (r.project.clone(), r.ticks_per_sample(120.0));
+    let (mut starts, mut played) = (Vec::new(), 0);
+    // Eight seconds of 512-frame blocks: the one-bar pattern wraps three times, mid-block.
+    while played < 44100 * 8 {
+        r.clicks.clear();
+        r.advance(&project.channels, 512, tps);
+        starts.extend(r.clicks.iter().map(|c| (c.0 + played, c.2 > 1000.0)));
+        played += 512;
+    }
+    // Sixteen beats and the downbeat that starts the fifth pass, in the last block.
+    assert_eq!(starts.len(), 17, "one click a beat: {starts:?}");
+    assert!(starts.windows(2).all(|w| w[1].0.abs_diff(w[0].0 + 22050) < 2), "a beat apart: {starts:?}");
+    assert!(starts.iter().enumerate().all(|(i, c)| c.1 == (i % 4 == 0)), "the bar accented: {starts:?}");
+}
+
+#[test]
+fn the_metronome_clicks_once_at_markers_that_let_playback_continue() {
+    for kind in [MarkerKind::Record, MarkerKind::Jump] {
+        let marker = loopcraft_project::Marker { tick: PPQ, kind, to: 0, ..Default::default() };
+        let p = Arc::new(Project { tempo: 123.0, markers: vec![marker], jumps: loopcraft_project::perform::Quantize::Bar, ..Project::default() });
+        let mut r = Renderer::new(p.clone(), bank(), 44100.0);
+        r.mode = PlayMode::Song;
+        r.loop_range = Some((0.0, f64::from(4 * PPQ)));
+        r.metronome = true;
+        r.seek(f64::from(PPQ - 1));
+        r.play();
+        let tps = r.ticks_per_sample(p.tempo);
+        r.advance(&p.channels, 512, tps);
+        if kind == MarkerKind::Jump {
+            assert_eq!(r.jump, Some((f64::from(4 * PPQ), 0.0)));
+        } else {
+            assert!(r.take_record());
+        }
+        let starts: Vec<_> = r.clicks.iter().map(|click| click.0).collect();
+        assert_eq!(starts, [(1.0 / tps) as usize], "{kind:?}");
     }
 }
 
@@ -1481,4 +1523,55 @@ fn a_render_made_a_slice_at_a_time_is_the_render_made_at_once() {
     let mut sliced = Offline::whole(project, bank, 8000, PlayMode::Pattern(0), 0.3);
     while sliced.step(1) {}
     assert!(sliced.finish().0.channels == whole.channels);
+}
+
+#[test]
+fn the_metronome_clicks_once_on_the_loop_point() {
+    // Tempos and blocks whose last block before the loop point runs a little past it.
+    for (bpm, rate, block) in [(120.0, 44100.0, 512), (130.0, 44100.0, 512), (97.0, 48000.0, 256)] {
+        let p = Project { tempo: bpm, ..Project::default() };
+        let mut r = Renderer::new(Arc::new(p), bank(), rate);
+        r.metronome = true;
+        r.play();
+        let (project, tps) = (r.project.clone(), r.ticks_per_sample(bpm));
+        let (mut starts, mut played) = (Vec::new(), 0);
+        // Eight seconds: the one-bar pattern goes round three times or more.
+        while played < rate as usize * 8 {
+            r.clicks.clear();
+            r.advance(&project.channels, block, tps);
+            starts.extend(r.clicks.iter().map(|c| c.0 + played));
+            played += block;
+        }
+        let doubled: Vec<_> = starts.windows(2).filter(|w| w[1].abs_diff(w[0]) < 8).collect();
+        assert!(doubled.is_empty(), "{bpm} bpm, {block}-frame blocks: clicks on top of each other at {doubled:?}");
+        let beats = (played as f64 / f64::from(rate) * f64::from(bpm) / 60.0).ceil() as usize;
+        assert_eq!(starts.len(), beats, "{bpm} bpm: one click a beat");
+    }
+}
+
+#[test]
+fn the_metronome_clicks_once_on_a_recording_marker_on_a_downbeat() {
+    // A Start recording marker on the second bar's downbeat of a two-bar song loop.
+    let marker = loopcraft_project::Marker { tick: 4 * PPQ, kind: MarkerKind::Record, ..Default::default() };
+    let p = Arc::new(Project { tempo: 130.0, markers: vec![marker], ..Project::default() });
+    let mut r = Renderer::new(p.clone(), bank(), 44100.0);
+    r.mode = PlayMode::Song;
+    r.loop_range = Some((0.0, f64::from(8 * PPQ)));
+    r.metronome = true;
+    r.play();
+    let tps = r.ticks_per_sample(p.tempo);
+    let (mut starts, mut played, mut recorded) = (Vec::new(), 0, false);
+    while played < 44100 * 8 {
+        r.clicks.clear();
+        r.advance(&p.channels, 512, tps);
+        recorded |= r.take_record();
+        starts.extend(r.clicks.iter().map(|c| (c.0 + played, c.2 > 1000.0)));
+        played += 512;
+    }
+    assert!(recorded, "the marker starts recording");
+    let beats = (played as f64 / 44100.0 * 130.0 / 60.0).ceil() as usize;
+    assert_eq!(starts.len(), beats, "one click a beat: {starts:?}");
+    let beat = 44100.0 * 60.0 / 130.0;
+    assert!(starts.iter().enumerate().all(|(i, c)| c.0.abs_diff((i as f64 * beat) as usize) < 2), "on the beats: {starts:?}");
+    assert!(starts.iter().enumerate().all(|(i, c)| c.1 == (i % 4 == 0)), "the bar accented: {starts:?}");
 }

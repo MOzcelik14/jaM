@@ -1152,7 +1152,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             g.line_segment([pos2(grid.left(), y + key_h), pos2(grid.right(), y + key_h)], line(t::GRID_BAR()));
         }
         let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, key_h));
-        let sounding = app.piano.previewing == Some((ch.id, key as u8));
+        let sounding = app.piano.previewing == Some((ch.id, key as u8)) || app.held.iter().any(|held| held.0 == key as u8 && held.1.id() == Some(ch.id));
         // White rows span the keyboard; black keys are shorter and sit on top, like the real thing.
         let white = key_rect.shrink2(vec2(0.0, 0.5));
         k.rect_filled(white, 0.0, key_color(sounding && !is_black(key), WHITE_KEY));

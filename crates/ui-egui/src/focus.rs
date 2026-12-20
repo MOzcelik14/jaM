@@ -1513,6 +1513,18 @@ mod tests {
     }
 
     #[test]
+    fn no_command_takes_f10_or_tab_from_the_keyboard() {
+        let mut rig = rig();
+        for keys in ["F10", "Tab"] {
+            let bound = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": "options.metronome", "shortcut": keys}));
+            assert!(bound.is_err(), "{keys}");
+        }
+        let metronome = rig.app().session.metronome;
+        press(&mut rig, Modifiers::NONE, Key::F10);
+        assert_eq!((at(&rig), rig.app().session.metronome), ("menu.file".to_string(), metronome));
+    }
+
+    #[test]
     fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
         let mut rig = rig();
         let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);

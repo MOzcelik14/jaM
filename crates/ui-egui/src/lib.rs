@@ -698,6 +698,10 @@ pub struct LoopcraftApp {
     /// sounding.
     pedal: Vec<u8>,
     sustained: Vec<u8>,
+    /// The input port and MIDI channel of each melodic key that is still down.
+    melodic_inputs: std::collections::BTreeMap<u8, (Arc<str>, u8)>,
+    /// Keys held on the rack preview's MIDI channel (see [`rack::midi`]).
+    previewed: Vec<rack::Previewed>,
     /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
     /// channel of that wheel.
     bent: Option<(usize, u8)>,
@@ -805,6 +809,8 @@ impl LoopcraftApp {
             held: Vec::new(),
             pedal: Vec::new(),
             sustained: Vec::new(),
+            melodic_inputs: Default::default(),
+            previewed: Vec::new(),
             bent: None,
             bound: (None, Vec::new()),
             recorder: None,
@@ -1631,7 +1637,7 @@ impl LoopcraftApp {
             let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
             let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
             let mut bound: Vec<_> = commands.chain(scripts).collect();
-            // Most modifiers first: Ctrl+Shift+Z must win over Ctrl+Z.
+            // Process more specific bindings first when several shortcuts arrive in one frame.
             bound.sort_by_key(|(s, _)| std::cmp::Reverse(u8::from(s.modifiers.shift) + u8::from(s.modifiers.alt) + u8::from(s.modifiers.command)));
             self.bound = (Some(revision), bound);
         }
@@ -1655,7 +1661,19 @@ impl LoopcraftApp {
             // In a text field Ctrl/Cmd+C, X and V are the field's (a browser sends their keys too).
             let field_s = typing && prefs::clipboard(&control::format_shortcut(shortcut.modifiers, shortcut.logical_key));
             let kept = if typing { !shortcut.modifiers.command || field_s } else { own };
-            if kept || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+            if kept {
+                continue;
+            }
+            // An unbound combination must not consume the key or run a shorter binding.
+            let pressed = ctx.input_mut(|i| {
+                let before = i.events.len();
+                i.events.retain(|e| {
+                    !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers))
+                });
+                i.events.len() < before
+            });
+            if !pressed {
                 continue;
             }
             match target {
@@ -1795,15 +1813,19 @@ impl LoopcraftApp {
     /// selected channel. While a MIDI keyboard's sustain pedal is down a key let go keeps sounding
     /// (and recording) until the pedal lifts ([`Self::pedal`]); struck again, it ends and starts
     /// over. `vel` (0–1) is how hard the key was struck; keys with no touch leave it to the engine.
-    fn play(&mut self, note: u8, on: bool, vel: Option<f32>) {
+    /// Returns true when the strike starts a note.
+    fn play(&mut self, note: u8, on: bool, vel: Option<f32>) -> bool {
+        if !on {
+            self.melodic_inputs.remove(&note);
+        }
         let sustained = self.sustained.iter().position(|key| *key == note).map(|at| self.sustained.swap_remove(at));
         if on && sustained.is_some() {
             self.sound(note, false, None);
         } else if !on && !self.pedal.is_empty() && self.held.iter().any(|held| held.0 == note) {
             self.sustained.push(note);
-            return;
+            return false;
         }
-        self.sound(note, on, vel);
+        self.sound(note, on, vel)
     }
 
     /// The sustain pedal of MIDI channel `channel` went down, or came up: with no pedal down any
@@ -1826,14 +1848,14 @@ impl LoopcraftApp {
     /// engine's `record.key`. With Record as steps on, the strike is written as it goes down,
     /// where it was played (the engine puts it on the nearest step), and its release writes nothing;
     /// one struck outside the take is not written at all.
-    fn sound(&mut self, note: u8, on: bool, vel: Option<f32>) {
+    fn sound(&mut self, note: u8, on: bool, vel: Option<f32>) -> bool {
         let (tick, rolling, now) = (self.transport.tick, self.rolling(), self.now);
         let grid = self.snap_grid(STEP, self.session.project.bar_ticks());
         let key = |channel: usize| json!({"channel": channel, "key": note, "on": on, "vel": vel, "seconds": now, "grid": grid});
         match (on, self.held.iter().position(|h| h.0 == note)) {
             (true, None) => {
                 let channel = self.session.channel;
-                let Some(ch) = self.session.project.channels.get(channel) else { return };
+                let Some(ch) = self.session.project.channels.get(channel) else { return false };
                 let held = self.session.live.hold_channel(ch.id);
                 self.exec("record.key", key(channel));
                 // Playback that started in this frame's input (this key ending a wait for input, an
@@ -1854,12 +1876,13 @@ impl LoopcraftApp {
                     self.record_note(note, held.clone(), at, at, vel);
                 }
                 self.held.push((note, held, start, vel));
+                return true;
             }
             (false, Some(at)) => {
                 let (note, channel, start, vel) = self.held.remove(at);
                 let Some(index) = channel.index(&self.session.project) else {
                     self.session.live.release_key();
-                    return;
+                    return false;
                 };
                 self.exec("record.key", key(index));
                 if self.recording
@@ -1872,16 +1895,24 @@ impl LoopcraftApp {
             }
             _ => {}
         }
+        false
     }
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
     /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
-    /// is on. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
-    /// key pressure goes to its hosted instrument. Controllers move what they are linked to (a
-    /// linked wheel or pedal then neither bends nor holds); while automation is recorded the wheel
-    /// and the linked controllers write their curves (the engine's `follow`). An external clock
-    /// moves the transport.
+    /// is on; those on the performance pads' or the rack preview's MIDI channel launch pads or play
+    /// the rack's channels in turn instead. The sustain pedal holds keys let go, the pitch wheel
+    /// bends the selected channel and key pressure goes to its hosted instrument. Controllers move
+    /// what they are linked to (a linked wheel or pedal then neither bends nor holds); while
+    /// automation is recorded the wheel and the linked controllers write their curves (the
+    /// engine's `follow`). An external clock moves the transport.
     fn midi_input(&mut self) {
+        let events = self.settings.midi_events();
+        self.route_midi(events, None);
+    }
+
+    /// When draining old connections, disabled ports may only release keys and lift sustain.
+    fn route_midi(&mut self, events: Vec<(Arc<str>, midi::MidiEvent)>, enabled: Option<&std::collections::BTreeSet<String>>) {
         // The wheel bends the selected channel: one bent before goes back to its middle.
         if let Some((old, _)) = self.bent.filter(|(old, _)| *old != self.session.channel) {
             self.bent = None;
@@ -1891,15 +1922,31 @@ impl LoopcraftApp {
         // the renderer from the MIDI thread when that is too loose.
         let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(Option<u8>, f32)>::new(), None);
         let mut routing = None;
-        for (port, event) in self.settings.midi_events() {
+        for (port, event) in events {
+            let disabled = enabled.is_some_and(|ports| !ports.contains(&*port));
+            if disabled {
+                match event {
+                    midi::MidiEvent::Note(note) if note.vel == 0 => {}
+                    midi::MidiEvent::Control(control) if control.pedal() == Some(false) => {
+                        self.pedal(control.channel, false);
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
             match event {
-                midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
+                midi::MidiEvent::Note(note) if rack::release(self, &port, note) || perform::midi(self, note) || rack::midi(self, &port, note) => {}
                 midi::MidiEvent::Note(note) => {
+                    if disabled && !self.owns_melodic_note(&port, note) {
+                        continue;
+                    }
                     let vel = prefs::velocity_of(&port).apply(note.vel);
                     if note.vel > 0 {
                         self.settings.struck.insert(port.clone(), note.vel);
                     }
-                    self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0));
+                    if self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0)) {
+                        self.melodic_inputs.insert(note.key, (port, note.channel));
+                    }
                 }
                 midi::MidiEvent::Control(control) => {
                     let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
@@ -1952,7 +1999,13 @@ impl LoopcraftApp {
             focus::keys(self, ctx);
             self.typing_keyboard(ctx);
         }
-        self.midi_input();
+        if !self.settings.midi_reconnect_pending(&self.session) {
+            self.midi_input();
+        }
+    }
+
+    fn owns_melodic_note(&self, port: &Arc<str>, note: midi::MidiNote) -> bool {
+        self.melodic_inputs.get(&note.key).is_some_and(|(source, channel)| source == port && *channel == note.channel)
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,

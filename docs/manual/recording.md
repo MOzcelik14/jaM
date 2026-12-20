@@ -49,6 +49,14 @@ recording was checked against a scripted clock; what needs a device was not.
     bends the notes. Taking over, it lets go of the keys the pedal held and of the bend.
   - **Aftertouch**: channel and key pressure go to a plugin instrument (CLAP; key pressure only for
     VST3). The built-in instruments do not answer to it.
+  - **Rack preview**: pick a MIDI channel under **Rack preview** at the foot of the MIDI settings
+    (kept as `midi_rack_preview`, 1–16, in `options.get`; 0 is off). Keys on that channel play the
+    channel rack's channels in turn instead of the selected one: C4 (note 48) the first channel the
+    rack shows, C#4 the next and so on, each at the pitch its steps play, for as long as the key is
+    held (they sound only, and are not recorded). Handy for a kit spread over sampler channels. Keys on any other MIDI channel still play
+    the selected channel as usual; the [performance pads' channel](performance.md) comes first
+    while performance mode is on. Switching ports on or off, or **Rescan**, connects the ports anew
+    and ends the notes the rack preview holds.
 
 ## Step entry
 

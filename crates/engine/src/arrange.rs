@@ -2148,13 +2148,13 @@ mod tests {
 
     #[test]
     fn a_script_that_undoes_a_track_step_disarms_when_undone_or_redone() {
-        // A script that undoes a track insert made from the playlist: its own undo and redo put
-        // the inserted track back and take it away again, so each disarms.
+        // A script that undoes a track insert made from the playlist undoes it as by hand: the
+        // redo puts the inserted track back and the undo takes it away again, so each disarms.
         let mut s = Session::default();
         run(&mut s, "playlist.track", json!({"track": 3, "name": "Vox"}));
         run(&mut s, "playlist.insertTrack", json!({"track": 0}));
         script(&mut s, "edit.undo {}").unwrap();
-        for (step, row) in [("edit.undo", 3), ("edit.redo", 4)] {
+        for (step, row) in [("edit.redo", 3), ("edit.undo", 4)] {
             arm(&mut s, row);
             assert_eq!(vox(&s), Some("Vox".into()), "{step}");
             run(&mut s, step, json!({}));

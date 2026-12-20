@@ -1128,6 +1128,12 @@ impl Renderer {
 
     /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
+        self.hold_note(channel, key, vel, key);
+    }
+
+    /// As [`Renderer::note_on`], let go by `hold` instead of its key: [`Renderer::note_off`] with
+    /// `hold` ends it, and leaves alone a note of the same key held by another.
+    pub fn hold_note(&mut self, channel: usize, key: u8, vel: f32, hold: u8) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
@@ -1138,7 +1144,7 @@ impl Renderer {
         if let Some(ch) = channels.get(channel) {
             self.events.clear();
             channel::expand(channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(channels, note.seed, 0, tps, Some((ch.id, key)));
+            self.play_events(channels, note.seed, 0, tps, Some((ch.id, hold)));
         }
         self.live = live;
     }
@@ -2080,15 +2086,27 @@ impl Renderer {
             self.anchor();
             // A marker that acts, or a jump that waits, cuts the stretch short where it lies.
             let stop = self.next_stop(end);
-            let end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
-            let left = end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
+            let stretch_end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
+            let left = stretch_end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
+            // The stretch's last frame can run past its end: what lies there belongs to after the wrap.
+            let until = stretch_end.map_or(t1, |e| t1.min(e));
             if self.metronome {
-                self.click(self.pos, t1, frame, tps, None);
+                // A recording marker or a deferred jump plays through the frame that crosses it.
+                let plays_through = match stop {
+                    Some((at, Some(i))) if at < t1 => match self.project.markers[i].kind {
+                        MarkerKind::Record => true,
+                        MarkerKind::Jump => self.project.jumps.next(&self.bars, at) > at,
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                let click_end = if plays_through { end.map_or(t1, |e| t1.min(e)) } else { until };
+                self.click(self.pos, click_end, frame, tps, None);
             }
             // While performing, the stretch is cut where a lane switches, for the switch to fall there.
-            let (until, mut at) = (end.map_or(t1, |e| t1.min(e)), self.pos);
+            let mut at = self.pos;
             loop {
                 let line = if self.performing() { self.switch(at, frame + ((at - self.pos) / tps) as usize) } else { None };
                 let to = line.map_or(until, |line| line.min(until));

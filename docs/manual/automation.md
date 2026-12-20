@@ -53,7 +53,7 @@ The point menu:
 | Mode | The shape of the stretch after this point: **Single curve**, **Hold** (stays until the next point), **Smooth**, **Half sine**, **Stairs**, **Pulse** |
 | Steps | How many stairs or pulses |
 | Reset tension | Straightens the stretch |
-| Type in value… | Sets the point's level in the target's own units: "-6 dB", "50% left", "138 BPM", "on" |
+| Type in value… | Sets the point's level in the target's own units: "-6 dB", "50% left", "138 BPM", "on", or a choice by its name ("High pass", "4 bars"): whatever the point's read-out shows |
 | Copy value, Paste value | |
 | Delete | |
 

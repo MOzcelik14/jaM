@@ -8,7 +8,9 @@ use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, MAX_EFFECTS, cmd, describe, flag, index, insert_mut, missing, need, no_history, parse_target, path_of, plugin_kind};
+use crate::commands::{
+    Command, MAX_EFFECTS, cmd, describe, flag, index, insert_mut, missing, need, need_index, no_history, parse_target, path_of, plugin_kind,
+};
 use crate::{Error, Result, Session};
 
 pub use loopcraft_project::MAX_INSERTS;
@@ -225,7 +227,7 @@ fn mixer_sidechain(s: &mut Session, p: &Value) -> Result<Value> {
 /// Effects run top to bottom, so order is part of the sound. Automation clips and controller
 /// links of the insert's effects follow them to their new slots.
 fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
-    let (from, to) = (need(p, "slot")? as usize, need(p, "to")? as usize);
+    let (from, to) = (need_index(p, "slot")?, need(p, "to")? as usize);
     let at = index(p, "insert", s.insert)?;
     let effects = &mut insert_mut(s, p)?.effects;
     if from >= effects.len() {
@@ -273,13 +275,13 @@ fn rekind(s: &mut Session, at: (usize, usize), was: PluginKind, now: PluginKind)
 
 /// The effect slot `slot` of the addressed insert.
 fn slot_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut EffectSlot> {
-    let i = need(p, "slot")? as usize;
+    let i = need_index(p, "slot")?;
     insert_mut(s, p)?.effects.get_mut(i).ok_or_else(|| missing("effect slot", i))
 }
 
 /// The addressed slot, as (insert, slot).
 fn slot_at(s: &Session, p: &Value) -> Result<(usize, usize)> {
-    Ok((index(p, "insert", s.insert)?, need(p, "slot")? as usize))
+    Ok((index(p, "insert", s.insert)?, need_index(p, "slot")?))
 }
 
 fn replace_effect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -294,7 +296,7 @@ fn replace_effect(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
-    let (i, slot) = (index(p, "insert", s.insert)?, need(p, "slot")? as usize);
+    let (i, slot) = (index(p, "insert", s.insert)?, need_index(p, "slot")?);
     let fx = s.project.mixer.get(i).ok_or_else(|| missing("mixer track", i))?.effects.get(slot).ok_or_else(|| missing("effect slot", slot))?;
     let kind = fx.plugin.kind.id();
     s.effect_clip = Some(fx.clone());
@@ -1776,5 +1778,31 @@ mod tests {
         mixer[2].sends = vec![Send { to: 1, level: 1.0, ..Send::default() }];
         send(&mut s, 3, 1, 1.0).unwrap();
         assert!(send(&mut s, 2, 3, 1.0).is_err());
+    }
+
+    #[test]
+    fn a_slot_that_is_no_index_names_no_effect() {
+        let mut s = Session::default();
+        for kind in ["reverb", "delay"] {
+            s.execute("mixer.addEffect", &json!({"insert": 1, "kind": kind})).unwrap();
+        }
+        s.execute("mixer.copyEffect", &json!({"insert": 1, "slot": 1})).unwrap();
+        let before = s.project.clone();
+        for slot in [json!(-1), json!(-0.5), json!(0.9), json!("0")] {
+            for (id, p) in [
+                ("mixer.removeEffect", json!({"insert": 1, "slot": slot})),
+                ("mixer.effect", json!({"insert": 1, "slot": slot, "mix": 0.2})),
+                ("mixer.moveEffect", json!({"insert": 1, "slot": slot, "to": 1})),
+                ("mixer.replaceEffect", json!({"insert": 1, "slot": slot, "kind": "chorus"})),
+                ("mixer.pasteEffect", json!({"insert": 1, "slot": slot})),
+                ("mixer.copyEffect", json!({"insert": 1, "slot": slot})),
+            ] {
+                assert!(s.execute(id, &p).is_err(), "{id} {p}");
+            }
+        }
+        assert_eq!(s.project, before, "the first effect was taken for a slot that names none");
+        // A whole number written with a fraction part is still that slot.
+        s.execute("mixer.removeEffect", &json!({"insert": 1, "slot": 1.0})).unwrap();
+        assert_eq!(s.project.mixer[1].effects.len(), 1);
     }
 }

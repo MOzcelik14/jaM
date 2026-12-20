@@ -30,7 +30,7 @@ pub const COMMANDS: &[Command] = &[
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
     no_history(cmd(
@@ -172,6 +172,9 @@ pub struct Prefs {
     pub midi_velocity: BTreeMap<String, Velocity>,
     /// The MIDI output port notes and clock are sent to, by name; empty is none.
     pub midi_output_port: String,
+    /// The MIDI channel, 1–16, whose keys play the channel rack's rows in turn from
+    /// [`RACK_PREVIEW_KEY`] up, each at its own pitch; 0 is none.
+    pub midi_rack_preview: u8,
     /// MIDI remote control, output, master sync, external clock and time code (the Options menu's switches).
     #[serde(flatten)]
     pub controllers: Switches,
@@ -226,6 +229,7 @@ impl Default for Prefs {
             midi_inputs: BTreeSet::new(),
             midi_velocity: BTreeMap::new(),
             midi_output_port: String::new(),
+            midi_rack_preview: 0,
             controllers: Switches::default(),
             shortcuts: BTreeMap::new(),
             script_shortcuts: BTreeMap::new(),
@@ -333,6 +337,14 @@ impl Velocity {
         let ([x0, y0], [x1, y1]) = (below.map(f64::from), above.map(f64::from));
         if x1 <= x0 { y0 } else { y0 + (y1 - y0) * (f64::from(vel) - x0) / (x1 - x0) }
     }
+}
+
+/// The key of the rack preview's MIDI channel that plays the first row: C4.
+pub const RACK_PREVIEW_KEY: u8 = 48;
+
+/// The MIDI channel (0..=15) whose keys play the channel rack's rows in turn, if one is set.
+pub fn rack_preview_channel() -> Option<u8> {
+    with(|prefs| prefs.midi_rack_preview.checked_sub(1))
 }
 
 /// The velocity curve of the MIDI input port `port`.
@@ -622,6 +634,7 @@ impl Prefs {
         self.ui_scale = self.ui_scale.filter(|scale| scale.is_finite()).map(|scale| scale.clamp(0.5, 2.5));
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
+        self.midi_rack_preview = self.midi_rack_preview.min(16);
         self.controllers.timecode_fps = loopcraft_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
         for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
@@ -636,10 +649,16 @@ impl Prefs {
             .filter(|(_, velocity)| *velocity != Velocity::default())
             .take(MAX_PORTS)
             .collect();
-        // Only real commands and well-formed shortcuts survive a hand-edited file.
+        // Only real commands and well-formed shortcuts survive a hand-edited file. One of the keys
+        // that move the keyboard among the controls leaves its command with none: its own could
+        // have been given to another since.
+        let usable = |keys: &str| spelled(keys).filter(|keys| navigation(keys).is_none());
         self.shortcuts = std::mem::take(&mut self.shortcuts)
             .into_iter()
-            .filter_map(|(id, keys)| Some((own_shortcut(&id).map(|_| id)?, if keys.is_empty() { keys } else { spelled(&keys)? })))
+            .filter_map(|(id, keys)| {
+                let keys = if keys.is_empty() { keys } else { spelled(&keys)? };
+                Some((own_shortcut(&id).map(|_| id)?, usable(&keys).unwrap_or_default()))
+            })
             .collect();
         // And of the scripts, all but the ones known to be gone (a folder that cannot be read just
         // now loses nothing), each bound to a well-formed shortcut that nothing else has: a command
@@ -656,7 +675,7 @@ impl Prefs {
             self.script_shortcuts = std::mem::take(&mut self.script_shortcuts)
                 .into_iter()
                 .filter_map(|(name, keys)| {
-                    Some(((!crate::scripts::gone(&name, all.as_ref())).then_some(name)?, spelled(&keys).filter(|keys| !clipboard(keys))?))
+                    Some(((!crate::scripts::gone(&name, all.as_ref())).then_some(name)?, usable(&keys).filter(|keys| !clipboard(keys))?))
                 })
                 .filter(|(_, keys)| taken.insert(keys.clone()))
                 .collect();
@@ -870,6 +889,18 @@ pub fn scoped_keys(shortcut: &str) -> String {
     parts.join("+")
 }
 
+/// Why a combination can run no command or script at all: it is one of the keys that move the
+/// keyboard among the controls, which the app's shortcuts would otherwise take first.
+fn navigation(shortcut: &str) -> Option<&'static str> {
+    match shortcut {
+        "Tab" | "Shift+Tab" => Some("Tab and Shift+Tab move the keyboard among the controls"),
+        "F10" | "Shift+F10" => Some("F10 puts the keyboard on the menu bar and Shift+F10 opens a control's menu"),
+        "Escape" => Some("Escape lets go of the control or menu that has the keyboard"),
+        "Up" | "Down" | "Left" | "Right" => Some("the arrows move the keyboard within the controls"),
+        _ => None,
+    }
+}
+
 /// Binds a combination to a command or one of the user's scripts, taking it from whichever
 /// command or script had it.
 fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
@@ -901,6 +932,9 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
     let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
     if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || scope == crate::PLAYLIST_GRID) {
         return Err(Error::BadParam(format!("{wanted} cannot run a grid command: {why}")));
+    }
+    if let Some(why) = navigation(&wanted) {
+        return Err(Error::BadParam(format!("{wanted} cannot run a command or script: {why}")));
     }
     let mut prefs = s.prefs();
     let taken = |keys: &str| !wanted.is_empty() && if scope.is_empty() { keys == wanted } else { scoped_keys(keys) == scoped_keys(&wanted) };
@@ -1050,6 +1084,18 @@ pub(crate) mod tests {
                 assert_eq!(shortcut_of(id), "Delete");
             }
         }
+        // The keys that move the keyboard among the controls run no command or script anywhere,
+        // not even from a file or options.set; Ctrl+Tab and Shift+Left still can.
+        for keys in ["Tab", "Shift+Tab", "Esc", "F10", "Shift+F10", "Left", "ArrowUp"] {
+            let Err(Error::BadParam(why)) = bind(s, json!({"command": "options.metronome", "shortcut": keys})) else { panic!("accepted {keys}") };
+            assert!(why.contains("cannot run a command or script"), "{why}");
+            assert_eq!(shortcut_of("options.metronome"), "Ctrl+M");
+        }
+        let saved = Prefs { shortcuts: [("options.metronome".to_string(), "F10".to_string())].into(), ..Prefs::default() }.clamped();
+        assert_eq!(saved.shortcut_of("options.metronome"), "");
+        bind(s, json!({"command": "options.metronome", "shortcut": "Ctrl+Tab"})).unwrap();
+        bind(s, json!({"command": "options.metronome", "shortcut": "Shift+Left"})).unwrap();
+        bind(s, json!({"command": "options.metronome"})).unwrap();
         assert_eq!((shortcut_of("pianoRoll.moveLeft"), shortcut_of("marker.prev")), ("Alt+Left".into(), "Alt+Left".into()));
 
         // '' unbinds; leaving the shortcut out gives the command its own back, taking it from its holder.
@@ -1435,15 +1481,17 @@ pub(crate) mod tests {
             "midi_inputs": ["Keys", "Pads"], "midi_velocity": {"Keys": {"curve": "soft", "amount": 0.25}}, "shortcuts": {"file.save": "Ctrl+K"}, "script_shortcuts": {}, "hidden_toolbars": ["snap"],
             "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
             "background": "grid", "background_tone": "mint", "groups": true,
-            "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
             "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true, "show_welcome": false,
             "high_contrast": true, "reduce_motion": true, "version": PREFS_VERSION,
         });
         // (More than one `json!` takes at once.)
         let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
-        let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
+        let midi = json!({
+            "midi_output_port": "Synth", "midi_rack_preview": 10, "midi_remote": true, "midi_output": true, "midi_sync": false,
+            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
+        });
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, sync, installed, json!({"always_piano_roll": true})] {
+        for more in [recording, midi, installed, json!({"always_piano_roll": true})] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
@@ -1475,10 +1523,15 @@ pub(crate) mod tests {
             (&json!(16), &json!(192_000), &json!(2.5), &json!(5), &json!(522.0))
         );
         assert!(revision() > before);
-        let out = next.execute("options.set", &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999, "precount_bars": 9})).unwrap();
+        let out = next
+            .execute(
+                "options.set",
+                &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999, "midi_rack_preview": 200, "precount_bars": 9}),
+            )
+            .unwrap();
         assert_eq!(
-            (&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"], &out["precount_bars"]),
-            (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126), &json!(4))
+            (&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"], &out["midi_rack_preview"], &out["precount_bars"]),
+            (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126), &json!(16), &json!(4))
         );
         assert_eq!(next.execute("options.set", &json!({"precount_bars": 0})).unwrap()["precount_bars"], 1);
         let out = next.execute("options.set", &json!({"buffer_size": 0, "sample_rate": 0, "output_device": "x".repeat(1000)})).unwrap();

@@ -299,7 +299,7 @@ skipped. On top of that, and nothing more:
 | `${name}`, `${name/json/pointer}` | Its JSON in the line, or within a JSON string its text; a [JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) reaches into it (`${result/clip}`). References nest: `${steps/${i}}` |
 | `repeat N {` … `}` | N turns (a whole number, or a list: a turn per item); `${i}` counts from 0 |
 | `stop if $name/pointer == <json>` | Ends the script when they are equal (numbers by value; a pointer to nothing is `null`) |
-| `# undo: each` | Each command its own undo step, instead of one for the whole script (as when the script opens a project or saves it under another name) |
+| `# undo: each` | Keeps each edit as its own undo step. The same applies when the script opens a project, saves it under another name, or moves through history with `edit.undo`, `edit.redo` or `edit.step` |
 
 The script is read whole first, so an unknown command id or a broken repeat runs nothing. A
 command that fails stops it, and the project and its undo history go back to what they were. Errors
