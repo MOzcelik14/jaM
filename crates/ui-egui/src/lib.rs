@@ -1976,9 +1976,22 @@ impl LoopcraftApp {
                     pressed.retain(|p| p.0 != key);
                     pressed.push((key, value));
                 }
-                midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
+                midi::MidiEvent::Sync { message, micros } => {
+                    // The wheel and the controllers moved before the transport does are acted on
+                    // first: where the song was when they moved (a recording pass writes them there).
+                    if !matches!(message, loopcraft_midi::sync::SyncMessage::Clock) {
+                        self.midi_moves(bend.take(), std::mem::take(&mut pressed), std::mem::take(&mut moved));
+                        routing = None;
+                    }
+                    controllers::clocked(self, message, micros);
+                }
             }
         }
+        self.midi_moves(bend, pressed, moved);
+    }
+
+    /// Acts on where the pitch wheel, key pressure and the controllers of a MIDI poll stand by now.
+    fn midi_moves(&mut self, bend: Option<(f32, u8)>, pressed: Vec<(Option<u8>, f32)>, moved: Vec<(midi::MidiControl, usize)>) {
         if let Some((amount, wheel)) = bend {
             let channel = self.session.channel;
             self.bent = (amount != 0.0).then_some((channel, wheel));
@@ -4450,6 +4463,35 @@ mod tests {
         fn poll(&mut self) -> Vec<(Arc<str>, midi::MidiEvent)> {
             self.0.borrow_mut().drain(..).filter_map(|m| Some((Arc::from("In"), midi::MidiEvent::parse_at(&m, 0)?))).collect()
         }
+    }
+
+    #[test]
+    fn the_wheels_moved_before_a_stop_in_the_same_poll_are_recorded() {
+        use loopcraft_project::Target;
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (app, _) = app("clock-wheel");
+        let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+        let id = app.session.project.channels[app.session.channel].id;
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("options.midiClockIn", json!({"on": true}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("options.midiRemote", json!({"on": true}));
+        app.exec("controller.link", json!({"target": {"type": "channel-volume", "channel": id}, "cc": 1}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 12000);
+        // The wheel up, the mod wheel down, then Stop, all in one poll.
+        queued.borrow_mut().extend([vec![0xE0, 0x7F, 0x7F], vec![0xB0, 1, 0], vec![0xFC]]);
+        app.midi_input();
+        assert!(!app.session.with_renderer(|r| r.playing), "the clock stopped the song");
+        let levels = |target: Target| {
+            let curve = app.session.project.automation.iter().find(|a| a.target == target);
+            curve.map(|a| a.points.iter().map(|p| p.value).collect::<Vec<_>>()).unwrap_or_default()
+        };
+        assert!(levels(Target::ChannelPitch { channel: id }).iter().any(|level| *level > 0.5), "{:?}", levels(Target::ChannelPitch { channel: id }));
+        assert!(levels(Target::ChannelVolume { channel: id }).contains(&0.0), "{:?}", levels(Target::ChannelVolume { channel: id }));
     }
 
     #[test]
