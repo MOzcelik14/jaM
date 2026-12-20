@@ -340,7 +340,7 @@ fn target(s: &Session, p: &Value) -> Result<(Target, String)> {
 }
 
 /// The controller a command names: (MIDI channel, controller number).
-fn source(p: &Value) -> Result<(u8, u8)> {
+pub(crate) fn source(p: &Value) -> Result<(u8, u8)> {
     let (cc, channel) = (need(p, "cc")?, num(p, "channel").unwrap_or(0.0));
     if !(0.0..=f64::from(PITCH_BEND)).contains(&cc) || !(0.0..=15.0).contains(&channel) {
         return Err(Error::BadParam(format!("'cc' is 0–{PITCH_BEND} and 'channel' 0–15")));

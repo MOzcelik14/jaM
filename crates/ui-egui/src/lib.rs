@@ -1878,7 +1878,9 @@ impl LoopcraftApp {
     /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
     /// is on. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
     /// key pressure goes to its hosted instrument. Controllers move what they are linked to (a
-    /// linked wheel or pedal then neither bends nor holds); an external clock moves the transport.
+    /// linked wheel or pedal then neither bends nor holds); while automation is recorded the wheel
+    /// and the linked controllers write their curves (the engine's `follow`). An external clock
+    /// moves the transport.
     fn midi_input(&mut self) {
         // The wheel bends the selected channel: one bent before goes back to its middle.
         if let Some((old, _)) = self.bent.filter(|(old, _)| *old != self.session.channel) {

@@ -763,7 +763,8 @@ impl Session {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {
-            if cmd.history {
+            // A recorded pass is an undo step even when what wrote it is not one (a linked controller).
+            if cmd.history || pass.is_some() {
                 let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
                 if drag.is_none() || drag != self.last_drag {
                     self.undo.push((before, cmd.label, self.track_edits != track_edits));

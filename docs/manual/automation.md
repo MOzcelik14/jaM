@@ -120,10 +120,19 @@ the export, the random shape included.
 
 1. Switch on **Options ▸ Record automation**.
 2. Arm **Record** and play the song.
-3. Move a fader or knob.
+3. Move a fader or knob, or play your MIDI keyboard's wheels.
 
 The move is written as a curve for that parameter, thinned to a point a sixteenth, in a new clip if
 the parameter had none. The whole pass is one undo step.
+
+- **Pitch wheel**: written into the selected channel's **pitch** curve, as its own pitch plus the
+  bend (its **Bend range** of the wheel's travel), back to the middle when you let it go. While
+  the curve is being written you hear the bend through it, so the take sounds as it will play
+  back: the built-in synths bend held notes, the sample players take the pitch as each note starts.
+- **Mod wheel and other controllers**: a controller [linked to a parameter](#midi-controller-links)
+  writes that parameter's curve, with Remote control on. An unlinked mod wheel does nothing.
+- **Sustain pedal**: not a curve: the notes it holds are recorded that much longer
+  ([Recording](recording.md#playing)).
 
 ## MIDI controller links
 
@@ -142,7 +151,8 @@ controller. From then on that controller moves the parameter. The hint bar says 
   move their parameter instead of holding or bending the notes; unlinked, they keep playing the
   selected channel.
 
-Links are saved with the project. Controller moves are not undo steps.
+Links are saved with the project. Controller moves are not undo steps, unless automation is being
+recorded: then they are part of the pass's step.
 
 ## Known limits
 

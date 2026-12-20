@@ -8,7 +8,9 @@
 //! **Recording.** With `options.recordAutomation` on, Record armed and the song playing, a command
 //! that sets a parameter also writes the parameter's level into its automation clip under the
 //! playhead ([`follow`], which `Session::execute` runs after every command; a parameter without a
-//! clip is given one). `automation.record` is the same write by name. Points are thinned as they
+//! clip is given one). A keyboard's pitch wheel (`channel.bend`) writes its channel's pitch, and a
+//! linked controller (`controller.input`) the parameter it moves ([`played`]). `automation.record`
+//! is the same write by name. Points are thinned as they
 //! are written: none while the level stays within [`EPSILON`] of the last one, and at most one a
 //! sixteenth note that stays (in between, one point follows the hand, so the last level is kept).
 //! The newest point holds its level until the curve's next point, as the control it was recorded
@@ -558,6 +560,39 @@ fn playhead(s: &Session) -> Option<f64> {
     s.with_renderer(|r| r.playing.then(|| r.pos_ticks())).filter(|_| s.song_mode)
 }
 
+/// The automation clip of `target` that plays at song position `song`, and where in it that is.
+fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
+    s.project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
+        let ClipSource::Automation { index } = c.source else { return None };
+        let playing = s.project.automation.get(index).is_some_and(|a| a.target == *target);
+        playing.then(|| (index, (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick))
+    })
+}
+
+/// What a keyboard played that the command does not keep in the project, as the level of the
+/// target it is recorded into: the pitch wheel (`channel.bend`) as its channel's pitch, the
+/// standing pitch and the bend together; a controller linked to a parameter (`controller.input`,
+/// the mod wheel among them) as that parameter, where the link left it.
+fn played(s: &Session, id: &str, p: &Value) -> Option<(Target, f32)> {
+    match id {
+        "channel.bend" => {
+            let channel = s.project.channels.get(index(p, "channel", s.channel).ok()?)?;
+            let amount = num(p, "amount").filter(|a| a.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0) as f32;
+            let target = Target::ChannelPitch { channel: channel.id };
+            let units = channel.pitch + amount * f32::from(channel.settings.bend_range());
+            Some((target.clone(), s.project.automation_scale(&target)?.level(units)))
+        }
+        "controller.input" if s.controllers.switches.midi_remote => {
+            let (channel, cc) = controllers::source(p).ok()?;
+            let target = s.project.controllers.iter().find(|l| (l.channel, l.cc) == (channel, cc))?.target.clone();
+            // An installed plugin's parameter is not kept in the project: its level is the one sent.
+            let level = s.project.automation_level(&target).or_else(|| num(p, "value").map(|v| v.clamp(0.0, 1.0) as f32))?;
+            Some((target, level))
+        }
+        _ => None,
+    }
+}
+
 /// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
 /// (see the module notes). A target without a clip is given one, lying where the parameter stood
 /// (`before`, else `level`). Answers whether a point was written: not while the level has not
@@ -572,12 +607,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
             points.iter_mut().for_each(|point| point.value = flat);
         }
     }
-    let placed = s.project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
-        let ClipSource::Automation { index } = c.source else { return None };
-        let playing = s.project.automation.get(index).is_some_and(|a| a.target == *target);
-        playing.then(|| (index, (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick))
-    });
-    let Some((clip, at)) = placed else { return Ok(false) };
+    let Some((clip, at)) = placed(s, target, song) else { return Ok(false) };
     let take = &mut s.live.automation;
     if song < take.at {
         take.end();
@@ -666,12 +696,20 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
                 targets.push(target);
             }
         }
-        for target in targets {
-            let Some(level) = s.project.automation_level(&target) else { continue };
+        let mut levels: Vec<(Target, f32)> = targets.into_iter().filter_map(|t| Some((t.clone(), s.project.automation_level(&t)?))).collect();
+        levels.extend(played(s, id, p));
+        for (target, level) in levels {
             // A curve that cannot be written (it is full of points) never takes the move back with it, and a
             // move too small for a point of its own still belongs to the pass.
             let _ = write(s, &target, level, before.automation_level(&target), song);
             s.live.automation.wrote = true;
+            // The wheel is heard through the curve it writes (as the take will play back), not on top of it.
+            if let (Target::ChannelPitch { channel }, "channel.bend") = (&target, id)
+                && placed(s, &target, song).is_some()
+                && let Some(index) = s.project.channels.iter().position(|ch| ch.id == *channel)
+            {
+                s.with_renderer(|r| r.bend(index, 0.0));
+            }
         }
     }
     let take = &mut s.live.automation;
@@ -1160,6 +1198,76 @@ mod tests {
         assert_eq!((s.project.automation[0].clone(), s.project.channels[0].volume), (auto, 0.9));
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.automation.is_empty() && s.project.channels[0].volume == 0.5);
+    }
+
+    #[test]
+    fn a_keyboards_wheels_played_while_recording_write_their_curves() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "channel.settings", json!({"channel": 0, "bend_range": 12}));
+        run(&mut s, "options.recordAutomation", json!({}));
+        let mut block = vec![0.0f32; 2 * 4800];
+        let mut play = |s: &Session, blocks: usize| (0..blocks).for_each(|_| s.with_renderer(|r| r.render(&mut block)));
+        let wheel = |s: &mut Session, amount: Value| {
+            run(s, "channel.bend", json!({"channel": 0, "amount": amount, "drag": "wheel"}));
+            s.with_renderer(|r| r.pos_ticks())
+        };
+        // Bent while Record is not armed, the wheel is only heard.
+        run(&mut s, "transport.play", json!({}));
+        play(&s, 2);
+        wheel(&mut s, json!(0.5));
+        assert!(s.project.automation.is_empty());
+        run(&mut s, "transport.stop", json!({}));
+
+        // Armed and playing, the wheel writes its channel's pitch: half of a 12-semitone range is
+        // 6 semitones of the curve's 48 either way, back to the middle when it is let go.
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        play(&s, 4);
+        let steps = s.history().0.len();
+        let up = wheel(&mut s, json!(0.5));
+        play(&s, 6);
+        let back = wheel(&mut s, json!(0));
+        let pitch = Target::ChannelPitch { channel: 1 };
+        let auto = s.project.automation[0].clone();
+        assert_eq!((auto.target.clone(), s.project.channels[0].pitch), (pitch.clone(), 0.0), "the channel's own pitch is left");
+        let at = |tick: f64| auto.curve_at(tick).unwrap();
+        assert!(close(at(up - 2.0), 0.5) && close(at(up.floor()), 0.5625) && close(at(back.floor()), 0.5), "{:?}", auto.points);
+        // Out of range or no number: the wheel's stop, or its middle. A channel that is not there writes nothing.
+        let now = |s: &Session, target: &Target, tick: f64| s.project.automation.iter().find(|a| a.target == *target).and_then(|a| a.curve_at(tick.floor()));
+        play(&s, 2);
+        let stop = wheel(&mut s, json!(7));
+        assert!(close(now(&s, &pitch, stop).unwrap(), 0.625));
+        play(&s, 2);
+        let middle = wheel(&mut s, json!("up"));
+        assert!(close(now(&s, &pitch, middle).unwrap(), 0.5));
+        let written = s.project.automation.clone();
+        run(&mut s, "channel.bend", json!({"channel": 99, "amount": 1}));
+        assert_eq!(s.project.automation, written);
+
+        // The mod wheel moves what it is linked to, and that is written too, in the same pass.
+        run(&mut s, "options.midiRemote", json!({}));
+        let decay = Target::ChannelParam { channel: 1, param: drum::DECAY };
+        run(&mut s, "controller.link", json!({"target": decay, "cc": 1, "channel": 0}));
+        play(&s, 2);
+        let steps_linked = s.history().0.len();
+        run(&mut s, "controller.input", json!({"cc": 1, "channel": 0, "value": 1}));
+        let tick = s.with_renderer(|r| r.pos_ticks());
+        assert!(close(now(&s, &decay, tick).unwrap(), 1.0));
+        assert_eq!(s.history().0.len(), steps_linked + 1, "one step: the pass after the link");
+        // An unlinked controller writes nothing.
+        run(&mut s, "controller.input", json!({"cc": 2, "channel": 0, "value": 1}));
+        assert_eq!(s.project.automation.len(), 2);
+
+        // The pass is undone in one step: the link's own step is left, then the wheel's pass.
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.iter().all(|a| a.target != decay) && s.project.controllers.len() == 1);
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.is_empty());
+        assert_eq!(s.history().0.len(), steps);
     }
 
     #[test]
