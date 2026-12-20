@@ -369,6 +369,9 @@ pub(crate) fn pieces(clip: &Clip, sound: Sound, from: Tick, to: Tick) -> Vec<Cli
 /// The part of `clip` from `start` to `end` (inside it). Reversed, it starts at the clip's start,
 /// ends inside the sound (which ends at the song tick `heard`), or lies in the silence after it.
 fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Option<Clip> {
+    if end <= start {
+        return None;
+    }
     let audio = AudioProps {
         automation_trimmed: if matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end()) {
             Some(true)
@@ -390,7 +393,7 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
         // In the silence: past the end of what the clip plays (as far past as it was), it stays silent.
         clip.offset.saturating_add(skipped).max(sound.top.ceil().clamp(0.0, f64::from(MAX_TICK)) as Tick)
     };
-    (end > start).then(|| Clip { start, len: end - start, offset: offset.min(MAX_TICK), audio, ..clip.clone() })
+    Some(Clip { start, len: end - start, offset: offset.min(MAX_TICK), audio, ..clip.clone() })
 }
 
 /// Replaces the song from `from` to `to` with `gap` ticks of silence: what lies in the range goes,
