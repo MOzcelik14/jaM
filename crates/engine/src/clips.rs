@@ -87,6 +87,16 @@ impl Session {
         let per_tick = f64::from(buf.sample_rate.max(1)) * ticks_to_secs(&self.project, 1) * clip.audio.speed();
         Some(ClipAudio { buf, span: (f64::from(lo) * frames, f64::from(hi) * frames), per_tick: per_tick.max(1e-9) })
     }
+
+    /// How many ticks from its start `clip` plays its sample: all of it, but for a reversed audio
+    /// clip that reaches past the end of its sample, which plays the sample back to its offset
+    /// and is then silent ([`piece`] needs it to cut such a clip).
+    pub(crate) fn sounding(&self, clip: &Clip) -> Tick {
+        match self.clip_audio(clip).filter(|_| clip.audio.reversed) {
+            Some(audio) => (audio.ticks() - f64::from(clip.offset)).round().clamp(0.0, f64::from(clip.len)) as Tick,
+            None => clip.len,
+        }
+    }
 }
 
 /// The audio clip the command names, with what it plays: forwards, as the cutting commands need it.
@@ -163,8 +173,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if across.is_empty() {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));
     }
-    let project = s.edit();
-    let made: Vec<usize> = across.iter().flat_map(|i| cut(project, *i, &[at])).collect();
+    let made: Vec<usize> = across.iter().flat_map(|i| cut(s, *i, &[at])).collect();
     Ok(json!({"tick": at, "clips": list.into_iter().chain(made).collect::<Vec<_>>()}))
 }
 
@@ -175,7 +184,7 @@ fn parts(s: &mut Session, i: usize, mut cuts: Vec<Tick>) -> Result<Value> {
     if cuts.len() >= MAX_PARTS {
         return Err(Error::BadParam(format!("that would cut the clip into {} parts: {MAX_PARTS} is the most", cuts.len() + 1)));
     }
-    let made = cut(s.edit(), i, &cuts);
+    let made = cut(s, i, &cuts);
     Ok(json!({"clips": std::iter::once(i).chain(made).collect::<Vec<_>>()}))
 }
 
@@ -239,7 +248,7 @@ fn strip_silence(s: &mut Session, p: &Value) -> Result<Value> {
     if kept.len() > MAX_PARTS {
         return Err(Error::BadParam(format!("that would leave {} clips: {MAX_PARTS} is the most; ask for longer silences", kept.len())));
     }
-    let mut left = kept.iter().filter_map(|(start, end)| piece(&clip, *start, *end));
+    let mut left = kept.iter().filter_map(|(start, end)| piece(&clip, clip.len, *start, *end));
     let clips = &mut s.edit().clips;
     if let (Some(first), Some(head)) = (clips.get_mut(i), left.next()) {
         *first = head;
@@ -431,6 +440,41 @@ mod tests {
         run(&mut s, "playlist.deleteSpace", json!({"tick": 0, "len": 96}));
         let left = seconds(&s);
         assert!((left.0 - whole.1).abs() < 0.01, "the quiet second stays: {left:?}");
+    }
+
+    #[test]
+    fn a_reversed_clip_longer_than_its_sample_cut_in_two_plays_what_it_played() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        let second = RATE as usize;
+        let sample = (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect();
+        let (mut s, i) = session(sample);
+        // A second longer than its sample: played backwards, it is loud, then quiet, then silent.
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 288}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        // How loud each second of the song is, away from its edges.
+        let seconds = |s: &Session| -> Vec<f32> {
+            let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+            let level = |from: usize| {
+                let part = out.channels[0].get(from + second / 10..from + second * 9 / 10).unwrap_or_default();
+                (part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt()
+            };
+            (0..3).map(|n| level(n * second)).collect()
+        };
+        let whole = seconds(&s);
+        assert!(whole[0] > 0.2 && whole[1] > 0.01 && whole[1] < 0.05 && whole[2] < 0.001, "loud, quiet, then silent: {whole:?}");
+
+        // Sliced in the sound or in the silence after it, each part still plays what it played.
+        for at in [48, 96, 240] {
+            run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+            let parts = seconds(&s);
+            assert!(parts.iter().zip(&whole).all(|(a, b)| (a - b).abs() < 0.01), "sliced at {at}: {whole:?} became {parts:?}");
+            run(&mut s, "edit.undo", json!({}));
+        }
+
+        // Deleting the first beat leaves the quiet second, then the silence.
+        run(&mut s, "playlist.deleteSpace", json!({"tick": 0, "len": 96}));
+        let left = seconds(&s);
+        assert!((left[0] - whole[1]).abs() < 0.01 && left[1] < 0.001, "the quiet second stays: {left:?}");
     }
 
     /// A session at 60 BPM (a tick is 100 frames) with a sampler channel playing `sample`.
