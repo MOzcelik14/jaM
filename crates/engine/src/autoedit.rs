@@ -174,11 +174,24 @@ pub(crate) struct Take {
     pass: u64,
     /// Where the song was at the last write: a write before it belongs to the next pass (the song looped).
     at: f64,
-    /// Per parameter written in this pass: the curve written and where the song placed it (the
-    /// song tick of the curve's start), the tick (in its clip) of the last point that stays, and the level last written.
-    last: Vec<(Target, (usize, i64), Tick, f32)>,
+    /// Per parameter written in this pass, what was written last.
+    last: Vec<Written>,
     /// The command that is running is part of the pass.
     wrote: bool,
+}
+
+/// What a pass last wrote of a parameter.
+struct Written {
+    target: Target,
+    /// The curve written and where the song placed it: the song ticks of the curve's start and of the clip's.
+    clip: (usize, i64, Tick),
+    /// Ticks in the clip: of the last point that stays, of the last point written, and of the last
+    /// move of the control, written or too small to be.
+    stays: Tick,
+    wrote: Tick,
+    moved: Tick,
+    /// The level last written.
+    level: f32,
 }
 
 impl Take {
@@ -575,22 +588,23 @@ fn paste_points(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- recording ----
 
-/// The playhead of the playing song.
+/// The playhead of the playing song: not while it counts in or waits for input.
 fn playhead(s: &Session) -> Option<f64> {
-    s.with_renderer(|r| r.playing.then(|| r.pos_ticks())).filter(|_| s.song_mode)
+    s.with_renderer(|r| (r.playing && r.leading() == loopcraft_audio::LeadIn::None).then(|| r.pos_ticks())).filter(|_| s.song_mode)
 }
 
 /// The automation clip of `target` that plays at song position `song`, where in it that is, and
-/// the song tick its curve starts at: the one the renderer plays there (the last of its clips
-/// heard), else the last of them unmuted.
-fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick, i64)> {
+/// the song ticks its curve and the clip start at (a clip split in two places its curve alike
+/// twice): the one the renderer plays there (the last of its clips heard), else the last of them
+/// unmuted.
+fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick, (i64, Tick))> {
     let p = &s.project;
     let under = || p.clips.iter().rev().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end()));
     let of = |c: &loopcraft_project::Clip| {
         let ClipSource::Automation { index } = c.source else { return None };
         let playing = p.automation.get(index).is_some_and(|a| a.target == *target);
         let at = (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick;
-        playing.then(|| (index, at, i64::from(c.start) - i64::from(c.offset)))
+        playing.then(|| (index, at, (i64::from(c.start) - i64::from(c.offset), c.start)))
     };
     under().filter(|c| p.track_audible(c.track)).find_map(of).or_else(|| under().find_map(of))
 }
@@ -634,15 +648,17 @@ fn played(s: &Session, id: &str, p: &Value) -> Option<(Target, f32)> {
 }
 
 /// Places a new curve of `target`, lying at `flat`, where none of its clips plays at song position
-/// `song`: from the start of that bar (or the end of a clip of the target ending in it) up to the
+/// `song`: from the start of that bar (or the end of a clip of the target ending in it; for a
+/// control still `held`, the end of the target's last clip before it, however far back) up to the
 /// target's next clip, else to the end of the song or of that bar.
-fn open(s: &mut Session, target: &Target, flat: f32, song: f64) -> Result<()> {
+fn open(s: &mut Session, target: &Target, flat: f32, song: f64, held: bool) -> Result<()> {
     let p = &s.project;
     let at = song.clamp(0.0, f64::from(MAX_TICK)) as Tick;
     let theirs =
         || p.clips.iter().filter(|c| matches!(c.source, ClipSource::Automation { index } if p.automation.get(index).is_some_and(|a| a.target == *target)));
     let bars = p.bars();
-    let from = theirs().map(loopcraft_project::Clip::end).filter(|end| *end <= at).fold(bars.floor(at), Tick::max);
+    let ended = theirs().map(loopcraft_project::Clip::end).filter(|end| *end <= at).max();
+    let from = if held { ended.unwrap_or_else(|| bars.floor(at)) } else { ended.map_or(bars.floor(at), |end| end.max(bars.floor(at))) };
     let to = theirs().map(|c| c.start).filter(|start| *start > at).min().unwrap_or_else(|| bars.ceil(p.song_len()).max(bars.ceil(at.saturating_add(1))));
     let len = to.saturating_sub(from).max(1);
     let (curves, clips) = (s.project.automation.len(), s.project.clips.len());
@@ -679,32 +695,38 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         }
     }
     if played && placed(s, target, song).is_none() {
-        // (A wheel still held where its last clip ended goes on at the level it was held at.)
-        let held = s.live.automation.last.iter().find(|(of, ..)| of == target).map_or(flat, |(.., level)| *level);
-        open(s, target, held, song)?;
+        // (A wheel still held since its last clip ended goes on at the level it was held at, from there.)
+        let held = s.live.automation.last.iter().find(|w| w.target == *target).map(|w| w.level);
+        open(s, target, held.unwrap_or(flat), song, held.is_some())?;
     }
-    let Some((clip, at, origin)) = placed(s, target, song) else { return Ok(false) };
-    let clip_at = (clip, origin);
+    let Some((clip, at, (origin, start))) = placed(s, target, song) else { return Ok(false) };
+    let clip_at = (clip, origin, start);
     let take = &mut s.live.automation;
     if song < take.at {
         take.end();
     }
     take.at = song;
-    let known = take.last.iter().position(|(of, ..)| of == target);
+    let known = take.last.iter().position(|w| w.target == *target);
     // (What another curve of the target, or another placement of it, was last written says nothing of this one.)
-    let last =
-        known.and_then(|i| take.last.get(i)).filter(|(_, of, ..)| *of == clip_at).map(|(.., stays, level)| (*stays, *level)).filter(|(stays, _)| *stays <= at);
-    if last.is_some_and(|(_, was)| (was - level).abs() <= EPSILON && !(at_rest && was != level)) {
+    let last = known.and_then(|i| take.last.get_mut(i)).filter(|w| w.clip == clip_at && w.stays <= at);
+    if let Some(w) = last.filter(|w| (w.level - level).abs() <= EPSILON && !(at_rest && w.level != level)) {
+        w.moved = at;
         return Ok(false);
     }
+    let last = known.and_then(|i| take.last.get(i)).filter(|w| w.clip == clip_at && w.stays <= at).map(|w| (w.stays, w.wrote, w.moved));
     let held = s.project.automation.get(clip).and_then(|a| a.curve_at(f64::from(at))).unwrap_or(level);
     let points = points_mut(s, clip)?;
     // The newest point holds its level, as the control does, until the curve's next point.
     let newest = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(at, level) };
     let stays = match last {
+        // The control held still (it sent nothing) since its last point: that level holds right up to the move.
+        Some((_, wrote, moved)) if at.saturating_sub(moved) >= STEP => {
+            splice(points, wrote.saturating_add(1).min(at), at, vec![newest])?;
+            at
+        }
         // A straight line from the last point that stays to here, over what the curve held between
         // them and over the point that followed the hand since.
-        Some((stays, _)) => {
+        Some((stays, ..)) => {
             points.iter_mut().filter(|pt| pt.tick == stays).for_each(|pt| pt.mode = CurveMode::Single);
             splice(points, stays.saturating_add(1).min(at), at, vec![newest])?;
             if at - stays >= STEP { at } else { stays }
@@ -717,10 +739,11 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         }
     };
     let take = &mut s.live.automation;
+    let written = Written { target: target.clone(), clip: clip_at, stays, wrote: at, moved: at, level };
     if let Some(entry) = known.and_then(|i| take.last.get_mut(i)) {
-        (entry.1, entry.2, entry.3) = (clip_at, stays, level);
+        *entry = written;
     } else if take.last.len() < MAX_TAKES {
-        take.last.push((target.clone(), clip_at, stays, level));
+        take.last.push(written);
     }
     take.wrote = true;
     Ok(true)
@@ -1611,6 +1634,76 @@ mod tests {
         play_to(&s, 1.5 * 384.0);
         run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
         assert!(heard(&s, &pitch, 1.25 * 384.0).is_some_and(|level| close(level, 0.625)), "{:?}", heard(&s, &pitch, 1.25 * 384.0));
+    }
+
+    #[test]
+    fn a_wheel_held_over_bars_without_its_clips_is_played_back_held_over_all_of_them() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        // Held through the whole of bar 2, let go halfway through bar 3.
+        play_to(&s, 2.5 * 384.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        for tick in [1.1 * 384.0, 1.9 * 384.0, 2.25 * 384.0] {
+            assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{tick}: {:?}", heard(&s, &pitch, tick));
+        }
+    }
+
+    #[test]
+    fn a_wheel_held_still_plays_back_held_until_it_moves_again() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        play_to(&s, 432.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        let released = s.with_renderer(|r| r.pos_ticks());
+        // The full bend all the way, not a slide down from it.
+        for tick in [96.0, 240.0, released - 2.0] {
+            assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{tick}: {:?}", heard(&s, &pitch, tick));
+        }
+        assert!(heard(&s, &pitch, released + 1.0).is_some_and(|level| close(level, 0.5)));
+    }
+
+    #[test]
+    fn a_move_into_each_piece_of_a_split_curve_is_written_on_its_own() {
+        for (amount, kept) in [(0.99, "a small move"), (0.5, "a larger one")] {
+            let mut s = Session::default();
+            run(&mut s, "channel.settings", json!({"bend_range": 12}));
+            let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+            run(&mut s, "automation.add", json!({"target": pitch, "points": [[0, 0.5], [300, 0.3], [768, 0.5]]}));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 1, "start": 0, "len": 768}));
+            run(&mut s, "playlist.split", json!({"clips": [0], "tick": 384}));
+            record_song(&mut s);
+            play_to(&s, 48.0);
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+            play_to(&s, 576.0);
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": amount}));
+            let tick = s.with_renderer(|r| r.pos_ticks());
+            let want = 0.5 + amount as f32 * 12.0 / 96.0;
+            assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, want)), "{kept}: {:?}", heard(&s, &pitch, tick));
+            assert!(heard(&s, &pitch, 49.0).is_some_and(|level| close(level, 0.625)), "{kept}: {:?}", s.project.automation[0].points);
+            assert!(s.project.automation[0].points.iter().any(|pt| pt.tick == 300 && close(pt.value, 0.3)), "{kept}: {:?}", s.project.automation[0].points);
+        }
+    }
+
+    #[test]
+    fn the_wheel_moved_in_a_count_in_or_a_wait_for_input_writes_nothing() {
+        for lead in ["options.precount", "options.startOnInput"] {
+            let mut s = Session::default();
+            run(&mut s, lead, json!({"on": true}));
+            record_song(&mut s);
+            assert_ne!(s.with_renderer(|r| r.leading()), loopcraft_audio::LeadIn::None, "{lead}");
+            let (project, steps) = (s.project.clone(), s.history().0.len());
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+            assert_eq!((&s.project, s.history().0.len()), (&project, steps), "{lead}");
+        }
     }
 
     #[test]
