@@ -14,7 +14,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
 | **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
-| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar or none) that leaves the toolbar and the playlist as they are |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none or Half beat) that leaves the toolbar and the playlist as they are |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale |
@@ -41,6 +41,14 @@ or shorter by as much, and no note gets shorter than one grid cell (<kbd>Alt</kb
 go on the grid line you began on, or press <kbd>Esc</kbd>, and nothing changes. The whole drag is one
 undo step.
 
+With notes selected, a round handle sits on the ruler where the selection ends. Drag it to stretch
+or squeeze the selection as a phrase: from the earliest selected start, the gaps between the notes
+and their lengths scale together, so the rhythm keeps its shape. The handle ends on the grid line
+nearest the pointer (<kbd>Alt</kbd> ignores snap) and the phrase is never shorter than one grid cell.
+Let go where you began, or press <kbd>Esc</kbd>, and nothing changes. The whole drag is one undo step.
+With the keyboard on the handle (<kbd>Tab</kbd> to it), <kbd>Left</kbd> and <kbd>Right</kbd> move the
+phrase's end a grid cell (with <kbd>Ctrl</kbd> a bar), each press an undo step of its own.
+
 Click a key at the left to hear it.
 
 ## Selection and clipboard
@@ -49,6 +57,11 @@ With notes selected:
 
 - <kbd>Shift</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> moves them a semitone,
   <kbd>Ctrl</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> an octave.
+- <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Left</kbd> / <kbd>Right</kbd> rotates them a snap step
+  through the pattern's length: a note pushed past the end comes back in at the start, with its
+  pitch and length, and a note past a length you set stays where it is. With no notes selected it rotates those in the time selection (which then
+  become the selection), or else every note. Rotating the other way puts them back. The same keys
+  rotate with the keyboard on the grid.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and
   paste. Paste puts the notes back where they were copied from, so move them afterwards.
 - <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
@@ -63,11 +76,14 @@ Undo clears the selection.
 Drag along the ruler to select a stretch of time. The note tools and Select all then act on the
 notes inside it. **View ▸ Clear the time selection** removes it. A click on the ruler places the
 step-edit cursor (see [Recording](recording.md)); the flag on the ruler marks the pattern's end.
-**Tools ▸ Time selection from the selected notes** (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> with the pointer over the piano roll; rebind it under
-Keyboard Shortcuts) sets the selection from the
-earliest selected note's start to the latest selected note's end, keeping the notes selected and
-the zoom as it is; with no note selected it changes nothing. For automation, use
-`pianoRoll.timeOfNotes` with the note `indexes`.
+
+**Tools ▸ Time selection from the selected notes** fits the ruler from the earliest selected
+note's start to the latest selected note's end. The notes stay selected and the zoom stays the
+same. With no notes selected, the ruler keeps its current range.
+
+Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> with the pointer over the piano roll, or choose another
+binding in Keyboard Shortcuts. Over the roll, that binding takes precedence over other shortcuts.
+For automation, use `pianoRoll.timeOfNotes` with the note `indexes`.
 
 With a stretch selected on the ruler, open **Tools** and choose a time edit.
 
@@ -112,11 +128,12 @@ With neither selection active, they edit every note.
 | Chord | Builds a chord on each note: major, minor, diminished, augmented, sus2, sus4, major 7, minor 7, dominant 7, power |
 | Flip | Mirrors the notes in time or in pitch |
 | Limit to scale | Moves notes onto the tinted scale |
-| Quantize…, Staccato…, Arpeggiate…, Strum…, Chop…, Thin out…, Randomize… (<kbd>Alt</kbd>+<kbd>R</kbd>), Humanize…, Scale levels…, LFO… | The same kind of tool with a dialog for its settings. Quantize's Lengths choice says what happens to each note's length as its start moves: Keep length, Keep end (the note still ends where it did), Snap length (to whole grid steps) or Snap end (onto the grid) |
+| Quantize…, Staccato…, Arpeggiate…, Strum…, Chop…, Thin out…, Randomize… (<kbd>Alt</kbd>+<kbd>R</kbd>), Humanize…, Scale levels…, LFO… | The same kind of tool with a dialog for its settings. Quantize's Lengths choice says what happens to each note's length as its start moves: Keep length, Keep end (the note still ends where it did), Snap length (to whole grid steps) or Snap end (onto the grid). Chop's Align to choice says where the cuts fall: Note restarts the grid at each note's start, Score cuts on the score's grid lines (so a short note that crosses one is cut too) |
 | Mute or unmute, Slide on or off, Portamento on or off | Per-note switches. A slide note glides the note it overlaps to its pitch; a portamento note glides in from the note before it |
 | Transpose, Length…, Fine pitch… | Semitones, a fixed length in ticks, cents |
 | Properties… | The note properties dialog |
 | Select all, Invert selection | |
+| Select stacked duplicates | Selects the extra notes of exact stacks (same key, start and length), leaving one of each stack unselected, so <kbd>Delete</kbd> removes the extras |
 
 A dialog shows the tool's settings with small buttons to step each value, says what it will act on,
 and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is one undo step.
@@ -164,8 +181,10 @@ at. The flag goes with the note through copy, paste, the note tools and undo.
 
 ## The event lane
 
-The strip under the grid shows one stem per note. Drag a stem's handle up or down. The button at its
-left chooses what the stems show (**Velocity**, **Pan**, **Fine pitch**, **Filter cutoff**,
+The strip under the grid shows one stem per note. Drag a stem's handle up or down. To give several
+notes one value, hold Shift, press at that height and drag across them: every stem the pointer
+crosses takes the value where you pressed, and one undo puts them all back. The button at the
+strip's left chooses what the stems show (**Velocity**, **Pan**, **Fine pitch**, **Filter cutoff**,
 **Resonance** or **Release**) and offers **LFO…** and
 **Scale levels…** to shape them across many notes.
 
@@ -179,8 +198,9 @@ pattern shown, for the channel shown, starting there:
 
 - **A MIDI file:** its notes. A file that splits into more than one import part (by default one
   part per MIDI channel for a format 0 file, one per track for the other formats) opens the
-  [import dialog](files.md) set to **Into pattern**, to take one part or all of them; a file of
-  one part goes straight in.
+  [import dialog](files.md) set to **Into pattern**, to take one part or all of them and to choose
+  its MIDI channels, as does a file of one part that plays on more than one MIDI channel; a file
+  of one part on one MIDI channel goes straight in.
 - **A pattern:** the notes that pattern holds for the channel shown, its start on the line. A
   pattern with no notes for the channel cannot be dropped.
 

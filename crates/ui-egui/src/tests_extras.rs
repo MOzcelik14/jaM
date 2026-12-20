@@ -1,5 +1,5 @@
 //! The playlist's track heights by Alt+wheel, its right-button sweep, marker lane and overview; the browser's
-//! favourites, tags, Back and Collapse all; and the shared menu row.
+//! favourites, tags, Back and Collapse all; the shared menu row; and the Stop button's menu.
 
 use egui::{Rect, pos2, vec2};
 use loopcraft_engine::{Session, library};
@@ -854,4 +854,44 @@ fn a_folded_groups_clips_are_out_of_reach_of_the_selection_and_of_what_is_put_do
     rig.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     rig.frames(2);
     assert_eq!(rig.app().playlist.selected, [1]);
+}
+
+#[test]
+fn the_stop_buttons_menu_switches_remembering_the_start_position() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for on in [true, false] {
+        rig.send("ui.click", json!({"id": "transport.stop", "button": "secondary"}));
+        rig.click("transport.stop.menu.rememberStart");
+        assert_eq!(rig.app().session.checked("options.rememberStart"), Some(on));
+    }
+}
+
+#[test]
+fn successive_plays_start_where_the_playlist_ruler_was_clicked() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("transport.mode", json!({"mode": "song"}));
+    rig.run("options.rememberStart", json!({"on": true}));
+    let bar = |n: f64| (n - 1.0) * 384.0;
+    let pos = |rig: &Rig| rig.app().session.with_renderer(|r| r.pos_ticks());
+    for start in [bar(5.0), bar(3.0)] {
+        // Just past the bar line, which the ruler puts on the grid.
+        let (grid, ruler, app) = (rig.rect("playlist.grid"), rig.rect("playlist.ruler"), rig.app());
+        let x = grid.left() + (start as f32 - app.playlist.scroll) * app.playlist.px_per_tick + 2.0;
+        rig.click_at(pos2(x, ruler.center().y), json!({}));
+        for take in 0..2 {
+            rig.click("transport.play");
+            assert_eq!(pos(&rig), start, "take {take} starts at the ruler's tick");
+            // The audio device plays the song on into the next bar.
+            let mut block = vec![0.0; 2 * 512];
+            for _ in 0..2000 {
+                if pos(&rig) >= start + 384.0 {
+                    break;
+                }
+                rig.app().session.with_renderer(|r| r.render(&mut block));
+            }
+            assert!(pos(&rig) >= start + 384.0, "take {take} played into the next bar: {}", pos(&rig));
+            rig.click("transport.stop");
+            assert_eq!(pos(&rig), start, "take {take} stops back at the ruler's tick");
+        }
+    }
 }
