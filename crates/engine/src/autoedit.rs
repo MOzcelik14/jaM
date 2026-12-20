@@ -569,6 +569,18 @@ fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
     })
 }
 
+/// The level of `target` the song plays at song position `song`: read as the renderer reads it,
+/// from the last of its clips heard there.
+fn heard(s: &Session, target: &Target, song: f64) -> Option<f32> {
+    let p = &s.project;
+    let playing = p.clips.iter().filter(|c| !c.muted && p.track_audible(c.track) && f64::from(c.start) <= song && song < f64::from(c.end()));
+    playing.rev().find_map(|c| {
+        let ClipSource::Automation { index } = c.source else { return None };
+        let curve = p.automation.get(index).filter(|a| a.target == *target)?;
+        curve.value_at(song - f64::from(c.start) + f64::from(c.offset), p.tempo)
+    })
+}
+
 /// What a keyboard played that the command does not keep in the project, as the level of the
 /// target it is recorded into: the pitch wheel (`channel.bend`) as its channel's pitch, the
 /// standing pitch and the bend together; a controller linked to a parameter (`controller.input`,
@@ -576,7 +588,9 @@ fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
 fn played(s: &Session, id: &str, p: &Value) -> Option<(Target, f32)> {
     match id {
         "channel.bend" => {
-            let channel = s.project.channels.get(index(p, "channel", s.channel).ok()?)?;
+            // A hosted instrument is handed the wheel itself: a channel's pitch never reaches it.
+            let channel =
+                s.project.channels.get(index(p, "channel", s.channel).ok()?).filter(|ch| ch.plugin.kind != loopcraft_project::PluginKind::HostedInstrument)?;
             let amount = num(p, "amount").filter(|a| a.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0) as f32;
             let target = Target::ChannelPitch { channel: channel.id };
             let units = channel.pitch + amount * f32::from(channel.settings.bend_range());
@@ -701,11 +715,12 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
         for (target, level) in levels {
             // A curve that cannot be written (it is full of points) never takes the move back with it, and a
             // move too small for a point of its own still belongs to the pass.
-            let _ = write(s, &target, level, before.automation_level(&target), song);
+            let written = write(s, &target, level, before.automation_level(&target), song).is_ok();
             s.live.automation.wrote = true;
-            // The wheel is heard through the curve it writes (as the take will play back), not on top of it.
-            if let (Target::ChannelPitch { channel }, "channel.bend") = (&target, id)
-                && placed(s, &target, song).is_some()
+            // The wheel is heard through the curve it writes (as the take will play back), not on top of
+            // it: once the curve the song plays there has the bend.
+            if let (Target::ChannelPitch { channel }, "channel.bend", true) = (&target, id, written)
+                && heard(s, &target, song).is_some_and(|heard| (heard - level).abs() <= EPSILON)
                 && let Some(index) = s.project.channels.iter().position(|ch| ch.id == *channel)
             {
                 s.with_renderer(|r| r.bend(index, 0.0));
@@ -713,7 +728,9 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
         }
     }
     let take = &mut s.live.automation;
-    std::mem::take(&mut take.wrote).then(|| format!("automation.record:{}", take.pass))
+    let (wrote, pass) = (std::mem::take(&mut take.wrote), take.pass);
+    // Played along with a take of notes, the pass is part of the take's step.
+    wrote.then(|| s.live.take_key().map_or_else(|| format!("automation.record:{pass}"), str::to_owned))
 }
 
 /// Another project: the editor and the properties were the old one's, and so was the pass.
@@ -1268,6 +1285,70 @@ mod tests {
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.automation.is_empty());
         assert_eq!(s.history().0.len(), steps);
+    }
+
+    #[test]
+    fn the_wheel_stays_live_where_the_song_does_not_play_the_curve_it_writes() {
+        let mut s = Session::default();
+        run(&mut s, "channel.add", json!({"kind": "fm"}));
+        let ch = s.channel;
+        let id = s.project.channels[ch].id;
+        run(&mut s, "channel.param", json!({"param": "amount", "value": 0.0}));
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 16 * 384}));
+        // The channel's pitch curve lies over the song on a muted track: the song never plays it.
+        let pitch = Target::ChannelPitch { channel: id };
+        let project = s.edit();
+        project.automation.push(AutomationClip { target: pitch.clone(), points: vec![AutoPoint::at(0, 0.5)], ..AutomationClip::default() });
+        let source = ClipSource::Automation { index: project.automation.len() - 1 };
+        project.clips.push(loopcraft_project::Clip { track: 1, start: 0, len: 16 * 384, offset: 0, source, muted: false, group: 0, audio: Default::default() });
+        project.tracks[1].muted = true;
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "options.recordAutomation", json!({}));
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        let hz = |s: &Session| {
+            s.with_renderer(|r| {
+                let mut out = vec![0.0; 44032];
+                out.chunks_mut(512).for_each(|block| r.render(block));
+                let left: Vec<f32> = out.iter().step_by(2).skip(2205).copied().collect();
+                left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * r.sample_rate() / left.len() as f32
+            })
+        };
+        run(&mut s, "channel.noteOn", json!({"channel": ch, "key": 69, "vel": 1.0}));
+        let still = hz(&s);
+        // All the way up: the curve is written, and the bend is still heard, from the wheel.
+        run(&mut s, "channel.bend", json!({"channel": ch, "amount": 1}));
+        let tick = s.with_renderer(|r| r.pos_ticks()).floor();
+        assert!(s.project.automation[0].curve_at(tick).is_some_and(|level| level > 0.5));
+        let bent = hz(&s);
+        assert!(bent > still * 1.9 && bent < still * 2.1, "{still} {bent}");
+    }
+
+    #[test]
+    fn a_wheel_moved_through_a_take_of_notes_is_undone_with_it() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "options.recordAutomation", json!({}));
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        let mut block = vec![0.0f32; 2 * 4800];
+        let mut play = |s: &Session| (0..2).for_each(|_| s.with_renderer(|r| r.render(&mut block)));
+        play(&s);
+        let (steps, project) = (s.history().0.len(), s.project.clone());
+        // A bend, a note let go, the wheel back to the middle: one take.
+        run(&mut s, "record.pass", json!({"from": 0, "drag": "take"}));
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.5}));
+        play(&s);
+        run(&mut s, "record.pass", json!({"key": 60, "start": 0, "len": 48, "drag": "take"}));
+        play(&s);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        assert!(!s.project.automation.is_empty() && s.project.patterns[0].notes.values().any(|notes| !notes.is_empty()));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((s.history().0.len(), &s.project), (steps, &project));
     }
 
     #[test]

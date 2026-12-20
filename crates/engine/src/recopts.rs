@@ -189,6 +189,8 @@ struct Pass {
     before: Option<Arc<Project>>,
     /// Playlist positions and pattern offsets used by a take over the song.
     song: Option<SongTake>,
+    /// The undo key of the take's events (`record.pass` with its `drag`).
+    key: Option<String>,
 }
 
 fn note_counts(project: &Project, pattern: usize) -> BTreeMap<u32, usize> {
@@ -319,6 +321,11 @@ impl HeldChannel {
 }
 
 impl Live {
+    /// The undo key of the take of notes in progress, if it has one: what else it records joins its step.
+    pub(crate) fn take_key(&self) -> Option<&str> {
+        self.pass.as_ref().and_then(|pass| pass.key.as_deref())
+    }
+
     pub fn hold_channel(&mut self, id: u32) -> HeldChannel {
         HeldChannel(Arc::downgrade(self.sounding_channels.entry(id).or_insert_with(|| Arc::new(id))))
     }
@@ -553,6 +560,7 @@ fn record(s: &mut Session, p: &Value, open: &mut Option<Pass>) -> Result<Value> 
             ahead: BTreeMap::new(),
             before: None,
             song,
+            key: p.get("drag").and_then(Value::as_str).map(|d| format!("record.pass:{d}")),
         });
     }
     if p.get("key").is_some() {

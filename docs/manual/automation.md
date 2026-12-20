@@ -129,6 +129,9 @@ the parameter had none. The whole pass is one undo step.
   bend (its **Bend range** of the wheel's travel), back to the middle when you let it go. While
   the curve is being written you hear the bend through it, so the take sounds as it will play
   back: the built-in synths bend held notes, the sample players take the pitch as each note starts.
+  Where the song does not play that curve (its clip is on a muted track, or another pitch clip
+  plays over it) you keep hearing the wheel itself. A plugin instrument's wheel is not recorded:
+  it bends by its own range, which a channel's pitch curve does not reach.
 - **Mod wheel and other controllers**: a controller [linked to a parameter](#midi-controller-links)
   writes that parameter's curve, with Remote control on. An unlinked mod wheel does nothing.
 - **Sustain pedal**: not a curve: the notes it holds are recorded that much longer
