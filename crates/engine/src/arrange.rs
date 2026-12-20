@@ -343,7 +343,9 @@ pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
         fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
         ..clip.audio
     };
-    (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(start - clip.start).min(MAX_TICK), audio, ..clip.clone() })
+    // A reversed clip plays its source from the end back: a part of it skips what was cut off the clip's end.
+    let skipped = if clip.audio.reversed { clip.end() - end } else { start - clip.start };
+    (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(skipped).min(MAX_TICK), audio, ..clip.clone() })
 }
 
 /// Replaces the song from `from` to `to` with `gap` ticks of silence: what lies in the range goes,

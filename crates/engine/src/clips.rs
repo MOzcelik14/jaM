@@ -399,6 +399,40 @@ mod tests {
 
     const RATE: u32 = 9600;
 
+    #[test]
+    fn a_reversed_clip_cut_in_two_plays_what_it_played() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        // Two seconds of sample, quiet then loud: played backwards, the loud second comes first.
+        let second = RATE as usize;
+        let sample = (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect();
+        let (mut s, i) = session(sample);
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        // How loud each second of the song is, away from its edges.
+        let seconds = |s: &Session| {
+            let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+            let level = |from: usize| {
+                let part = out.channels[0].get(from + second / 10..from + second * 9 / 10).unwrap_or_default();
+                (part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt()
+            };
+            (level(0), level(second))
+        };
+        let whole = seconds(&s);
+        assert!(whole.0 > 0.2 && whole.1 < 0.05, "loud, then quiet: {whole:?}");
+
+        // Sliced, each half still plays its own second.
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 96}));
+        let halves = seconds(&s);
+        assert!((halves.0 - whole.0).abs() < 0.01 && (halves.1 - whole.1).abs() < 0.01, "{whole:?} became {halves:?}");
+        assert_eq!(shapes(&s), [(0, 96, 96), (96, 96, 0)], "a reversed part keeps the end of what it plays");
+
+        // Deleting the first beat leaves the quiet second, now at the song's start.
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "playlist.deleteSpace", json!({"tick": 0, "len": 96}));
+        let left = seconds(&s);
+        assert!((left.0 - whole.1).abs() < 0.01, "the quiet second stays: {left:?}");
+    }
+
     /// A session at 60 BPM (a tick is 100 frames) with a sampler channel playing `sample`.
     fn session(sample: Vec<f32>) -> (Session, usize) {
         let mut s = Session::default();
