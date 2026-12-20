@@ -52,7 +52,7 @@ pub use realtime::{Basis, Callback, Snapshot, Staged};
 pub const SPECTRUM_BINS: usize = analyser::SIZE / 2;
 use realtime::{Live, Scratch};
 pub use slicer::{SLICE_KEYS, slices};
-pub use stretch::Stretched;
+pub use stretch::{Reading, Stretched};
 use voice::{Spare, Voice};
 
 /// What the files named by [`loopcraft_project::Plugin::sample`] hold, by that path: decoded

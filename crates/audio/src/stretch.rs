@@ -25,7 +25,7 @@
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, MAX_RATIO, Quality};
-use loopcraft_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
+use loopcraft_project::{AudioProps, CLIP_STRETCH, Channel, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
 use crate::{SampleBank, key_ratio, sane_tempo, span_time};
 
@@ -176,6 +176,16 @@ fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item 
     whole.chain(clips)
 }
 
+/// How an audio clip runs through the frames of its sample ([`Stretched::reading`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reading {
+    /// In seconds of the song: from its start a clip seeks `seek` frames for each second of its
+    /// offset (counted at the tempo there), then plays `play` frames a second.
+    Secs { seek: f64, play: f64 },
+    /// Along a tempo curve, by ticks: each tick of the clip, its offset included, holds this many frames.
+    Ticks(f64),
+}
+
 #[derive(Clone)]
 struct Entry {
     source: Arc<AudioBuffer>,
@@ -196,9 +206,24 @@ impl Entry {
 pub struct Stretched(Vec<Entry>);
 
 impl Stretched {
-    /// How many times as long the sampler plays its source at the project tempo.
-    pub fn sampler_time(plugin: &Plugin, tempo: f32) -> f64 {
-        factors(plugin, sane_tempo(tempo)).map_or(1.0, |recipe| recipe.time)
+    /// How the renderer reads `source`, the sample of `ch`, for `clip`, an audio clip of that channel.
+    pub fn reading(project: &Project, clip: &Clip, ch: &Channel, source: &AudioBuffer) -> Reading {
+        let p = &ch.plugin;
+        // shortcut: along a curve the tune and channel pitch the voice adds are not counted; count them if such a clip is cut off its marks.
+        if let Some(bend) = bent(project, clip, ch.id, p, source).and_then(|recipe| recipe.bend) {
+            return Reading::Ticks(bend.per_tick);
+        }
+        let tempo = sane_tempo(project.tempo);
+        let recipe = if clip.audio.stretched() { own(p, &clip.audio, tempo) } else { factors(p, tempo) };
+        // A copy is read `pitch` times as fast, and is as long as its stretch and pitch make it, within what the DSP makes.
+        let (pitch, long) = recipe.map_or((1.0, 1.0), |r| (r.pitch, (r.time * r.pitch).clamp(1.0 / MAX_RATIO, MAX_RATIO)));
+        // A clip that is only repitched seeks and runs that much faster, and its voice is tuned by it.
+        let repitched = if !clip.audio.stretched() { clip.audio.pitch() } else { 1.0 };
+        let seek = f64::from(source.sample_rate) * pitch / long * repitched;
+        // The voice's own pitch speeds the reading up from the seek: the sampler's shift where its stretch is off, its tune, the channel's.
+        let shift = if p.get(sampler::STRETCH) < 0.5 { p.get(sampler::PITCH) } else { 0.0 };
+        let voice = f64::from(key_ratio(ch.pitch + p.get(sampler::TUNE) / 100.0 + shift));
+        Reading::Secs { seek, play: seek * voice }
     }
 
     /// Whether these are exactly the copies `project` plays: nothing to make and nothing to drop.
