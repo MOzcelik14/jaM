@@ -171,7 +171,7 @@ fn crossfade(s: &mut Session, p: &Value) -> Result<Value> {
     for &(i, j, later, earlier, overlap) in &pairs {
         if let Some(a) = clips.get_mut(i) {
             a.len = a.len.saturating_add(later).min(MAX_TICK);
-            (a.audio.fade_out, a.audio.curve_out) = (overlap, shape);
+            (a.audio.fade_out, a.audio.fade_out_past, a.audio.curve_out) = (overlap, 0, shape);
         }
         if let Some(b) = clips.get_mut(j) {
             (b.start, b.offset, b.len) = (b.start - earlier, b.offset - earlier, b.len.saturating_add(earlier).min(MAX_TICK));
@@ -551,7 +551,8 @@ mod tests {
         for at in ticks {
             run(s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
             let parts = levels(s, n, width);
-            let same = parts.iter().zip(&whole).all(|(a, b)| a.zip(*b).is_some_and(|(a, b)| (a - b).abs() < 0.01));
+            // (Near enough, and as near for a quiet stretch as for a loud one.)
+            let same = parts.iter().zip(&whole).all(|(a, b)| a.zip(*b).is_some_and(|(a, b)| (a - b).abs() < 0.01_f32.min(b * 0.1 + 0.001)));
             assert!(same, "sliced at {at}: {whole:?} became {parts:?} {:?}", shapes(s));
             run(s, "edit.undo", json!({}));
         }
@@ -582,6 +583,24 @@ mod tests {
         let whole: Vec<f32> = levels(&s, 2, second).into_iter().flatten().collect();
         assert!(whole.len() == 2 && whole[0] < 0.05 && whole[1] > 0.2, "quiet, then loud: {whole:?}");
         slices_keep_levels(&mut s, &[48, 96, 144], 2, second);
+    }
+
+    #[test]
+    fn a_reversed_clip_cut_off_its_silence_keeps_the_fade_it_was_in() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Loud, quiet, then silent, fading out over its last two seconds.
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 288}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "fade_out": 192, "curve_out": "linear"}));
+        // Cut before the fade begins, the sounding part fades as the clip did.
+        slices_keep_levels(&mut s, &[48], 12, second / 4);
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 48}));
+        assert_eq!(s.project.clips.iter().map(Clip::end).max(), Some(288), "{:?}", shapes(&s));
+        // Its fade, asked for again, ends at its own end.
+        let sounding = s.project.clips.iter().position(|c| c.start == 48 && c.end() < 288).unwrap();
+        assert!(s.project.clips[sounding].audio.fade_out_past > 0);
+        run(&mut s, "playlist.clipProps", json!({"clip": sounding, "fade_out": 48}));
+        assert_eq!(s.project.clips[sounding].audio.fade_out_past, 0);
     }
 
     #[test]

@@ -1168,6 +1168,11 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         // The clip plays what it played, that much slower or faster: its length, where it starts in the sample and its fades go along.
         let by = |ticks: Tick| (f64::from(ticks) * f64::from(audio.stretch) / was).round().min(f64::from(MAX_TICK)) as Tick;
         (len, offset, audio.fade_in, audio.fade_out) = (by(len).max(1), by(offset), by(audio.fade_in), by(audio.fade_out));
+        audio.fade_out_past = by(audio.fade_out_past);
+    }
+    // A fade out asked for ends at the clip's end.
+    if tick(p, "fade_out").is_some() {
+        audio.fade_out_past = 0;
     }
     // (A fade that is not asked about stays: the part of a clip cut inside its fade keeps one longer than itself.)
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {

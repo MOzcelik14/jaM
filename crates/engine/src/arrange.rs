@@ -355,13 +355,17 @@ impl Sound {
 /// A reversed clip plays its sample from `sound.top` back to its offset and can then be silent. A
 /// part of it that starts inside that sound and runs on into the silence is two parts, one that
 /// plays the rest of the sound and a silent one, so the clip keeps its length: a clip can start
-/// its sample backwards from a point or end in silence, not both. The sounding one takes the fade
-/// as a part cut inside it does.
+/// its sample backwards from a point or end in silence, not both. The sounding one keeps the
+/// clip's fade out, which reaches silence past its end (`AudioProps::fade_out_past`) where the
+/// clip's did, so no level changes where the sound ends.
 pub(crate) fn pieces(clip: &Clip, sound: Sound, from: Tick, to: Tick) -> Vec<Clip> {
     let heard = clip.start.saturating_add(sound.heard.min(clip.len));
     let (start, end) = (clip.start.max(from), clip.end().min(to));
     if clip.audio.reversed && clip.start < start && start < heard && heard < end {
-        return [(start, heard), (heard, end)].into_iter().filter_map(|(a, b)| piece(clip, sound, heard, a, b)).collect();
+        let past = clip.audio.fade_out_past.saturating_add(clip.end() - heard);
+        let fades = |c: Clip| Clip { audio: AudioProps { fade_out: clip.audio.fade_out, fade_out_past: past, ..c.audio }, ..c };
+        let sounding = piece(clip, sound, heard, start, heard).map(fades);
+        return sounding.into_iter().chain(piece(clip, sound, heard, heard, end)).collect();
     }
     piece(clip, sound, heard, start, end).into_iter().collect()
 }
@@ -379,7 +383,12 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
             clip.audio.automation_trimmed
         },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
-        fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
+        // (A fade that reached silence past the clip's end, cut short, ends at the part's end.)
+        fade_out: match clip.end().saturating_sub(end) {
+            0 => clip.audio.fade_out,
+            cut => clip.audio.fade_out.saturating_sub(cut.saturating_add(clip.audio.fade_out_past)),
+        },
+        fade_out_past: if end < clip.end() { 0 } else { clip.audio.fade_out_past },
         ..clip.audio
     };
     let skipped = start - clip.start;

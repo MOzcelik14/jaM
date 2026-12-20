@@ -1810,7 +1810,7 @@ impl Renderer {
                     }
                     // A plain clip leaves its voice as any note's.
                     if let Some(v) = voice.filter(|_| props != Default::default()) {
-                        let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
+                        let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps, f64::from(props.fade_out_past) / tps);
                         let gain = db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1));
                         v.shape(gain, fades, (props.curve_in, props.curve_out), (from - start) / tps, left, props.reversed);
                     }

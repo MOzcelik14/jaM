@@ -1279,11 +1279,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
             let (top, audio) = (cr.top() + CLIP_TITLE + 1.0, clip.audio);
+            // (A fade out can reach silence past the clip's end: it is drawn from there.)
+            let past = audio.fade_out_past as f32 * ppt;
             for (out, corner, reach, shape) in
-                [(false, cr.left(), audio.fade_in as f32 * ppt, audio.curve_in), (true, cr.right(), -(audio.fade_out as f32) * ppt, audio.curve_out)]
+                [(false, cr.left(), audio.fade_in as f32 * ppt, audio.curve_in), (true, cr.right() + past, -(audio.fade_out as f32) * ppt, audio.curve_out)]
             {
                 // (A part cut off inside a fade keeps a fade longer than itself: its handle stays on it.)
-                let full = pos2(corner + reach.clamp(-cr.width(), cr.width()), top);
+                let full = pos2((corner + reach).clamp(cr.left(), cr.right()), top);
                 if reach != 0.0 {
                     let ramp = fade_line(corner, reach, top, cr.bottom(), shape);
                     let shade = egui::Color32::from_black_alpha(96);
