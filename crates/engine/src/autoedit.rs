@@ -694,9 +694,19 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
             points.iter_mut().for_each(|point| point.value = flat);
         }
     }
+    let held = s.live.automation.last.iter().find(|w| w.target == *target).map(|w| (w.level, w.clip.1.saturating_add(i64::from(w.wrote))));
+    if played
+        && let (Some((level, wrote)), Some((.., (_, start)))) = (held, placed(s, target, song))
+        && let Some(before_start) = start.checked_sub(1).filter(|tick| i64::from(*tick) > wrote)
+        && placed(s, target, f64::from(before_start)).is_none()
+    {
+        // A control held since it was last written, over bars without its clips into another of
+        // them: the bars between hold the level it was held at.
+        open(s, target, level, f64::from(before_start), true)?;
+    }
     if played && placed(s, target, song).is_none() {
         // (A wheel still held since its last clip ended goes on at the level it was held at, from there.)
-        let held = s.live.automation.last.iter().find(|w| w.target == *target).map(|w| w.level);
+        let held = held.map(|(level, _)| level);
         open(s, target, held.unwrap_or(flat), song, held.is_some())?;
     }
     let Some((clip, at, (origin, start))) = placed(s, target, song) else { return Ok(false) };
@@ -710,7 +720,10 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     // (What another curve of the target, or another placement of it, was last written says nothing of this one.)
     let last = known.and_then(|i| take.last.get_mut(i)).filter(|w| w.clip == clip_at && w.stays <= at);
     if let Some(w) = last.filter(|w| (w.level - level).abs() <= EPSILON && !(at_rest && w.level != level)) {
-        w.moved = at;
+        // (A small move after the control held still leaves the hold standing up to the next move written.)
+        if at.saturating_sub(w.moved) < STEP {
+            w.moved = at;
+        }
         return Ok(false);
     }
     let last = known.and_then(|i| take.last.get(i)).filter(|w| w.clip == clip_at && w.stays <= at).map(|w| (w.stays, w.wrote, w.moved));
@@ -1669,6 +1682,42 @@ mod tests {
             assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{tick}: {:?}", heard(&s, &pitch, tick));
         }
         assert!(heard(&s, &pitch, released + 1.0).is_some_and(|level| close(level, 0.5)));
+    }
+
+    #[test]
+    fn a_wheel_let_go_with_a_small_move_first_plays_back_held_until_then() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        // Held still, then let go starting with a move too small to write.
+        play_to(&s, 432.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.99}));
+        play_to(&s, 435.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        for tick in [96.0, 240.0, 400.0] {
+            assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{tick}: {:?}", heard(&s, &pitch, tick));
+        }
+    }
+
+    #[test]
+    fn a_wheel_held_into_another_of_its_clips_is_played_back_held_over_the_bars_between() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 1, "start": 2 * 384, "len": 384}));
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        // Held through bar 2, which has no clip of the curve, and let go inside bar 3's clip.
+        play_to(&s, 2.5 * 384.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        for tick in [1.1 * 384.0, 1.9 * 384.0] {
+            assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{tick}: {:?}", heard(&s, &pitch, tick));
+        }
     }
 
     #[test]
