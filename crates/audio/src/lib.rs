@@ -1131,11 +1131,16 @@ impl Renderer {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
-        if let Some(ch) = project.channels.get(channel) {
+        // A key struck while automation plays starts as the song's notes do, with what the curves
+        // under the playhead set (a recorded pitch wheel among them).
+        let live = self.live.take();
+        let channels = live.as_ref().and_then(|live| live.channels()).filter(|c| c.len() == project.channels.len()).unwrap_or(&project.channels);
+        if let Some(ch) = channels.get(channel) {
             self.events.clear();
-            channel::expand(&project.channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, key)));
+            channel::expand(channels, channel, &note, &self.chord, &mut self.events);
+            self.play_events(channels, note.seed, 0, tps, Some((ch.id, key)));
         }
+        self.live = live;
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {

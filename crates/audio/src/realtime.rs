@@ -123,6 +123,11 @@ pub(crate) struct Live {
 }
 
 impl Live {
+    /// The channels as the last block's automation left them; `None` when it moved none.
+    pub fn channels(&self) -> Option<&[loopcraft_project::Channel]> {
+        self.moved.then_some(self.project.channels.as_slice())
+    }
+
     /// `None` for a project without automation clips or linked Peak Controllers: it plays as it is stored.
     pub fn of(project: &Project) -> Option<Live> {
         let automated = project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. }));

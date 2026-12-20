@@ -488,3 +488,37 @@ fn bench_sampler_shaped() {
         println!("{name:<16}{ms:.2} ms a second of audio (worst block {worst:.3} ms)");
     }
 }
+
+#[test]
+fn a_key_struck_under_a_pitch_curve_starts_at_the_curves_pitch() {
+    // A held sine sample, and a pitch curve an octave up (12 of its 48 semitones either way) over the song.
+    let struck = |curve: bool| {
+        let mut p = Project::default();
+        let ch = p.add_channel(Shot::looped(tones(&[440.0], 0.5), &[]).channel()).unwrap();
+        let target = Target::ChannelPitch { channel: p.channels[ch].id };
+        p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, 0.625)], ..Default::default() }];
+        p.clips = vec![Clip {
+            track: 0,
+            start: 0,
+            len: 16 * 384,
+            offset: 0,
+            source: ClipSource::Automation { index: 0 },
+            muted: !curve,
+            group: 0,
+            audio: Default::default(),
+        }];
+        let mut bank = SampleBank::new();
+        bank.insert("s".into(), Arc::new(AudioBuffer { sample_rate: SR, channels: vec![tones(&[440.0], 0.5)] }));
+        let mut r = Renderer::new(Arc::new(p), Arc::new(bank), SR as f32);
+        r.mode = PlayMode::Song;
+        r.play();
+        let mut block = vec![0.0f32; 2 * 512];
+        r.render(&mut block);
+        r.note_on(ch, 60, 1.0);
+        let mut out = vec![0.0f32; 2 * 4000];
+        r.render(&mut out);
+        pitch(&out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>())
+    };
+    let (base, bent) = (struck(false), struck(true));
+    assert!(base > 300.0 && bent > base * 1.9 && bent < base * 2.1, "{base} {bent}");
+}
