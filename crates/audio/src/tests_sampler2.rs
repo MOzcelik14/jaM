@@ -522,3 +522,40 @@ fn a_key_struck_under_a_pitch_curve_starts_at_the_curves_pitch() {
     let (base, bent) = (struck(false), struck(true));
     assert!(base > 300.0 && bent > base * 1.9 && bent < base * 2.1, "{base} {bent}");
 }
+
+#[test]
+fn a_wheel_written_into_its_pitch_curve_is_heard_once_from_the_first_key() {
+    // The pitch curve holds the wheel's bend (an octave up) and the wheel is still up, being written.
+    let struck = |bent: bool, read_first: bool| {
+        let mut p = Project::default();
+        let ch = p.add_channel(Shot::looped(tones(&[440.0], 0.5), &[]).channel()).unwrap();
+        p.channels[ch].settings.bend_range = 12.0;
+        let target = Target::ChannelPitch { channel: p.channels[ch].id };
+        p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, 0.625)], ..Default::default() }];
+        let source = ClipSource::Automation { index: 0 };
+        p.clips = vec![Clip { track: 0, start: 0, len: 16 * 384, offset: 0, source, muted: !bent, group: 0, audio: Default::default() }];
+        let mut bank = SampleBank::new();
+        bank.insert("s".into(), Arc::new(AudioBuffer { sample_rate: SR, channels: vec![tones(&[440.0], 0.5)] }));
+        let mut r = Renderer::new(Arc::new(p), Arc::new(bank), SR as f32);
+        r.mode = PlayMode::Song;
+        r.play();
+        if bent {
+            r.bend(ch, 1.0);
+            r.bend_written(ch, true);
+        }
+        // Struck before a block has read the curve, or after.
+        if read_first {
+            r.render(&mut vec![0.0f32; 2 * 512]);
+        }
+        r.note_on(ch, 60, 1.0);
+        let mut out = vec![0.0f32; 2 * 4000];
+        // (The wheel glides over the first block.)
+        out.chunks_mut(2 * 250).for_each(|block| r.render(block));
+        pitch(&out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>())
+    };
+    let base = struck(false, true);
+    for read_first in [false, true] {
+        let bent = struck(true, read_first);
+        assert!(base > 300.0 && bent > base * 1.9 && bent < base * 2.1, "{read_first}: {base} {bent}");
+    }
+}

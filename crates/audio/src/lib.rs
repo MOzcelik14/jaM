@@ -636,6 +636,10 @@ pub struct Renderer {
     /// Each channel's pitch wheel as a speed, where the last block ended and where it is going
     /// (see [`Renderer::bend`]); a channel past the end is not bent.
     bends: Vec<[f32; 2]>,
+    /// The channels whose wheel is being written into their pitch curve (see
+    /// [`Renderer::bend_written`]): until it is back at its middle their notes bend from the
+    /// stored pitch, not from the curve's.
+    written: Vec<bool>,
     /// Touches played live, for the hosted instruments of their channels at the next block.
     touches: Vec<(usize, Note)>,
     /// The notes started and not yet over, for the Envelope Controllers ([`Renderer::envelopes`]).
@@ -839,6 +843,7 @@ impl Renderer {
             notes: Vec::with_capacity(MAX_VOICES),
             hosted_out: [Vec::new(), Vec::new()],
             bends: Vec::new(),
+            written: Vec::new(),
             touches: Vec::with_capacity(MAX_TOUCHES),
             // As many as are kept of built-in instruments' notes ([`Renderer::keep_gate`]), and as
             // many as there are hosted instruments' queued notes.
@@ -1197,7 +1202,28 @@ impl Renderer {
         if let Some(bend) = self.bends.get_mut(channel) {
             bend[1] = (amount * range / 12.0).exp2();
         }
+        if amount == 0.0 {
+            self.bend_written(channel, false);
+        }
         self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
+    }
+
+    /// Whether the wheel of `channel`, off its middle, is being written into the channel's pitch
+    /// curve. While it is, the wheel is heard over the channel's stored pitch and not over the
+    /// curve, which holds the bend already: it is heard once, from the first note struck, and
+    /// for as long as it is held, wherever the playhead goes. Letting it back to the middle
+    /// ([`Renderer::bend`]) hands the pitch back to the curve.
+    pub fn bend_written(&mut self, channel: usize, written: bool) {
+        let bent = self.bends.get(channel).is_some_and(|bend| bend[1] != 1.0);
+        if self.written.len() <= channel {
+            if !written {
+                return;
+            }
+            self.written.resize(channel + 1, false);
+        }
+        if let Some(flag) = self.written.get_mut(channel) {
+            *flag = written && bent;
+        }
     }
 
     /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
@@ -2276,6 +2302,15 @@ impl Renderer {
             live.playing = playing;
             live.automate(&project, song, &self.fx)
         });
+        // A wheel being written into its pitch curve is heard over the stored pitch instead.
+        if let Some(live) = live.as_mut().filter(|_| automated) {
+            let written = self.written.iter().enumerate().filter(|(_, written)| **written);
+            for (ch, stored) in written.filter_map(|(ch, _)| Some((ch, project.channels.get(ch)?.pitch))) {
+                if let Some(channel) = live.project.channels.get_mut(ch) {
+                    channel.pitch = stored;
+                }
+            }
+        }
         // What it sends installed plugins is theirs for this block: each takes its share as it
         // processes it ([`hosted::Sent`]).
         if let Some(live) = live.as_mut() {
