@@ -318,15 +318,19 @@ fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
     }
 }
 
-/// Where a reversed clip `len` ticks long at `offset` draws its sample, `ticks` long, of which the
-/// sampler plays the `region` (fractions): how far before the clip's start the mirrored sample
-/// begins, and for how many ticks from the clip's start it plays the region before falling
-/// silent. `None` when it plays none of it.
-fn reversed_window(offset: f32, len: f32, ticks: f32, region: (f32, f32)) -> Option<(f32, f32)> {
+/// Where a reversed clip `len` ticks long at `offset` draws its sample, `ticks` long as its
+/// sampler plays it (stretched copy and all), of which the sampler plays the `region` (fractions)
+/// at `rate` ticks of sample a tick: how far before the clip's start the sample, drawn at that
+/// rate, begins, and for how many ticks from the clip's start it plays the region before falling
+/// silent. `None` when it plays none of it. The sample is drawn mirrored, but a `reversing`
+/// sampler counts the offset from its region's end, so the clip plays it forwards, as drawn.
+fn reversed_window(offset: f32, len: f32, ticks: f32, region: (f32, f32), rate: f32, reversing: bool) -> Option<(f32, f32)> {
     let (lo, hi) = (region.0.clamp(0.0, 1.0) * ticks, region.1.clamp(0.0, 1.0) * ticks);
+    let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
     // It plays from where its length reaches in the region (or the region ends) back to its offset.
-    let top = (offset + len).min(hi - lo);
-    (top > offset).then_some((ticks - lo - top, top - offset))
+    let top = (offset + len * rate).min(hi - lo);
+    let lead = if reversing { hi - top } else { ticks - lo - top };
+    (top > offset).then_some((lead / rate, (top - offset) / rate))
 }
 
 /// The line a fade's level follows: from nothing at the clip's `corner` (at `floor`) to full
@@ -1262,19 +1266,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0 / clip.audio.speed() as f32;
             // Reversed, it plays what it shows forwards from the far end back: the mirrored sample
             // lies so that the end of that part is at the clip's start, and only what it plays shows.
-            let (lead, shown) = if clip.audio.reversed {
+            // A reversed one draws the sample as its sampler plays it: stretched, at its pitch, and
+            // in the order it plays it.
+            let (ticks, drawn, mirrored, (lead, shown)) = if clip.audio.reversed {
+                let (rate, time) = app.session.sampler_pace(clip);
+                let (ticks, rate) = (ticks * time as f32, rate as f32);
+                let reversing = ch.plugin.get(loopcraft_project::sampler::REVERSE) >= 0.5;
                 let (region, _) = loopcraft_project::sampler::regions(&ch.plugin);
-                reversed_window(clip.offset as f32, clip.len as f32, ticks, region).unwrap_or((0.0, 0.0))
+                let window = reversed_window(clip.offset as f32, clip.len as f32, ticks, region, rate, reversing);
+                (ticks, ticks / rate.max(1e-6), !reversing, window.unwrap_or((0.0, 0.0)))
             } else {
-                (clip.offset as f32, clip.len as f32)
+                (ticks, ticks, false, (clip.offset as f32, clip.len as f32))
             };
             let inner =
-                Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + CLIP_TITLE + 1.0), vec2((ticks * ppt).max(1.0), cr.height() - CLIP_TITLE - 3.0));
+                Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + CLIP_TITLE + 1.0), vec2((drawn * ppt).max(1.0), cr.height() - CLIP_TITLE - 3.0));
             let c = g.with_clip_rect(cr.intersect(grid));
             // (One that starts past the end of the sample plays none of it, either way round.)
             if (clip.offset as f32) < ticks && shown > 0.0 {
                 let played = Rect::from_x_y_ranges(cr.left()..=cr.left() + shown * ppt, cr.y_range());
-                crate::plugin::waveform_from(&c.with_clip_rect(c.clip_rect().intersect(played)), inner, buf, clip.audio.reversed);
+                crate::plugin::waveform_from(&c.with_clip_rect(c.clip_rect().intersect(played)), inner, buf, mirrored);
             }
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
@@ -2249,12 +2259,31 @@ mod tests {
         // A 192-tick sample whose sampler plays its first half: a 192-tick reversed clip plays
         // the half from its end back, then is silent.
         let half = (0.0, 0.5);
-        let (lead, shown) = reversed_window(0.0, 192.0, 192.0, half).unwrap_or_default();
+        let (lead, shown) = reversed_window(0.0, 192.0, 192.0, half, 1.0, false).unwrap_or_default();
         assert!(shown < 192.0 && lead > 0.0, "the silence stays blank and the second half out of sight: {lead} {shown}");
         // Cut at 144, the tail lies past the region: it draws nothing.
-        assert_eq!(reversed_window(144.0, 48.0, 192.0, half), None);
+        assert_eq!(reversed_window(144.0, 48.0, 192.0, half, 1.0, false), None);
         // With the whole sample, the window is the clip's own.
-        assert_eq!(reversed_window(0.0, 192.0, 192.0, (0.0, 1.0)), Some((0.0, 192.0)));
+        let whole = (0.0, 1.0);
+        assert_eq!(reversed_window(0.0, 192.0, 192.0, whole, 1.0, false), Some((0.0, 192.0)));
+    }
+
+    #[test]
+    fn a_reversed_clip_shows_its_sample_as_its_sampler_plays_it() {
+        let whole = (0.0, 1.0);
+        // A sampler that stretches the 192-tick sample to 384 ticks: sliced at 192, the first
+        // slice (offset 192) shows the mirrored copy's first half, the loud end, and the second
+        // slice (offset 0) its quiet half.
+        assert_eq!(reversed_window(192.0, 192.0, 384.0, whole, 1.0, false), Some((0.0, 192.0)));
+        assert_eq!(reversed_window(0.0, 192.0, 384.0, whole, 1.0, false), Some((192.0, 192.0)));
+        // An octave up, a 192-tick clip plays the whole sample in its first 96 ticks.
+        assert_eq!(reversed_window(0.0, 192.0, 192.0, whole, 2.0, false), Some((0.0, 96.0)));
+        // Sliced at 96, the tail plays nothing.
+        assert_eq!(reversed_window(192.0, 96.0, 192.0, whole, 2.0, false), None);
+        // A reversing sampler plays it forwards from its start: drawn unmirrored, the slice
+        // that keeps the clip's end (offset 0) shows the second half, the loud one.
+        assert_eq!(reversed_window(96.0, 96.0, 192.0, whole, 1.0, true), Some((0.0, 96.0)));
+        assert_eq!(reversed_window(0.0, 96.0, 192.0, whole, 1.0, true), Some((96.0, 96.0)));
     }
 
     #[test]
