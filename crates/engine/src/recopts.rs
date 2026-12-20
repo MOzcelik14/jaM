@@ -326,6 +326,14 @@ impl Live {
         self.pass.as_ref().and_then(|pass| pass.key.as_deref())
     }
 
+    /// The take in progress has a step that begins at `before` (what it recorded first may have been
+    /// automation): cancelling it goes back there.
+    pub(crate) fn take_began(&mut self, before: &Arc<Project>) {
+        if let Some(pass) = &mut self.pass {
+            pass.before.get_or_insert_with(|| before.clone());
+        }
+    }
+
     pub fn hold_channel(&mut self, id: u32) -> HeldChannel {
         HeldChannel(Arc::downgrade(self.sounding_channels.entry(id).or_insert_with(|| Arc::new(id))))
     }

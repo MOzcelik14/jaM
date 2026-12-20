@@ -9,7 +9,8 @@
 //! that sets a parameter also writes the parameter's level into its automation clip under the
 //! playhead ([`follow`], which `Session::execute` runs after every command; a parameter without a
 //! clip is given one). A keyboard's pitch wheel (`channel.bend`) writes its channel's pitch, and a
-//! linked controller (`controller.input`) the parameter it moves ([`played`]). `automation.record`
+//! linked controller (`controller.input`) the parameter it moves ([`played`]), given a clip where
+//! none of the target's plays ([`open`]). `automation.record`
 //! is the same write by name. Points are thinned as they
 //! are written: none while the level stays within [`EPSILON`] of the last one, and at most one a
 //! sixteenth note that stays (in between, one point follows the hand, so the last level is kept).
@@ -25,7 +26,9 @@ use loopcraft_project::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
+use crate::commands::{
+    Command, automation_add, cmd, describe, flag, free_track, index, missing, no_history, num, parse_target, playlist_add_clip, points_of, set_f32, text, tick,
+};
 use crate::{Error, Result, Session, controllers};
 
 pub use loopcraft_project::MAX_POINTS;
@@ -623,19 +626,41 @@ fn played(s: &Session, id: &str, p: &Value) -> Option<(Target, f32)> {
     }
 }
 
+/// Places a new curve of `target`, lying at `flat`, where none of its clips plays at song position
+/// `song`: from the start of that bar (or the end of a clip of the target ending in it) up to the
+/// target's next clip, else to the end of the song or of that bar.
+fn open(s: &mut Session, target: &Target, flat: f32, song: f64) -> Result<()> {
+    let p = &s.project;
+    let at = song.clamp(0.0, f64::from(MAX_TICK)) as Tick;
+    let theirs =
+        || p.clips.iter().filter(|c| matches!(c.source, ClipSource::Automation { index } if p.automation.get(index).is_some_and(|a| a.target == *target)));
+    let bars = p.bars();
+    let from = theirs().map(loopcraft_project::Clip::end).filter(|end| *end <= at).fold(bars.floor(at), Tick::max);
+    let to = theirs().map(|c| c.start).filter(|start| *start > at).min().unwrap_or_else(|| bars.ceil(p.song_len()).max(bars.ceil(at.saturating_add(1))));
+    let len = to.saturating_sub(from).max(1);
+    let made = automation_add(s, &json!({"target": target, "points": [[0, flat], [len, flat]]}))?;
+    let track = free_track(&s.project);
+    playlist_add_clip(s, &json!({"automation": made["automation"], "track": track, "start": from, "len": len}))?;
+    Ok(())
+}
+
 /// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
 /// (see the module notes). A target without a clip is given one, lying where the parameter stood
 /// (`before`, else `level`). Answers whether a point was written: not while the level has not
-/// changed enough, and not where none of the target's clips plays.
-fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64) -> Result<bool> {
+/// changed enough, and not where none of the target's clips plays, unless it was `played` (a
+/// wheel or a linked controller): that is given a clip there ([`open`]). A level `at_rest` (the
+/// pitch wheel let back to its middle) is written however near the last it is.
+fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64, (played, at_rest): (bool, bool)) -> Result<bool> {
     let level = level.clamp(0.0, 1.0);
+    let flat = before.unwrap_or(level).clamp(0.0, 1.0);
     if !s.project.automation.iter().any(|a| a.target == *target) {
-        let flat = before.unwrap_or(level).clamp(0.0, 1.0);
         // (Flat, and as long as `automation.add` makes a new clip.)
         automation_add(s, &json!({"target": target, "place": true}))?;
         if let Some(points) = s.edit().automation.last_mut().map(|clip| &mut clip.points) {
             points.iter_mut().for_each(|point| point.value = flat);
         }
+    } else if played && placed(s, target, song).is_none() {
+        open(s, target, flat, song)?;
     }
     let Some((clip, at)) = placed(s, target, song) else { return Ok(false) };
     let take = &mut s.live.automation;
@@ -645,7 +670,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     take.at = song;
     let known = take.last.iter().position(|(of, ..)| of == target);
     let last = known.and_then(|i| take.last.get(i)).map(|(_, stays, level)| (*stays, *level)).filter(|(stays, _)| *stays <= at);
-    if last.is_some_and(|(_, was)| (was - level).abs() <= EPSILON) {
+    if last.is_some_and(|(_, was)| (was - level).abs() <= EPSILON && !(at_rest && was != level)) {
         return Ok(false);
     }
     let held = s.project.automation.get(clip).and_then(|a| a.curve_at(f64::from(at))).unwrap_or(level);
@@ -685,7 +710,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(song) = num(p, "tick").filter(|tick| tick.is_finite() && *tick >= 0.0).or_else(|| playhead(s)) else {
         return Ok(json!({"recorded": false}));
     };
-    Ok(json!({"recorded": write(s, &target, level, standing().ok(), song)?}))
+    Ok(json!({"recorded": write(s, &target, level, standing().ok(), song, (false, false))?}))
 }
 
 /// Runs after every command, with the project as it was `before`. A parameter that the command
@@ -726,20 +751,22 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
                 targets.push(target);
             }
         }
-        let mut levels: Vec<(Target, f32)> = targets.into_iter().filter_map(|t| Some((t.clone(), s.project.automation_level(&t)?))).collect();
-        levels.extend(played(s, id, p));
-        for (target, level) in levels {
+        let mut levels: Vec<(Target, f32, bool)> = targets.into_iter().filter_map(|t| Some((t.clone(), s.project.automation_level(&t)?, false))).collect();
+        levels.extend(played(s, id, p).map(|(target, level)| (target, level, true)));
+        // The pitch wheel let go: its middle is written, however small the last bend was.
+        let at_rest = id == "channel.bend" && num(p, "amount").filter(|a| a.is_finite()).unwrap_or(0.0) == 0.0;
+        for (target, level, played) in levels {
             // A curve that cannot be written (it is full of points) never takes the move back with it, and a
             // move too small for a point of its own still belongs to the pass.
-            let written = write(s, &target, level, before.automation_level(&target), song).is_ok();
+            let written = write(s, &target, level, before.automation_level(&target), song, (played, played && at_rest)).is_ok();
             s.live.automation.wrote = true;
-            // The wheel is heard through the curve it writes (as the take will play back), not on top of
-            // it: once the curve the song plays there has the bend.
-            if let (Target::ChannelPitch { channel }, "channel.bend", true) = (&target, id, written)
-                && heard(s, &target, song).is_some_and(|heard| (heard - level).abs() <= EPSILON)
+            // The wheel is heard once, not on top of the curve it writes: over the stored pitch while
+            // the curve the song plays there has the bend, and for as long as it is held.
+            if let (Target::ChannelPitch { channel }, "channel.bend") = (&target, id)
                 && let Some(index) = s.project.channels.iter().position(|ch| ch.id == *channel)
             {
-                s.with_renderer(|r| r.bend(index, 0.0));
+                let heard = written && heard(s, &target, song).is_some_and(|heard| (heard - level).abs() <= EPSILON);
+                s.with_renderer(|r| r.bend_written(index, heard));
             }
         }
     }
@@ -1403,6 +1430,108 @@ mod tests {
         assert!(!s.project.automation.is_empty() && s.project.patterns[0].notes.values().any(|notes| !notes.is_empty()));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((s.history().0.len(), &s.project), (steps, &project));
+    }
+
+    /// Records automation over a song of eight bars of pattern 0, playing from its start.
+    fn record_song(s: &mut Session) {
+        run(s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(s, "playlist.setClip", json!({"clip": s.project.clips.len() - 1, "len": 8 * 384}));
+        run(s, "transport.mode", json!({"mode": "song"}));
+        run(s, "options.recordAutomation", json!({}));
+        run(s, "transport.record", json!({"on": true}));
+        run(s, "transport.play", json!({}));
+    }
+
+    fn play_to(s: &Session, tick: f64) {
+        let mut block = vec![0.0f32; 2 * 256];
+        s.with_renderer(|r| {
+            for _ in 0..100_000 {
+                if r.pos_ticks() >= tick {
+                    break;
+                }
+                r.render(&mut block);
+            }
+        });
+    }
+
+    /// A clip of `target` lying at the middle over the first bar.
+    fn first_bar(s: &mut Session, target: &Target) {
+        run(s, "automation.add", json!({"target": target, "points": [[0, 0.5], [384, 0.5]]}));
+        run(s, "playlist.addClip", json!({"automation": s.project.automation.len() - 1, "track": 1, "start": 0, "len": 384}));
+    }
+
+    #[test]
+    fn the_wheel_moved_past_the_clips_of_its_curve_is_still_written() {
+        let mut s = Session::default();
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        let first = s.project.automation[0].clone();
+        record_song(&mut s);
+        play_to(&s, 1.5 * 384.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        let tick = s.with_renderer(|r| r.pos_ticks());
+        // The song plays the bend there, and the first bar as it was.
+        assert!(heard(&s, &pitch, tick).is_some_and(|level| level > 0.5));
+        assert!(heard(&s, &pitch, 100.0).is_some_and(|level| close(level, 0.5)));
+        assert_eq!(s.project.automation[0], first);
+    }
+
+    #[test]
+    fn the_wheel_let_go_after_the_smallest_bend_writes_its_middle() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        record_song(&mut s);
+        play_to(&s, 96.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.02}));
+        play_to(&s, 192.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        let tick = s.with_renderer(|r| r.pos_ticks());
+        let middle = s.project.automation_scale(&pitch).map(|scale| scale.level(s.project.channels[0].pitch));
+        assert_eq!(heard(&s, &pitch, tick), middle);
+    }
+
+    #[test]
+    fn a_held_wheel_is_heard_after_the_clip_it_wrote_into_ends() {
+        let mut s = Session::default();
+        run(&mut s, "channel.add", json!({"kind": "fm"}));
+        let ch = s.channel;
+        run(&mut s, "channel.param", json!({"param": "amount", "value": 0.0}));
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[ch].id };
+        first_bar(&mut s, &pitch);
+        record_song(&mut s);
+        let hz = |s: &Session| {
+            s.with_renderer(|r| {
+                let mut out = vec![0.0; 2 * 8192];
+                out.chunks_mut(512).for_each(|block| r.render(block));
+                let left: Vec<f32> = out.iter().step_by(2).skip(2048).copied().collect();
+                left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * r.sample_rate() / left.len() as f32
+            })
+        };
+        run(&mut s, "channel.noteOn", json!({"channel": ch, "key": 69, "vel": 1.0}));
+        let still = hz(&s);
+        run(&mut s, "channel.bend", json!({"channel": ch, "amount": 1}));
+        assert!(s.with_renderer(|r| r.pos_ticks()) < 300.0);
+        // Held still while the playhead leaves the clip: still an octave up.
+        play_to(&s, 450.0);
+        let bent = hz(&s);
+        assert!(bent > still * 1.9 && bent < still * 2.1, "{still} {bent}");
+    }
+
+    #[test]
+    fn cancelling_a_take_that_began_with_the_wheel_takes_all_of_it_back() {
+        let mut s = Session::default();
+        record_song(&mut s);
+        play_to(&s, 96.0);
+        let project = s.project.clone();
+        run(&mut s, "record.pass", json!({"from": 0, "drag": "take"}));
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.5}));
+        play_to(&s, 192.0);
+        run(&mut s, "record.pass", json!({"key": 60, "start": 96, "len": 48, "drag": "take"}));
+        assert!(!s.project.automation.is_empty() && s.project.patterns[0].notes.values().any(|notes| !notes.is_empty()));
+        run(&mut s, "transport.cancelRecording", json!({}));
+        assert_eq!(s.project, project);
     }
 
     #[test]

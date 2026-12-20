@@ -906,7 +906,7 @@ pub(crate) fn free_track(project: &Project) -> usize {
     open().find(|t| !project.clips.iter().any(|c| c.track == *t)).or_else(|| open().next()).unwrap_or(0)
 }
 
-fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let track = index(p, "track", 0)?;
     if track >= s.project.tracks.len() {
         return Err(missing("track", track));

@@ -769,6 +769,9 @@ impl Session {
             if cmd.history || pass.is_some() {
                 let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
                 if drag.is_none() || drag != self.last_drag {
+                    if drag.is_some() && drag.as_deref() == self.live.take_key() {
+                        self.live.take_began(&before);
+                    }
                     self.undo.push((before, cmd.label, self.track_edits != track_edits));
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
