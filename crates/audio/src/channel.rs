@@ -43,19 +43,29 @@ pub struct Tone {
     pub release: f32,
     /// Whether the note written on it is a portamento note ([`Played::porta`]).
     pub porta: bool,
+    /// Ticks of the arpeggio it is held for: a key let go leaves it ([`written`]); infinite for
+    /// a key held as long as the chord.
+    pub held: f64,
 }
 
 impl Tone {
     /// `key` with its filter left as the instrument has it, not a portamento note.
     pub fn of(key: u8) -> Tone {
-        Tone { key, cutoff: 0.0, resonance: 0.0, release: 0.0, porta: false }
+        Tone { key, cutoff: 0.0, resonance: 0.0, release: 0.0, porta: false, held: f64::INFINITY }
     }
 
     /// Puts `chord` in order, lowest key first, one tone a key: of two notes on one key, the
-    /// one with the lower cutoff, then resonance. Sorted in place, so nothing is allocated.
+    /// one with the lower cutoff, then resonance, held as long as the longer. Sorted in place, so
+    /// nothing is allocated.
     pub fn order(chord: &mut Vec<Tone>) {
         chord.sort_unstable_by(|a, b| a.key.cmp(&b.key).then(a.cutoff.total_cmp(&b.cutoff)).then(a.resonance.total_cmp(&b.resonance)));
-        chord.dedup_by_key(|tone| tone.key);
+        chord.dedup_by(|later, kept| {
+            let same = later.key == kept.key;
+            if same {
+                kept.held = kept.held.max(later.held);
+            }
+            same
+        });
     }
 }
 
@@ -128,8 +138,8 @@ pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone
 /// own gate-scaled length it has left. On an arpeggiating instrument (by its own setting, not the
 /// channel's it is layered under) the chord (built in `chord`, each key as `tone` has it) is the
 /// keys written with `n` in its key range that the instrument still holds, led by the first of
-/// them, and lasts until the last of them ends: an instrument for which `n` does not lead it is
-/// not visited. Nothing is
+/// them, and lasts until the last of them ends, each key leaving it as it is let go
+/// ([`Tone::held`]): an instrument for which `n` does not lead it is not visited. Nothing is
 /// allocated while `chord` has room for the 16 tones a chord is cut to.
 pub fn written(
     channels: &[Channel],
@@ -142,29 +152,48 @@ pub fn written(
 ) {
     layers(channels, channel, |index, instrument| {
         let s = &instrument.settings;
-        let grouped = s.arp() != 0;
         let gate = f64::from(s.gate());
-        let mut remaining = f64::from(n.len.max(1)) * gate - into;
+        let left = |m: &Note| f64::from(m.len.max(1)) * gate - into;
+        let mut remaining = left(n);
         if remaining <= 0.0 {
             return;
         }
         chord.clear();
-        if grouped {
-            // The keys it plays (in its key range) that it still holds; the arpeggio lasts as long as the last of them.
-            let held = || {
-                notes.iter().filter(|m| {
-                    !m.muted && !m.slide && m.start == n.start && (s.key_low()..=s.key_high()).contains(&m.key) && f64::from(m.len.max(1)) * gate > into
-                })
-            };
-            if !held().next().is_some_and(|first| std::ptr::eq(first, n)) {
+        if s.arp() != 0 {
+            // The keys it plays (in its key range) that it still holds, in one pass: the first leads
+            // the arpeggio, which lasts as long as the last of them.
+            let held = notes.iter().filter(|m| !m.muted && !m.slide && m.start == n.start && (s.key_low()..=s.key_high()).contains(&m.key) && left(m) > 0.0);
+            let mut led = false;
+            for m in held {
+                led |= std::ptr::eq(m, n);
+                if !led {
+                    return;
+                }
+                remaining = remaining.max(left(m));
+                if chord.len() < crate::MAX_CHORD {
+                    chord.push(Tone { held: left(m), ..tone(m) });
+                }
+            }
+            if !led {
                 return;
             }
-            remaining = held().map(|m| f64::from(m.len.max(1)) * gate - into).fold(remaining, f64::max);
-            chord.extend(held().take(crate::MAX_CHORD).map(&tone));
             Tone::order(chord);
         }
         visit(index, instrument, chord, remaining);
     });
+}
+
+/// The most ticks after its start that a written note of `channel` no longer than `longest` ticks
+/// still plays something, on any instrument it reaches, arpeggio steps and echoes included: a
+/// note that started further back than this has gone quiet.
+pub fn reach(channels: &[Channel], channel: usize, longest: Tick) -> f64 {
+    let mut most = 0.0f64;
+    layers(channels, channel, |_, ch| {
+        let s = &ch.settings;
+        let echoes = f64::from(s.echoes()) * f64::from(division(s.echo_time()));
+        most = most.max(f64::from(longest.max(1)) * f64::from(s.gate()) + echoes);
+    });
+    most
 }
 
 /// Visits the channel itself, then the instruments layered under it in playback order.
@@ -233,14 +262,20 @@ pub fn own(ch: &Channel, channel: usize, note: &Played, chord: &[Tone], len: f64
     if mode == 0 {
         return emit(0.0, i32::from(note.key), len, (note.cutoff, note.resonance, note.release), note.porta);
     }
-    let alone = [Tone { key: note.key, cutoff: note.cutoff, resonance: note.resonance, release: note.release, porta: note.porta }];
+    let alone = [Tone { key: note.key, cutoff: note.cutoff, resonance: note.resonance, release: note.release, porta: note.porta, held: f64::INFINITY }];
     let keys = if chord.is_empty() { &alone[..] } else { chord };
-    // The tones: the chord, octave after octave.
-    let tones = keys.len() * usize::from(s.arp_range());
     let (rate, repeat) = (f64::from(division(s.arp_rate())), usize::from(s.arp_repeat()));
     // A held key has no length yet: its arpeggio is cut short when the key comes up.
     let span = if len.is_finite() { len } else { rate * MAX_EVENTS as f64 };
     for i in 0..((span / rate).ceil() as usize).min(MAX_EVENTS) {
+        let at = i as f64 * rate;
+        // The tones: the keys still held, octave after octave.
+        let still = || keys.iter().filter(|key| key.held > at);
+        let count = still().count();
+        if count == 0 {
+            continue;
+        }
+        let tones = count * usize::from(s.arp_range());
         let turn = i / repeat;
         let tone = match mode {
             1 => turn % tones,
@@ -253,9 +288,8 @@ pub fn own(ch: &Channel, channel: usize, note: &Played, chord: &[Tone], len: f64
             }
             _ => hash(note.seed ^ hash(turn as u32)) as usize % tones,
         };
-        let Some(played) = keys.get(tone % keys.len()) else { continue };
-        let at = i as f64 * rate;
+        let Some(played) = still().nth(tone % count) else { continue };
         let len = (rate * f64::from(s.arp_gate())).min(span - at);
-        emit(at, i32::from(played.key) + 12 * (tone / keys.len()) as i32, len, (played.cutoff, played.resonance, played.release), played.porta);
+        emit(at, i32::from(played.key) + 12 * (tone / count) as i32, len, (played.cutoff, played.resonance, played.release), played.porta);
     }
 }

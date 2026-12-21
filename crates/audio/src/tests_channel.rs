@@ -75,11 +75,15 @@ fn the_arpeggiator_walks_the_chord_in_its_direction_at_its_rate() {
 }
 
 #[test]
+fn a_key_let_go_leaves_the_arpeggio() {
+    let chord = [Tone { held: f64::from(STEP), ..Tone::of(60) }, Tone::of(64)];
+    let played = expanded_tones(&[channel(&[("arp", 1.0)])], &note(60, 4.0 * f64::from(STEP)), &chord);
+    assert_eq!(played.iter().map(|e| e.key).collect::<Vec<_>>(), [60, 64, 64, 64], "the held key goes on alone");
+}
+
+#[test]
 fn each_arpeggiated_tone_keeps_its_own_notes_filter_through_octaves_and_echoes() {
-    let chord = [
-        Tone { key: 60, cutoff: -0.5, resonance: 0.25, release: 0.0, porta: false },
-        Tone { key: 64, cutoff: 0.5, resonance: -0.25, release: 0.0, porta: true },
-    ];
+    let chord = [Tone { cutoff: -0.5, resonance: 0.25, ..Tone::of(60) }, Tone { cutoff: 0.5, resonance: -0.25, porta: true, ..Tone::of(64) }];
     let set = [("arp", 1.0), ("arp_range", 2.0), ("echoes", 1.0)];
     let bar = Played { cutoff: -0.5, resonance: 0.25, ..note(60, 4.0 * f64::from(STEP)) };
     let played: Vec<(u8, f32, f32, bool)> = expanded_tones(&[channel(&set)], &bar, &chord).iter().map(|e| (e.key, e.cutoff, e.resonance, e.porta)).collect();

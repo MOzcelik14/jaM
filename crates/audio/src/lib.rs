@@ -1581,7 +1581,7 @@ impl Renderer {
     fn play_written(&mut self, channels: &[Channel], notes: &[loopcraft_project::Note], written: &Later, tps: f64) {
         let channel = written.channel as usize;
         let Some(n) = notes.get(written.index as usize).filter(|_| channels.get(channel).is_some()) else { return };
-        let tone = |m: &loopcraft_project::Note| Tone { key: m.key, cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta };
+        let tone = |m: &loopcraft_project::Note| Tone { cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta, ..Tone::of(m.key) };
         // The seed of a random arpeggio is where the note is written.
         let note = Played {
             key: n.key,
@@ -1600,10 +1600,12 @@ impl Renderer {
         let mut chord = std::mem::take(&mut self.chord);
         channel::written(channels, channel, (notes, n), written.into, &mut chord, tone, |index, instrument, chord, remaining| {
             let duration = remaining + written.into;
+            // What the note's other instruments filled the events with leaves none for this one,
+            // but it still plays the note: a piece after a cut carries it on rather than start it.
             let mut emit = || {
                 let before = self.events.len();
                 channel::own(instrument, index, &note, chord, remaining, &mut self.events);
-                self.events.len() > before
+                self.events.len() > before || before >= MAX_EVENTS
             };
             let Some((clip, onset)) = clip else {
                 emit();

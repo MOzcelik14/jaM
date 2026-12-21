@@ -2355,9 +2355,10 @@ fn an_as_heard_layered_arpeggio_held_by_its_longer_key_goes_on_through_a_cut() {
     let (parent, child) = (synth(&mut s), synth(&mut s));
     run(&mut s, "channel.layer", json!({"channel": parent, "children": [child]}));
     run(&mut s, "channel.settings", json!({"channel": child, "arp": "up", "arp_rate": "2 steps"}));
-    // The first key ends before the arpeggio's second step; the second is held past the slice.
+    // The first key ends before the arpeggio's second step; the second is held past the slice,
+    // and past the step where the arpeggio comes round to the first again.
     run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 60, "len": 12}));
-    run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 64, "len": PPQ}));
+    run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 64, "len": 3 * PPQ / 2}));
     run(&mut s, "playlist.addClip", json!({"start": 0, "len": 2 * PPQ}));
     run(&mut s, "options.playCutNotes", json!({"on": true}));
     let keys = |s: &mut Session| {
@@ -2367,7 +2368,33 @@ fn an_as_heard_layered_arpeggio_held_by_its_longer_key_goes_on_through_a_cut() {
     };
     let whole = keys(&mut s);
     assert!(whole[1].contains(&(PPQ / 2, 64)), "unsliced, the child's arpeggio runs on while the second key is held");
+    assert!(whole[1].contains(&(PPQ, 64)) && !whole[1].contains(&(PPQ, 60)), "the key let go leaves the arpeggio: {:?}", whole[1]);
     run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": PPQ / 2}));
     assert_eq!(keys(&mut s)[1], whole[1], "the cut starts nothing the unsliced chord does not play");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_as_heard_layer_left_no_room_by_its_parents_arpeggio_starts_nothing_at_a_cut() {
+    let dir = folder("cut-layer-full");
+    let path = dir.join("song.mid");
+    let mut s = Session::default();
+    let synth = |s: &mut Session| run(s, "channel.add", json!({"kind": "triple-osc"}))["channel"].as_u64().unwrap() as usize;
+    let (parent, child) = (synth(&mut s), synth(&mut s));
+    run(&mut s, "channel.layer", json!({"channel": parent, "children": [child]}));
+    // The parent's arpeggio and its echoes take every event the first key becomes.
+    run(&mut s, "channel.settings", json!({"channel": parent, "arp": "up", "arp_rate": "1 step", "echoes": 16}));
+    run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 60, "len": 12}));
+    run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 64, "len": 2 * PPQ}));
+    run(&mut s, "playlist.addClip", json!({"start": 0, "len": 2 * PPQ}));
+    run(&mut s, "options.playCutNotes", json!({"on": true}));
+    let keys = |s: &mut Session| {
+        run(s, "file.exportMidi", json!({"path": path, "what": "song", "expand": true}));
+        let smf = midi::read(&std::fs::read(&path).unwrap()).unwrap();
+        smf.tracks.iter().map(|t| t.notes.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let whole = keys(&mut s);
+    run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 6}));
+    assert_eq!(keys(&mut s), whole, "the cut starts nothing the unsliced chord does not play");
     std::fs::remove_dir_all(dir).unwrap();
 }

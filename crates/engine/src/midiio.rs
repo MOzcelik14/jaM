@@ -1968,7 +1968,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                             None => {
                                 let before = events.len();
                                 channel::own(instrument, at_rack, &played, chord, len, &mut events);
-                                if events.len() == before {
+                                // An instrument left no room by the note's others still plays it (as playback does).
+                                if events.len() == before && before < channel::MAX_EVENTS {
                                     return;
                                 }
                                 shift as f64 + at + len

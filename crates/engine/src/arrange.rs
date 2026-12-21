@@ -1570,6 +1570,26 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_left_no_room_by_its_parents_arpeggio_starts_nothing_at_a_cut() {
+        use loopcraft_audio::{PlayMode, render_span};
+        use loopcraft_project::PPQ;
+        let mut s = Session::default();
+        let mut synth = || run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].as_u64().unwrap() as usize;
+        let (parent, child) = (synth(), synth());
+        run(&mut s, "channel.layer", json!({"channel": parent, "children": [child]}));
+        // The parent's arpeggio and its echoes take every event the first key becomes.
+        run(&mut s, "channel.settings", json!({"channel": parent, "arp": "up", "arp_rate": "1 step", "echoes": 16}));
+        run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 60, "len": 12}));
+        run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 64, "len": 2 * PPQ}));
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": 2 * PPQ}));
+        run(&mut s, "options.playCutNotes", json!({"on": true}));
+        let render = |s: &Session| render_span(s.project.clone(), s.bank(), 8000, PlayMode::Song, Some((0, 2 * PPQ)), 0.0).0.channels;
+        let whole = render(&s);
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 6}));
+        assert!(render(&s) == whole, "the cut starts nothing the unsliced chord does not play");
+    }
+
+    #[test]
     fn sliced_layers_end_at_each_instruments_note_off() {
         use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
         use loopcraft_project::PPQ;

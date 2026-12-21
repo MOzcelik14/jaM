@@ -283,7 +283,10 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
             // A channel that is muted (or not the soloed one) plays none of its notes, layers and all.
             let Some(row) = channels.iter().enumerate().position(|(i, c)| c.id == *id && project.channel_audible(i)) else { continue };
             let sounds = |n: &&Note| !n.muted && !n.slide;
-            for n in notes.iter().filter(sounds).filter(|n| n.start >= from && f64::from(n.start) <= at) {
+            // A note that started further back than any of the channel's can still play is not expanded.
+            let reach = channel::reach(channels, row, notes.iter().map(|n| n.len).max().unwrap_or(0)) + f64::from(STEP) + 1.0;
+            let near = |n: &&Note| n.start >= from && f64::from(n.start) <= at && f64::from(n.start) + reach > at;
+            for n in notes.iter().filter(sounds).filter(near) {
                 let seed = n.start.wrapping_mul(131).wrapping_add(*id);
                 let played = Played {
                     key: n.key,
