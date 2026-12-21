@@ -130,7 +130,38 @@ pub fn cuts(channels: &[Channel], by: usize, of: usize) -> bool {
 /// shifts of the note written on it; empty for the note alone) and echoed as the channel's settings say, and the same again on every channel layered
 /// under it. Nothing is allocated while `out` has room for [`MAX_EVENTS`].
 pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone], out: &mut Vec<Event>) {
-    layers(channels, channel, |index, ch| own(ch, index, note, chord, note.len * f64::from(ch.settings.gate()), out));
+    let mut room = Room::of(channels, channel);
+    layers(channels, channel, |index, ch| {
+        let room = room.next(ch);
+        own_within(ch, index, note, chord, note.len * f64::from(ch.settings.gate()), out, room);
+    });
+}
+
+/// How the [`MAX_EVENTS`] a note can become are shared by the instruments it reaches: each leaves
+/// room for the first strike (the note and its echoes) of every instrument after it, so one that
+/// arpeggiates or echoes past the limit cannot keep the others from playing the note at all.
+struct Room {
+    /// The events kept for the instruments not yet visited.
+    kept: usize,
+}
+
+impl Room {
+    fn of(channels: &[Channel], channel: usize) -> Room {
+        let mut kept = 0usize;
+        layers(channels, channel, |_, ch| kept = kept.saturating_add(Room::strike(ch)));
+        Room { kept }
+    }
+
+    /// The events a note's first strike becomes on `ch`.
+    fn strike(ch: &Channel) -> usize {
+        1 + usize::from(ch.settings.echoes())
+    }
+
+    /// The most events the buffer may hold once `ch`, the next instrument, has played.
+    fn next(&mut self, ch: &Channel) -> usize {
+        self.kept = self.kept.saturating_sub(Room::strike(ch));
+        MAX_EVENTS.saturating_sub(self.kept)
+    }
 }
 
 /// Visits each instrument on `channel` (itself and its layers) that still plays the written note
@@ -139,8 +170,10 @@ pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone
 /// channel's it is layered under) the chord (built in `chord`, each key as `tone` has it) is the
 /// keys written with `n` in its key range that the instrument still holds, led by the first of
 /// them, and lasts until the last of them ends, each key leaving it as it is let go
-/// ([`Tone::held`]): an instrument for which `n` does not lead it is not visited. Nothing is
-/// allocated while `chord` has room for the 16 tones a chord is cut to.
+/// ([`Tone::held`]): an instrument for which `n` does not lead it is not visited. The last
+/// argument of `visit` is the most events the note's buffer may hold once the instrument has
+/// played ([`own_within`]), which keeps room for the instruments after it. Nothing is allocated
+/// while `chord` has room for the 16 tones a chord is cut to.
 pub fn written(
     channels: &[Channel],
     channel: usize,
@@ -148,9 +181,11 @@ pub fn written(
     into: f64,
     chord: &mut Vec<Tone>,
     tone: impl Fn(&Note) -> Tone,
-    mut visit: impl FnMut(usize, &Channel, &[Tone], f64),
+    mut visit: impl FnMut(usize, &Channel, &[Tone], f64, usize),
 ) {
+    let mut room = Room::of(channels, channel);
     layers(channels, channel, |index, instrument| {
+        let room = room.next(instrument);
         let s = &instrument.settings;
         let gate = f64::from(s.gate());
         let left = |m: &Note| f64::from(m.len.max(1)) * gate - into;
@@ -179,7 +214,7 @@ pub fn written(
             }
             Tone::order(chord);
         }
-        visit(index, instrument, chord, remaining);
+        visit(index, instrument, chord, remaining, room);
     });
 }
 
@@ -229,6 +264,12 @@ fn hash(mut x: u32) -> u32 {
 
 /// What the channel's own instrument plays of `note` for the given effective length in ticks.
 pub fn own(ch: &Channel, channel: usize, note: &Played, chord: &[Tone], len: f64, out: &mut Vec<Event>) {
+    own_within(ch, channel, note, chord, len, out, MAX_EVENTS);
+}
+
+/// [`own`], filling `out` up to `room` events (at most [`MAX_EVENTS`]).
+pub fn own_within(ch: &Channel, channel: usize, note: &Played, chord: &[Tone], len: f64, out: &mut Vec<Event>, room: usize) {
+    let room = room.min(MAX_EVENTS);
     let s = &ch.settings;
     if note.key < s.key_low() || note.key > s.key_high() {
         return;
@@ -241,7 +282,7 @@ pub fn own(ch: &Channel, channel: usize, note: &Played, chord: &[Tone], len: f64
     let mut emit = |at: f64, key: i32, len: f64, (cutoff, resonance, release): (f32, f32, f32), porta: bool| {
         for e in 0..=echoes {
             let key = u8::try_from(key + i32::from(s.coarse()) + e * i32::from(s.echo_pitch())).ok().filter(|key| *key < 128);
-            let (Some(key), true) = (key, out.len() < MAX_EVENTS) else { continue };
+            let (Some(key), true) = (key, out.len() < room) else { continue };
             let side = if e == 0 { 0.0 } else { s.echo_pan() * if e % 2 == 1 { 1.0 } else { -1.0 } };
             out.push(Event {
                 channel,

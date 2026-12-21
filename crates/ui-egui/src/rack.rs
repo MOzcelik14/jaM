@@ -286,7 +286,11 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
             // A note that started further back than any of the channel's can still play is not expanded.
             let reach = channel::reach(channels, row, notes.iter().map(|n| n.len).max().unwrap_or(0)) + f64::from(STEP) + 1.0;
             let near = |n: &&Note| n.start >= from && f64::from(n.start) <= at && f64::from(n.start) + reach > at;
-            for n in notes.iter().filter(sounds).filter(near) {
+            // The notes by start (in the order written within one), so each note's chord is the
+            // run it is in rather than a scan of the whole pattern.
+            let mut by_start: Vec<Note> = notes.iter().filter(sounds).filter(near).cloned().collect();
+            by_start.sort_by_key(|n| n.start);
+            for (chord_notes, n) in by_start.chunk_by(|a, b| a.start == b.start).flat_map(|run| run.iter().map(move |n| (run, n))) {
                 let seed = n.start.wrapping_mul(131).wrapping_add(*id);
                 let played = Played {
                     key: n.key,
@@ -307,12 +311,12 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                 channel::written(
                     channels,
                     row,
-                    (notes, n),
+                    (chord_notes, n),
                     0.0,
                     &mut chord,
                     |m| Tone::of(m.key),
-                    |index, instrument, chord, len| {
-                        channel::own(instrument, index, &played, chord, len, &mut events);
+                    |index, instrument, chord, len, room| {
+                        channel::own_within(instrument, index, &played, chord, len, &mut events, room);
                     },
                 );
                 // A step lights for a whole sixteenth, however short its note.

@@ -1598,14 +1598,14 @@ impl Renderer {
         let clip = written.clip.and_then(|(i, onset)| Some((self.project.clips.get(i)?, onset)));
         self.events.clear();
         let mut chord = std::mem::take(&mut self.chord);
-        channel::written(channels, channel, (notes, n), written.into, &mut chord, tone, |index, instrument, chord, remaining| {
+        channel::written(channels, channel, (notes, n), written.into, &mut chord, tone, |index, instrument, chord, remaining, room| {
             let duration = remaining + written.into;
             // What the note's other instruments filled the events with leaves none for this one,
             // but it still plays the note: a piece after a cut carries it on rather than start it.
             let mut emit = || {
                 let before = self.events.len();
-                channel::own(instrument, index, &note, chord, remaining, &mut self.events);
-                self.events.len() > before || before >= MAX_EVENTS
+                channel::own_within(instrument, index, &note, chord, remaining, &mut self.events, room);
+                self.events.len() > before || before >= room
             };
             let Some((clip, onset)) = clip else {
                 emit();

@@ -2394,6 +2394,7 @@ fn an_as_heard_layer_left_no_room_by_its_parents_arpeggio_starts_nothing_at_a_cu
         smf.tracks.iter().map(|t| t.notes.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>()).collect::<Vec<_>>()
     };
     let whole = keys(&mut s);
+    assert!(whole[1].contains(&(0, 60)) && whole[1].contains(&(0, 64)), "the child still plays the whole chord: {:?}", whole[1]);
     run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 6}));
     assert_eq!(keys(&mut s), whole, "the cut starts nothing the unsliced chord does not play");
     std::fs::remove_dir_all(dir).unwrap();
