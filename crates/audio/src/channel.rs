@@ -121,8 +121,9 @@ pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone
 /// `n` of `notes` `into` ticks after it starts, with the chord it arpeggiates and the ticks of its
 /// own gate-scaled length it has left. On an arpeggiating instrument (by its own setting, not the
 /// channel's it is layered under) the chord (built in `chord`, each key as `tone` has it) is the
-/// keys written with `n` that the instrument still holds, led by the first of them: an
-/// instrument for which `n` does not lead it is not visited. Nothing is
+/// keys written with `n` in its key range that the instrument still holds, led by the first of
+/// them, and lasts until the last of them ends: an instrument for which `n` does not lead it is
+/// not visited. Nothing is
 /// allocated while `chord` has room for the 16 tones a chord is cut to.
 pub fn written(
     channels: &[Channel],
@@ -134,19 +135,26 @@ pub fn written(
     mut visit: impl FnMut(usize, &Channel, &[Tone], f64),
 ) {
     layers(channels, channel, |index, instrument| {
-        let grouped = instrument.settings.arp() != 0;
-        let gate = f64::from(instrument.settings.gate());
-        let remaining = f64::from(n.len.max(1)) * gate - into;
+        let s = &instrument.settings;
+        let grouped = s.arp() != 0;
+        let gate = f64::from(s.gate());
+        let mut remaining = f64::from(n.len.max(1)) * gate - into;
         if remaining <= 0.0 {
             return;
         }
         chord.clear();
         if grouped {
-            let mut held = notes.iter().filter(|m| !m.muted && !m.slide && m.start == n.start && f64::from(m.len.max(1)) * gate > into);
-            if held.next().is_some_and(|first| !std::ptr::eq(first, n)) {
+            // The keys it plays (in its key range) that it still holds; the arpeggio lasts as long as the last of them.
+            let held = || {
+                notes.iter().filter(|m| {
+                    !m.muted && !m.slide && m.start == n.start && (s.key_low()..=s.key_high()).contains(&m.key) && f64::from(m.len.max(1)) * gate > into
+                })
+            };
+            if !held().next().is_some_and(|first| std::ptr::eq(first, n)) {
                 return;
             }
-            chord.extend(std::iter::once(n).chain(held).take(crate::MAX_CHORD).map(&tone));
+            remaining = held().map(|m| f64::from(m.len.max(1)) * gate - into).fold(remaining, f64::max);
+            chord.extend(held().take(crate::MAX_CHORD).map(&tone));
             Tone::order(chord);
         }
         visit(index, instrument, chord, remaining);
