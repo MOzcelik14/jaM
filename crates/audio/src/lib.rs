@@ -700,6 +700,9 @@ pub struct Renderer {
     live_strikes: Vec<(usize, u32, Tick, u8, bool)>,
     /// Where the time of a tick of the song is read off (as staged with the project: [`TempoMap`]).
     tempos: Arc<TempoMap>,
+    /// The project's notes by start (as staged with the project: [`channel::Onsets`]), where a
+    /// written note's chord is looked up.
+    onsets: Arc<channel::Onsets>,
     /// The song's clock as the hosted plugins are told it: the seconds from the start of the song
     /// to the playhead at `clock_at` in `clock_mode` at half speed or not (`clock_half`). Read off
     /// [`TempoMap`] where the playhead lands (a seek, a wrap, a jump), where the speed changes, and
@@ -899,6 +902,7 @@ impl Renderer {
             live_strikes: Vec::with_capacity(MAX_LIVE_STRIKES),
             // The map of the project it is made with, which staging it then keeps.
             tempos: Arc::new(TempoMap::of(&project)),
+            onsets: Arc::new(channel::Onsets::of(&project)),
             secs: 0.0,
             clock_frames: 0,
             // Read off the map at the first block.
@@ -1598,7 +1602,9 @@ impl Renderer {
         let clip = written.clip.and_then(|(i, onset)| Some((self.project.clips.get(i)?, onset)));
         self.events.clear();
         let mut chord = std::mem::take(&mut self.chord);
-        channel::written(channels, channel, (notes, n), written.into, &mut chord, tone, |index, instrument, chord, remaining, room| {
+        let onsets = self.onsets.clone();
+        let together = onsets.with(written.pattern as usize, written.id, notes, n);
+        channel::written(channels, channel, (together, n), written.into, &mut chord, tone, |index, instrument, chord, remaining, room| {
             let duration = remaining + written.into;
             // What the note's other instruments filled the events with leaves none for this one,
             // but it still plays the note: a piece after a cut carries it on rather than start it.

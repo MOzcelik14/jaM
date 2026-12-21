@@ -1937,7 +1937,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                     // A chord is one arpeggio: its first note still held plays it, on each instrument.
                     // (A MIDI file has no note filter: the tones are their keys.)
                     let tone = |m: &Note| Tone::of(m.key);
-                    channel::written(&project.channels, ch, (written, n), into, &mut chord, tone, |at_rack, instrument, chord, len, room| {
+                    channel::written(&project.channels, ch, (written.iter(), n), into, &mut chord, tone, |at_rack, instrument, chord, len, room| {
                         let Some(c) = clip.filter(|_| resumes || live.settings.offset() > 0.0) else {
                             channel::own_within(instrument, at_rack, &played, chord, len, &mut events, room);
                             return;

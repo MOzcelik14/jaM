@@ -164,6 +164,47 @@ fn a_layer_forwards_the_note_to_its_children_once() {
 }
 
 #[test]
+fn a_layer_that_cannot_play_the_note_keeps_no_room_from_the_others() {
+    // Eight layers out of the chord's range, each with as many echoes as there are: their first
+    // strikes alone would take more than a note's events.
+    let mut channels: Vec<Channel> = (1..=10).map(|id| Channel { id, ..channel(if id > 2 { &[("echoes", 16.0), ("key_low", 72.0)] } else { &[] }) }).collect();
+    channels[0].settings.layer = (2..=10).collect();
+    let notes = [at(0, 1, 60), at(0, 1, 64)];
+    let (mut chord, mut out, mut played) = (Vec::with_capacity(16), Vec::with_capacity(MAX_EVENTS), Vec::new());
+    for n in &notes {
+        out.clear();
+        channel::written(
+            &channels,
+            0,
+            (notes.iter(), n),
+            0.0,
+            &mut chord,
+            |m| Tone::of(m.key),
+            |index, instrument, chord, len, room| {
+                channel::own_within(instrument, index, &note(n.key, f64::from(n.len)), chord, len, &mut out, room);
+            },
+        );
+        played.extend(out.iter().map(|e| (e.channel, e.key)));
+    }
+    assert_eq!(played, [(0, 60), (1, 60), (0, 64), (1, 64)], "written");
+    let live = expanded(&channels, &note(60, 24.0), &[]).iter().map(|e| (e.channel, e.key)).collect::<Vec<_>>();
+    assert_eq!(live, [(0, 60), (1, 60)], "live");
+}
+
+#[test]
+fn a_notes_chord_is_looked_up_among_the_notes_that_start_with_it() {
+    let notes = vec![at(4, 1, 67), at(0, 1, 60), at(4, 1, 64), at(2, 1, 62), at(4, 2, 60)];
+    let p = project(vec![(tone(&[]), notes.clone())]);
+    let id = p.channels[0].id;
+    let onsets = channel::Onsets::of(&p);
+    let with = |notes: &[Note], n: &Note| onsets.with(0, id, notes, n).map(|m| (m.start, m.key)).collect::<Vec<_>>();
+    assert_eq!(with(&notes, &notes[2]), [(4 * STEP, 67), (4 * STEP, 64), (4 * STEP, 60)], "in the order written");
+    assert_eq!(with(&notes, &notes[1]), [(0, 60)]);
+    // Notes it was not made from are looked through whole.
+    assert_eq!(with(&notes[..2], &notes[0]).len(), 2);
+}
+
+#[test]
 fn cut_groups_and_mono_say_which_notes_end() {
     let channels = [channel(&[("cut", 2.0)]), channel(&[("cut_by", 2.0)]), channel(&[("mono", 1.0)]), channel(&[("cut", 3.0), ("cut_by", 3.0)]), channel(&[])];
     let table: Vec<Vec<usize>> = (0..5).map(|by| (0..5).filter(|&of| cuts(&channels, by, of)).collect()).collect();

@@ -130,25 +130,30 @@ pub fn cuts(channels: &[Channel], by: usize, of: usize) -> bool {
 /// shifts of the note written on it; empty for the note alone) and echoed as the channel's settings say, and the same again on every channel layered
 /// under it. Nothing is allocated while `out` has room for [`MAX_EVENTS`].
 pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone], out: &mut Vec<Event>) {
-    let mut room = Room::of(channels, channel);
+    let mut room = Room::of(channels, channel, |ch| in_range(ch, note.key));
     layers(channels, channel, |index, ch| {
-        let room = room.next(ch);
+        let room = room.next(ch, in_range(ch, note.key));
         own_within(ch, index, note, chord, note.len * f64::from(ch.settings.gate()), out, room);
     });
 }
 
 /// How the [`MAX_EVENTS`] a note can become are shared by the instruments it reaches: each leaves
-/// room for the first strike (the note and its echoes) of every instrument after it, so one that
-/// arpeggiates or echoes past the limit cannot keep the others from playing the note at all.
+/// room for the first strike (the note and its echoes) of every instrument after it that plays
+/// the note (`plays`), so one that arpeggiates or echoes past the limit cannot keep the others
+/// from playing it at all, and one that stays silent keeps no room from them.
 struct Room {
     /// The events kept for the instruments not yet visited.
     kept: usize,
 }
 
 impl Room {
-    fn of(channels: &[Channel], channel: usize) -> Room {
+    fn of(channels: &[Channel], channel: usize, plays: impl Fn(&Channel) -> bool) -> Room {
         let mut kept = 0usize;
-        layers(channels, channel, |_, ch| kept = kept.saturating_add(Room::strike(ch)));
+        layers(channels, channel, |_, ch| {
+            if plays(ch) {
+                kept = kept.saturating_add(Room::strike(ch));
+            }
+        });
         Room { kept }
     }
 
@@ -157,15 +162,73 @@ impl Room {
         1 + usize::from(ch.settings.echoes())
     }
 
-    /// The most events the buffer may hold once `ch`, the next instrument, has played.
-    fn next(&mut self, ch: &Channel) -> usize {
-        self.kept = self.kept.saturating_sub(Room::strike(ch));
+    /// The most events the buffer may hold once `ch`, the next instrument, has played (`plays`
+    /// as [`Room::of`] had it).
+    fn next(&mut self, ch: &Channel, plays: bool) -> usize {
+        if plays {
+            self.kept = self.kept.saturating_sub(Room::strike(ch));
+        }
         MAX_EVENTS.saturating_sub(self.kept)
     }
 }
 
+/// Whether `ch`'s key range holds `key`.
+fn in_range(ch: &Channel, key: u8) -> bool {
+    (ch.settings.key_low()..=ch.settings.key_high()).contains(&key)
+}
+
+/// Each pattern's notes by start, per channel: the indices of a channel's notes in order of start
+/// (in the order written within one), so a written note's chord is looked up among the notes
+/// that start with it ([`Onsets::with`]) rather than in all of the channel's. Made as a project is
+/// staged, off the audio thread.
+#[derive(Debug, Default)]
+pub struct Onsets(Vec<std::collections::BTreeMap<u32, Vec<u32>>>);
+
+impl Onsets {
+    pub fn of(project: &loopcraft_project::Project) -> Onsets {
+        let by_start = |notes: &Vec<Note>| {
+            let mut order: Vec<u32> = (0..notes.len()).filter_map(|i| u32::try_from(i).ok()).collect();
+            order.sort_by_key(|i| notes.get(*i as usize).map(|n| n.start));
+            order
+        };
+        Onsets(project.patterns.iter().map(|p| p.notes.iter().map(|(id, notes)| (*id, by_start(notes))).collect()).collect())
+    }
+
+    /// The notes of `notes` (those of channel `id` in pattern `pattern`) that start with `n`, one
+    /// of them; all of `notes` when they are not the ones this was made from.
+    pub fn with<'a>(&'a self, pattern: usize, id: u32, notes: &'a [Note], n: &Note) -> Together<'a> {
+        let order = self.0.get(pattern).and_then(|p| p.get(&id)).filter(|order| order.len() == notes.len());
+        let Some(order) = order else { return Together { notes, at: [].iter(), scan: notes.iter() } };
+        let start = |i: &u32| notes.get(*i as usize).map_or(Tick::MAX, |m| m.start);
+        let (from, to) = (order.partition_point(|i| start(i) < n.start), order.partition_point(|i| start(i) <= n.start));
+        Together { notes, at: order.get(from..to).unwrap_or_default().iter(), scan: [].iter() }
+    }
+}
+
+/// The notes that start with a written note ([`Onsets::with`]).
+#[derive(Clone, Debug)]
+pub struct Together<'a> {
+    notes: &'a [Note],
+    at: std::slice::Iter<'a, u32>,
+    scan: std::slice::Iter<'a, Note>,
+}
+
+impl<'a> Iterator for Together<'a> {
+    type Item = &'a Note;
+
+    fn next(&mut self) -> Option<&'a Note> {
+        for i in self.at.by_ref() {
+            if let Some(n) = self.notes.get(*i as usize) {
+                return Some(n);
+            }
+        }
+        self.scan.next()
+    }
+}
+
 /// Visits each instrument on `channel` (itself and its layers) that still plays the written note
-/// `n` of `notes` `into` ticks after it starts, with the chord it arpeggiates and the ticks of its
+/// `n` of `notes` (the channel's notes, or any of them that hold every one starting with `n`:
+/// [`Onsets::with`]) `into` ticks after it starts, with the chord it arpeggiates and the ticks of its
 /// own gate-scaled length it has left. On an arpeggiating instrument (by its own setting, not the
 /// channel's it is layered under) the chord (built in `chord`, each key as `tone` has it) is the
 /// keys written with `n` in its key range that the instrument still holds, led by the first of
@@ -174,32 +237,35 @@ impl Room {
 /// argument of `visit` is the most events the note's buffer may hold once the instrument has
 /// played ([`own_within`]), which keeps room for the instruments after it. Nothing is allocated
 /// while `chord` has room for the 16 tones a chord is cut to.
-pub fn written(
+pub fn written<'a>(
     channels: &[Channel],
     channel: usize,
-    (notes, n): (&[Note], &Note),
+    (notes, n): (impl Iterator<Item = &'a Note> + Clone, &Note),
     into: f64,
     chord: &mut Vec<Tone>,
     tone: impl Fn(&Note) -> Tone,
     mut visit: impl FnMut(usize, &Channel, &[Tone], f64, usize),
 ) {
-    let mut room = Room::of(channels, channel);
+    // Whether the instrument plays something of `n`: it leads the chord on one that arpeggiates.
+    let plays = |ch: &Channel| {
+        in_range(ch, n.key)
+            && left(ch, n, into) > 0.0
+            && (ch.settings.arp() == 0 || held(notes.clone(), n.start, ch, into).next().is_some_and(|m| std::ptr::eq(m, n)))
+    };
+    let mut room = Room::of(channels, channel, plays);
     layers(channels, channel, |index, instrument| {
-        let room = room.next(instrument);
+        let room = room.next(instrument, plays(instrument));
         let s = &instrument.settings;
-        let gate = f64::from(s.gate());
-        let left = |m: &Note| f64::from(m.len.max(1)) * gate - into;
+        let left = |m: &Note| left(instrument, m, into);
         let mut remaining = left(n);
         if remaining <= 0.0 {
             return;
         }
         chord.clear();
         if s.arp() != 0 {
-            // The keys it plays (in its key range) that it still holds, in one pass: the first leads
-            // the arpeggio, which lasts as long as the last of them.
-            let held = notes.iter().filter(|m| !m.muted && !m.slide && m.start == n.start && (s.key_low()..=s.key_high()).contains(&m.key) && left(m) > 0.0);
+            // In one pass: the first held key leads the arpeggio, which lasts as long as the last of them.
             let mut led = false;
-            for m in held {
+            for m in held(notes.clone(), n.start, instrument, into) {
                 led |= std::ptr::eq(m, n);
                 if !led {
                     return;
@@ -216,6 +282,17 @@ pub fn written(
         }
         visit(index, instrument, chord, remaining, room);
     });
+}
+
+/// The ticks of `m`'s gate-scaled length on `ch` left `into` ticks after it starts.
+fn left(ch: &Channel, m: &Note, into: f64) -> f64 {
+    f64::from(m.len.max(1)) * f64::from(ch.settings.gate()) - into
+}
+
+/// The keys of `notes` starting at `start` that `ch`, arpeggiating, plays (in its key range) and
+/// still holds `into` ticks after they start.
+fn held<'a>(notes: impl Iterator<Item = &'a Note>, start: Tick, ch: &Channel, into: f64) -> impl Iterator<Item = &'a Note> {
+    notes.filter(move |m| !m.muted && !m.slide && m.start == start && in_range(ch, m.key) && left(ch, m, into) > 0.0)
 }
 
 /// The most ticks after its start that a written note of `channel` no longer than `longest` ticks

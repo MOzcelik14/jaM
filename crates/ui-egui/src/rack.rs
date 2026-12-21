@@ -311,7 +311,7 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                 channel::written(
                     channels,
                     row,
-                    (chord_notes, n),
+                    (chord_notes.iter(), n),
                     0.0,
                     &mut chord,
                     |m| Tone::of(m.key),
