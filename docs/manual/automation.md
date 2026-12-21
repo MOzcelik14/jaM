@@ -129,7 +129,8 @@ the export, the random shape included.
 
 1. Switch on **Options ▸ Record automation**.
 2. Arm **Record** and play the song.
-3. Move a fader or knob.
+3. Move a fader or knob. With **Remote control** on, you can also move a MIDI controller
+   [linked to that parameter](#midi-controller-links).
 
 The move is written as a curve for that parameter, thinned to a point a sixteenth, in a new clip if
 the parameter had none. The whole pass is one undo step.
@@ -151,7 +152,8 @@ controller. From then on that controller moves the parameter. The hint bar says 
   move their parameter instead of holding or bending the notes; unlinked, they keep playing the
   selected channel.
 
-Links are saved with the project. Controller moves are not undo steps.
+Links are saved with the project. Ordinary controller moves stay outside the undo history.
+Moves recorded as automation belong to the pass's single undo step.
 
 ## Known limits
 
@@ -167,5 +169,5 @@ Links are saved with the project. Controller moves are not undo steps.
 - A [Peak Controller](effects.md#peak-controller) and an [Envelope Controller](effects.md#envelope-controller)
   are effects: each drives one control, from the level of its mixer track or from an envelope its
   notes start.
-- Recording automation was checked with a standing playhead only; controller links were checked
-  with simulated controller messages, not hardware.
+- Controller recording was checked during song playback with simulated MIDI messages. Testing
+  with a hardware controller is still pending.

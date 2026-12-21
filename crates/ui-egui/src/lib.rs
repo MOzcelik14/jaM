@@ -663,6 +663,8 @@ pub struct LoopcraftApp {
     /// Bumped at the start of every drag: the undo-merge key of continuous edits.
     pub(crate) gesture: u64,
     pub(crate) plugin_windows: Vec<PluginTarget>,
+    /// The plugin window to bring to the front when it is next shown: the one last opened.
+    pub(crate) plugin_raise: Option<PluginTarget>,
     /// The project the open plugin windows were last checked against.
     pub(crate) plugins_held: Held,
     pub(crate) piano: piano::View,
@@ -784,6 +786,7 @@ impl LoopcraftApp {
             mixer: mixer::State::default(),
             gesture: 0,
             plugin_windows: Vec::new(),
+            plugin_raise: None,
             plugins_held: Held::default(),
             piano: piano::View::default(),
             playlist: playlist::View::default(),
@@ -983,9 +986,21 @@ impl LoopcraftApp {
             match self.start_capture() {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
                 Ok(()) => {
-                    let pos = self.session.with_renderer(|r| r.pos_ticks());
+                    // With no loop region or marker, a looping song goes round the whole song (to
+                    // its End marker while Record is armed): with Loop record on, each pass is a take,
+                    // as round a loop; with it off, the recording is kept whole.
+                    let stack = self.session.record.loop_record;
+                    let (mut pos, song) = self.session.with_renderer(|r| (r.pos_ticks(), r.song_recording_boundary().filter(|_| stack && r.looping)));
+                    let explicit = self.session.looped(pos);
+                    let lap = explicit.or(song.map(|(from, to)| (from.unwrap_or(0), to)));
+                    // At or past the End marker the song wraps before it plays: the take starts there.
+                    if let (None, Some((from, to))) = (explicit, lap)
+                        && pos >= f64::from(to)
+                    {
+                        pos = f64::from(from);
+                    }
                     (self.take, self.waited) = (Some(pos), waiting);
-                    (self.rec.started, self.rec.lap, self.rec.clipped) = (self.now, self.session.looped(pos), false);
+                    (self.rec.started, self.rec.lap, self.rec.whole, self.rec.clipped) = (self.now, lap, explicit.is_none(), false);
                 }
                 Err(e) => self.status = format!("Audio recording did not start: {e}. Choose an input under Options > Audio settings"),
             }
@@ -1236,7 +1251,7 @@ impl LoopcraftApp {
     pub(crate) fn invoke_with(&mut self, id: &str, mut params: Value) {
         // Anything that throws the open project away asks first when there is unsaved work.
         // (Every demo song and starter template has a command of its own under these two ids.)
-        let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
+        let discards = matches!(id, "file.new" | "file.open" | "file.openZip" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
             || id.starts_with("file.newFromTemplate")
             || id.starts_with("file.openDemo")
             || (id == "file.importMidi" && params["mode"] == "newProject");
@@ -1577,7 +1592,7 @@ impl LoopcraftApp {
         for path in paths {
             let file = std::path::Path::new(&path);
             if file.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
-                self.exec("file.openZip", json!({"path": path}));
+                self.invoke_with("file.openZip", json!({"path": path}));
             } else {
                 self.open_file(&path, loopcraft_engine::library::kind_of(file));
             }
@@ -1646,10 +1661,13 @@ impl LoopcraftApp {
         self.drag = Some(drag);
     }
 
+    /// Opens the editor window of `target`, or brings it to the front where it is already open
+    /// behind another window.
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {
         if !self.plugin_windows.contains(&target) {
             self.plugin_windows.push(target);
         }
+        self.plugin_raise = Some(target);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1658,8 +1676,8 @@ impl LoopcraftApp {
         let (typing, focused) = (ctx.text_edit_focused(), ctx.egui_wants_keyboard_input());
         let revision = prefs::revision();
         if self.bound.0 != Some(revision) {
-            // Each grid dispatches its own shortcuts while it has the keyboard.
-            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id));
+            // Each grid dispatches its own shortcuts while it has the keyboard; the playlist its quantize.
+            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id) && c.id != playlist::QUANTIZE);
             let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
             let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
             let mut bound: Vec<_> = commands.chain(scripts).collect();
@@ -2141,8 +2159,19 @@ impl LoopcraftApp {
         })
     }
 
+    /// Forgets the peaks held when the mixer tracks may have been renumbered since: before the
+    /// frame's meter levels are taken, and again before the strips are drawn, as a control request
+    /// or a shortcut may have moved them in between. The meters falling back are by place too:
+    /// renumbered, they would hold the old peaks again.
+    pub(crate) fn follow_mixer(&mut self) {
+        if self.mixer.follow(self.session.mixer_edits()) {
+            self.meters.clear();
+        }
+    }
+
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.playlist.take_quantize(ctx, self.settings.capture.is_some());
         self.focus.begin(ctx);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {
@@ -2177,7 +2206,9 @@ impl LoopcraftApp {
         }
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
+        self.piano.open_held &= playing;
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
+        self.follow_mixer();
         self.meters.resize(self.heard.peaks.len(), [0.0; 2]);
         // The meters fall back slowly, unless motion is reduced: then they show the level as it is.
         let fall = if t::eases() { 0.86 } else { 0.0 };
@@ -2266,53 +2297,80 @@ impl LoopcraftApp {
         let mut template = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                // The Add menu and File's list of templates scroll: a click on a scroll bar must
-                // not close them (their entries close them themselves when chosen).
-                let mut config = egui::containers::menu::MenuConfig::find(ui);
-                if matches!(top, "Add" | "File") {
-                    config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                }
+                // Every menu and its submenus scroll when the window is too short for them, so a
+                // click on a scroll bar must not close them (their entries close them themselves
+                // when chosen).
+                let config = egui::containers::menu::MenuConfig::find(ui).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
                 let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
-                    for c in COMMANDS.iter() {
-                        let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
-                        match rest.split_once('/') {
-                            None => {
-                                if self.menu_command(ui, c, rest) {
-                                    chosen = Some(c.id);
+                    // The Add menu's instruments scroll by themselves, under its few commands.
+                    let scrolls = top != "Add";
+                    let mut entries = |ui: &mut egui::Ui| {
+                        for c in COMMANDS.iter() {
+                            let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
+                            match rest.split_once('/') {
+                                None => {
+                                    if self.menu_command(ui, c, rest) {
+                                        chosen = Some(c.id);
+                                    }
+                                    // What was open before sits right under Open.
+                                    if c.id == "file.open" {
+                                        recent = self.recent_menu(ui).or(recent.take());
+                                    }
                                 }
-                                // What was open before sits right under Open.
-                                if c.id == "file.open" {
-                                    recent = self.recent_menu(ui).or(recent.take());
-                                }
-                            }
-                            Some((sub, _)) if !subs.contains(&sub) => {
-                                subs.push(sub);
-                                let entry = widgets::sub_menu(ui, sub, |ui| {
-                                    for c in COMMANDS.iter() {
-                                        if let Some(leaf) = c
-                                            .menu
-                                            .strip_prefix(top)
-                                            .and_then(|r| r.strip_prefix('/'))
-                                            .and_then(|r| r.strip_prefix(sub))
-                                            .and_then(|r| r.strip_prefix('/'))
-                                            && self.menu_command(ui, c, leaf)
-                                        {
-                                            chosen = Some(c.id);
+                                Some((sub, _)) if !subs.contains(&sub) => {
+                                    subs.push(sub);
+                                    let sub_id = format!("{id}.sub.{}", widgets::menu_id(sub));
+                                    let entry = widgets::sub_menu(ui, sub, |ui| {
+                                        let mut leaves = |ui: &mut egui::Ui| {
+                                            for c in COMMANDS.iter() {
+                                                if let Some(leaf) = c
+                                                    .menu
+                                                    .strip_prefix(top)
+                                                    .and_then(|r| r.strip_prefix('/'))
+                                                    .and_then(|r| r.strip_prefix(sub))
+                                                    .and_then(|r| r.strip_prefix('/'))
+                                                    && self.menu_command(ui, c, leaf)
+                                                {
+                                                    chosen = Some(c.id);
+                                                }
+                                            }
+                                        };
+                                        if scrolls {
+                                            widgets::menu_scroll(ui, &sub_id, leaves);
+                                        } else {
+                                            leaves(ui);
                                         }
-                                    }
-                                    if (top, sub) == ("Tools", "Scripts") {
-                                        scripts::menu(self, ui);
-                                    }
-                                    if (top, sub) == ("File", "New from template") {
-                                        template = self.template_menu(ui).or(template.take());
-                                    }
-                                });
-                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
+                                        if (top, sub) == ("Tools", "Scripts") {
+                                            scripts::menu(self, ui);
+                                        }
+                                        if (top, sub) == ("File", "New from template") {
+                                            template = self.template_menu(ui).or(template.take());
+                                        }
+                                    });
+                                    widgets::submenu(self, ui, &sub_id, sub, &entry);
+                                }
+                                Some(_) => {}
                             }
-                            Some(_) => {}
                         }
+                        if top == "Help" {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
+                                self.updates.check(ui.ctx());
+                                ui.close();
+                            }
+                            for (link, label, url) in LINKS {
+                                if widgets::menu_item(self, ui, "menu", link, label, true) {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+                                }
+                            }
+                        }
+                    };
+                    if scrolls {
+                        widgets::menu_scroll(ui, id, entries);
+                    } else {
+                        entries(ui);
                     }
                     if top == "Add" {
                         // The picker is in the View menu too: one command, two places.
@@ -2331,18 +2389,6 @@ impl LoopcraftApp {
                             }
                             (kind, widgets::installed_instruments(self, ui, id))
                         });
-                    }
-                    if top == "Help" {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
-                            self.updates.check(ui.ctx());
-                            ui.close();
-                        }
-                        for (link, label, url) in LINKS {
-                            if widgets::menu_item(self, ui, "menu", link, label, true) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
-                            }
-                        }
                     }
                 });
                 self.register(id, bar.rect);
@@ -2603,7 +2649,7 @@ impl LoopcraftApp {
                 "transport.tempo",
                 tempo,
                 Sense::click_and_drag(),
-                "Tempo: drag up or down, right-click to tap it in, play at half speed or automate it",
+                "Tempo: drag or scroll wheel to change (Shift: fine), right-click for presets, half speed, tap tempo or automation",
             );
             widgets::sunken(&p, tempo, 5.0, t::INSET_DARK());
             // Whole beats large, the thousandths small, and a mark that it turns up and down.
@@ -2617,17 +2663,75 @@ impl LoopcraftApp {
                 let x = tempo.right() - 5.0;
                 p.add(egui::Shape::convex_polygon(vec![pos2(x - 2.5, y - tip), pos2(x + 2.5, y - tip), pos2(x, y + tip)], t::TEXT_DIM(), egui::Stroke::NONE));
             }
-            let tools = || {
-                let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
-                [("Tap tempo", "view.tempoTapper", json!({})), ("Half speed", "transport.halfSpeed", json!({})), automate, link]
-            };
-            match mixer::menu(self, &resp, "transport.tempo", tools) {
+            let mut tempo_cmd: Option<(&'static str, Value)> = None;
+            resp.context_menu(|ui| {
+                let menu = "transport.tempo.menu";
+                if widgets::menu_item(self, ui, menu, "tapTempo", "Tap tempo", true) {
+                    tempo_cmd = Some(("view.tempoTapper", json!({})));
+                }
+                let half_label =
+                    if self.session.half_speed_suspended().is_some() { "Half speed (suspended while audio recording is armed)" } else { "Half speed" };
+                let half_row =
+                    widgets::MenuRow::new(half_label).mark(self.session.checked("transport.halfSpeed").map_or(widgets::Mark::None, widgets::Mark::Tick));
+                if widgets::menu_entry(self, ui, menu, "halfSpeed", half_label, half_row, true) {
+                    tempo_cmd = Some(("transport.halfSpeed", json!({})));
+                }
+                for (label, command, params) in mixer::target_items(json!({"type": "tempo"})) {
+                    if widgets::menu_item(self, ui, menu, &widgets::menu_id(label), label, true) {
+                        tempo_cmd = Some((command, params));
+                    }
+                }
+                ui.separator();
+                let presets = widgets::sub_menu(ui, "Presets", |ui| {
+                    for bpm in [70, 80, 90, 100, 110, 120, 128, 130, 140, 150, 160, 170, 174, 180, 190, 200, 210, 220] {
+                        let label = format!("{bpm} BPM");
+                        if widgets::menu_item(self, ui, menu, &format!("preset.{bpm}"), &label, true) {
+                            tempo_cmd = Some(("transport.tempo", json!({"bpm": bpm})));
+                        }
+                    }
+                });
+                widgets::submenu(self, ui, "transport.tempo.menu.sub.presets", "Presets", &presets);
+                if widgets::menu_item(self, ui, menu, "halve", "Halve tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 0.5).clamp(10.0, 522.0)})));
+                }
+                if widgets::menu_item(self, ui, menu, "double", "Double tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 2.0).clamp(10.0, 522.0)})));
+                }
+            });
+            match tempo_cmd {
                 // The tap is timed by `invoke`.
                 Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
                 Some((command, params)) => drop(self.exec(command, params)),
                 None => {}
             }
             widgets::access(self, ui, resp.id, |node| focus::slider(node, (project.tempo - 10.0) / 512.0, Some(format!("{:.3} BPM", project.tempo))));
+            // Mouse wheel adjusts BPM by 1 per line notch (0.1 with Shift, reading x when egui maps Shift-scroll horizontally).
+            if resp.hovered() {
+                let line = ui.ctx().options(|o| o.input_options.line_scroll_speed).max(1.0);
+                let notches: Vec<f32> = ui.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|ev| match ev {
+                            egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                                let shift = modifiers.shift;
+                                let d = if shift && delta.y == 0.0 { delta.x } else { delta.y };
+                                let turns = match unit {
+                                    egui::MouseWheelUnit::Line => d,
+                                    egui::MouseWheelUnit::Point => d / line,
+                                    egui::MouseWheelUnit::Page => d * 3.0,
+                                };
+                                (turns != 0.0).then_some(turns * if shift { 0.1 } else { 1.0 })
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                });
+                let mut bpm = project.tempo;
+                for delta in notches {
+                    bpm = (bpm + delta).clamp(10.0, 522.0);
+                    self.exec("transport.tempo", json!({"bpm": bpm}));
+                }
+            }
             // An arrow key is a beat a minute.
             let nudged = self.focus.nudge(ui, &resp).and_then(focus::Nudge::pixels);
             if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {
@@ -3489,7 +3593,21 @@ impl eframe::App for LoopcraftApp {
 
 /// The settings an editor's own snap picker offers after Main. Their place is their automation id
 /// (`<picker>.<n>`), so a new one goes at the end.
-const SNAPS: [Snap; 6] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None, Snap::HalfBeat];
+const SNAPS: [Snap; 13] = [
+    Snap::Auto,
+    Snap::Step,
+    Snap::Beat,
+    Snap::Bar,
+    Snap::None,
+    Snap::HalfBeat,
+    Snap::SixthStep,
+    Snap::QuarterStep,
+    Snap::ThirdStep,
+    Snap::HalfStep,
+    Snap::SixthBeat,
+    Snap::QuarterBeat,
+    Snap::ThirdBeat,
+];
 
 /// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
 /// (Main). The picker and its command share an id.
@@ -3506,6 +3624,60 @@ pub(crate) fn snap_picker(app: &mut LoopcraftApp, ui: &egui::Ui, id: &str, rect:
 /// Ticks per pixel-independent helpers shared by the playlist and the piano roll.
 pub(crate) fn snap(tick: f32, grid: u32) -> u32 {
     ((tick.max(0.0) / grid as f32).floor() as u32).saturating_mul(grid)
+}
+
+/// The ticks between the lines an editor draws: its snap grid's `cell`, or, when snap is off or the
+/// cell's lines would sit closer than 7 points, the least multiple of the cell that is also one of
+/// its adaptive grid's `line`, so every line drawn is still one an edit snaps to.
+pub(crate) fn drawn_grid(cell: u32, line: u32, px_per_tick: f32) -> u32 {
+    let (cell, line) = (cell.max(1), line.max(1));
+    if cell > 1 && cell as f32 * px_per_tick >= 7.0 {
+        return cell;
+    }
+    let (mut a, mut b) = (cell, line);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    (cell / a).saturating_mul(line)
+}
+
+/// How strongly a grid line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// A bar line on the drawn grid.
+    Bar,
+    /// A beat on the drawn grid, or a bar line between its lines (on a grid of several bars).
+    Beat,
+    /// A line of the drawn grid between the beats.
+    Sub,
+}
+
+/// The lines an editor draws over ticks `from..=to` of a stretch in one signature that starts on
+/// the bar line `origin`, its bars and beats `bar` and `beat` ticks long: the drawn grid ([`drawn_grid`])
+/// counted from `origin` as the snap counts its cells, and every bar line, on that grid or not.
+pub(crate) fn grid_marks(origin: u32, (from, to): (u32, u32), (bar, beat): (u32, u32), lines: u32) -> impl Iterator<Item = (u32, Mark)> {
+    let (bar, beat, lines) = (bar.max(1), beat.max(1), lines.max(1));
+    let every = move |gap: u32| {
+        let first = from.saturating_sub(origin).div_ceil(gap);
+        let end = to.checked_sub(origin).map_or(0, |span| (span / gap).saturating_add(1));
+        (first..end).map(move |k| origin.saturating_add(k.saturating_mul(gap)))
+    };
+    let between = every(lines).filter(move |at| !(at - origin).is_multiple_of(bar));
+    let between = between.map(move |at| (at, if ((at - origin) % bar).is_multiple_of(beat) { Mark::Beat } else { Mark::Sub }));
+    between.chain(every(bar).map(move |at| (at, if (at - origin).is_multiple_of(lines) { Mark::Bar } else { Mark::Beat })))
+}
+
+/// The lines the last frame painted across the whole height of an editor's `grid`: where, and in what colour.
+#[cfg(test)]
+pub(crate) fn painted_grid(out: &egui::FullOutput, grid: egui::Rect) -> Vec<(f32, egui::Color32)> {
+    let full = |p: [egui::Pos2; 2]| p[0].x == p[1].x && p[0].y <= grid.top() && p[1].y >= grid.bottom();
+    out.shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points, stroke } if full(*points) => Some((points[0].x, stroke.color)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Auto scrolling: turns an editor's page (`scroll`, in ticks, `page` of them wide) when the
@@ -3566,6 +3738,42 @@ mod tests {
     use super::*;
 
     const BEAT: u32 = loopcraft_project::PPQ;
+
+    #[test]
+    fn a_dense_grid_thins_to_lines_it_still_snaps_to() {
+        // Wide enough: the cell itself. Snap off, or too dense: the adaptive grid, or the least
+        // multiple of the cell on it (1/6 beat at 0.4 points a tick: 48, not the 24 Line has).
+        assert_eq!([drawn_grid(24, 12, 1.0), drawn_grid(1, 12, 1.0), drawn_grid(1, 768, 9.0)], [24, 12, 768]);
+        assert_eq!([drawn_grid(16, 24, 0.4), drawn_grid(32, 96, 0.2), drawn_grid(24, 96, 0.2), drawn_grid(0, 0, 0.0)], [48, 96, 96, 1]);
+        for (cell, line, ppt) in [(16, 24, 0.4), (32, 12, 0.1), (24, 768, 0.01), (36, 1152, 0.01)] {
+            let drawn = drawn_grid(cell, line, ppt);
+            assert!(drawn.is_multiple_of(cell) && drawn as f32 * ppt >= 7.0, "{cell} at {ppt}: {drawn}");
+        }
+    }
+
+    #[test]
+    fn grid_marks_count_from_the_section_and_keep_every_bar() {
+        let marks = |origin, span, bar_beat, lines| grid_marks(origin, span, bar_beat, lines).collect::<Vec<_>>();
+        // 3/32 (bars of 36, beats of 12) on steps: the lines run on across the bars, which keep
+        // their own lines, strong only where a step lands on one.
+        let short = marks(0, (0, 144), (36, 12), 24);
+        let mut lines: Vec<u32> = short.iter().map(|(at, _)| *at).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [0, 24, 36, 48, 72, 96, 108, 120, 144]);
+        assert_eq!(short.iter().filter(|(_, m)| *m == Mark::Bar).map(|(at, _)| *at).collect::<Vec<_>>(), [0, 72, 144]);
+        // After a signature change at 1000 the grid counts from there; only the span is drawn.
+        assert_eq!(
+            marks(1000, (1010, 1100), (36, 12), 24),
+            [(1024, Mark::Beat), (1048, Mark::Beat), (1096, Mark::Beat), (1036, Mark::Beat), (1072, Mark::Bar)]
+        );
+        // Two bars a cell in 4/4: every other bar line is a guide; beats and subdivisions inside.
+        assert_eq!(marks(0, (0, 1536), (384, 96), 768).iter().filter(|(_, m)| *m == Mark::Bar).count(), 3);
+        assert_eq!(marks(0, (0, 400), (384, 96), 768), [(0, Mark::Bar), (384, Mark::Beat)]);
+        assert_eq!(marks(0, (0, 96), (384, 96), 48), [(48, Mark::Sub), (96, Mark::Beat), (0, Mark::Bar)]);
+        // Nothing before the section, and no overflow at the end of time.
+        assert!(marks(500, (0, 400), (384, 96), 24).is_empty());
+        assert_eq!(marks(0, (u32::MAX - 10, u32::MAX), (1, 1), 1).len(), 10);
+    }
 
     /// An input that "hears" a short ramp at this level, or cannot be opened; the take it writes.
     struct Input(bool, std::rc::Rc<std::cell::Cell<f32>>, Option<TakeFile>);
@@ -3766,6 +3974,46 @@ mod tests {
             let room = well.with_max_x(well.right() - TEMPO_ARROWS);
             assert!(room.contains_rect(a.union(b)), "{tempo}: {:?} is not inside {room:?}", a.union(b));
         }
+    }
+
+    #[test]
+    fn tempo_wheel_normalizes_line_and_point_units() {
+        let mut rig = rig::Rig::with(Session::default(), 0.1);
+        rig.run("transport.tempo", json!({"bpm": 120.0}));
+        let pos = rig.rect("transport.tempo").center();
+        let line = rig.h.ctx.options(|o| o.input_options.line_scroll_speed).max(1.0);
+        let wheel = |unit, delta, shift| egui::Event::MouseWheel {
+            unit,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE },
+            source: egui::MouseWheelSource::Unknown,
+        };
+        rig.h.event(egui::Event::PointerMoved(pos));
+        rig.frames(2);
+        // Batched line notches match separate line notches (+2 BPM).
+        rig.h.input_mut().events.push(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 2.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 122.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(1);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 124.0).abs() < 1e-3);
+        // Equivalent point-based scrolling matches 1 line notch, and small events stay proportional.
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, -line), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, line * 0.25), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.25).abs() < 1e-3);
+        // Shift reads from each event (0.1 BPM per notch), and idle frames leave tempo unchanged.
+        rig.h.input_mut().events.extend([wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), true), wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false)]);
+        rig.frames(3);
+        let settled = rig.app().session.project.tempo;
+        assert!((settled - 124.35).abs() < 1e-2, "got {settled}");
+        rig.frames(4);
+        assert_eq!(rig.app().session.project.tempo, settled);
     }
 
     #[test]
@@ -4759,22 +5007,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
-        /// A file as the windowing backend hands it over: only its path is asked for.
-        #[derive(Debug)]
-        struct Dropped(std::path::PathBuf);
+    /// A file as the windowing backend hands it over: only its path is asked for.
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
 
-        impl egui::DroppedFile for Dropped {
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-
-            fn bytes(&self) -> Result<Vec<u8>, String> {
-                Err("not read".into())
-            }
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
         }
 
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("not read".into())
+        }
+    }
+
+    #[test]
+    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
         let mut app = LoopcraftApp::new(Session::default());
         let ctx = egui::Context::default();
         let drop = |app: &mut LoopcraftApp, path: &str| {
@@ -4793,6 +5041,68 @@ mod tests {
         drop(&mut app, "another song.loopproj");
         let asked = matches!(&app.confirm, Some(Confirm::Unsaved(then, params)) if then == "file.open" && params["path"] == "another song.loopproj");
         assert!(asked && app.session.project == project && app.session.dirty, "{}", app.status);
+    }
+
+    #[test]
+    fn a_package_opens_by_ctrl_o_and_every_way_in_asks_about_unsaved_work_first() {
+        use crate::tests_journeys::{chord, listen, project, rms, start_answering, write_tone};
+        let (mut rig, dir, answers) = start_answering("open package", |_| {});
+        // A package of a beat on a sample whose file is gone since.
+        let tone = dir.join("tone.wav");
+        write_tone(&tone, 0.5);
+        rig.run("channel.add", json!({"kind": "sampler", "sample": tone.to_str().unwrap()}));
+        rig.run("channel.step", json!({"step": 0}));
+        let package = dir.join("song.zip");
+        rig.run("file.exportZip", json!({"path": package.to_str().unwrap()}));
+        std::fs::remove_file(&tone).unwrap();
+        let unpacked = dir.join("song_unpacked");
+        // The open project has work that is not saved.
+        rig.run("transport.tempo", json!({"bpm": 133}));
+        let (before, history) = (project(&rig), rig.app().session.history().0);
+        let kept = |rig: &rig::Rig, way: &str| {
+            let app = rig.app();
+            assert!(project(rig) == before && app.session.history().0 == history && app.session.dirty, "{way}: {}", app.status);
+            assert!(!unpacked.exists() && !rig.has("confirm.cancel"), "{way}: nothing is unpacked");
+        };
+
+        // Cancelled by every way in: Ctrl+O, the menu's own item and a drop on the window.
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.cancel");
+        kept(&rig, "Ctrl+O");
+        rig.click("menu.file");
+        rig.click("menu.file.openZip");
+        rig.click("confirm.cancel");
+        kept(&rig, "File > Open zipped loop package");
+        rig.h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(package.clone())));
+        rig.frames(2);
+        rig.click("confirm.cancel");
+        kept(&rig, "drop");
+
+        // A zip without a project is reported, and the open project stays.
+        let empty = dir.join("empty.zip");
+        std::fs::write(&empty, [&b"PK\x05\x06"[..], &[0; 18]].concat()).unwrap();
+        answers.borrow_mut().push_back(empty.to_str().unwrap().to_string());
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.dontsave");
+        assert!(rig.app().status.contains("empty.zip"), "{}", rig.app().status);
+        kept(&rig, "a zip without a project");
+
+        // Accepted through Ctrl+O: the packaged sample plays, and the project is untitled.
+        answers.borrow_mut().push_back(package.to_str().unwrap().to_string());
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.dontsave");
+        let app = rig.app();
+        assert!(app.session.path.is_none() && !app.session.dirty && app.session.project.tempo != 133.0, "{}", app.status);
+        assert!(app.session.project.channels.iter().any(|c| std::path::Path::new(&c.plugin.sample).starts_with(&unpacked)));
+        rig.click("transport.play");
+        let sound = listen(&mut rig, 0.3);
+        rig.click("transport.stop");
+        assert!(rms(&sound, 0.0, 0.2) > 0.05, "the packaged tone plays");
+        // Save asks where to keep it (the host's dialog), and does not write over the package.
+        chord(&mut rig, "ctrl", "S");
+        let saved = dir.join("picked 1.loopproj");
+        assert!(saved.is_file() && rig.app().session.path.as_deref() == saved.to_str(), "{}", rig.app().status);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

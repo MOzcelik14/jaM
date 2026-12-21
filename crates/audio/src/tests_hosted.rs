@@ -888,9 +888,12 @@ fn the_time_a_hosted_plugin_is_told_never_runs_back_under_a_pulsing_tempo() {
     let told = clocked(65);
     let start = told.first().map_or(f64::NAN, |(_, t)| t.seconds);
     assert!((start - TempoMap::of(&p).secs(&p, 17.0)).abs() < 1e-9, "it starts where the map has tick 17: {start}");
-    for (n, (_, t)) in told.iter().enumerate() {
-        assert!((t.seconds - start - (n * 128) as f64 / 8000.0).abs() < 1e-9, "block {n} runs on by the frames played: {t:?}");
+    let mut played = 0;
+    for (frames, t) in &told {
+        assert!((t.seconds - start - played as f64 / 8000.0).abs() < 1e-9, "after {played} frames: {t:?}");
+        played += frames;
     }
+    assert_eq!(played, 40 * 128);
     assert!(told.last().is_some_and(|(_, t)| t.quarters > 36.0 / f64::from(PPQ)), "it played through the pulse");
 }
 

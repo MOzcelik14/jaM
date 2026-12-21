@@ -653,7 +653,9 @@ fn layout(s: &mut Session, p: &Value) -> Result<Value> {
 fn reset_track(s: &mut Session, p: &Value) -> Result<Value> {
     let at = index(p, "insert", s.insert)?;
     keep_sends(s, at, |_| false);
-    *insert_mut(s, p)? = Default::default();
+    let insert = insert_mut(s, p)?;
+    // Still the same track: what is bound to it (the click) stays on it.
+    *insert = Insert { instance: insert.instance, ..Default::default() };
     reslot(s, at, |_| None);
     Ok(Value::Null)
 }

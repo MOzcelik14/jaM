@@ -106,7 +106,10 @@ when the package is written is left out, and that includes a SoundFont, even one
 its `.sf2` is needed. The export still finishes; the hint bar names what it left out on one line,
 which a long path or several files can cut short. `file.exportZip` run by a script or an agent
 lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
-after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
+after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it. **File ▸ Open…** (Ctrl+O) and
+dropping a `.zip` on the window open a package the same way. Like opening a project, each asks
+first when the open project has unsaved changes, and a zip without a project in it is reported
+without closing the open one.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,

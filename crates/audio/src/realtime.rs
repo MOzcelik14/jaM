@@ -616,6 +616,11 @@ impl Renderer {
         scratch + notes + self.fx.capacity() + self.peaks.capacity() + self.scope.capacity()
     }
 
+    /// Forgets the meters' peaks: they are kept by mixer track place, and the tracks were renumbered.
+    pub fn forget_peaks(&mut self) {
+        self.peaks.iter_mut().chain(self.held.iter_mut()).for_each(|peak| *peak = [0.0; 2]);
+    }
+
     /// Copies what the interface shows into `into`, which allocates nothing once its meters, its
     /// scope and the spectra it asks for have their size: keep one and pass it every frame.
     pub fn snapshot(&mut self, into: &mut Snapshot) {

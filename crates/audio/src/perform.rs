@@ -107,15 +107,17 @@ impl Renderer {
         Some(at)
     }
 
-    /// The pad of a gate clip is let go: the clip stops at once, if lane `track` plays it or waits for it.
+    /// The pad of a gate clip is let go: the clip stops at once, if lane `track` plays it or waits
+    /// for it. Another clip the lane waits for still starts at its line.
     pub fn release(&mut self, track: usize, clip: usize) {
-        let at = self.pos;
         let Some(lane) = self.perform.lanes.get_mut(track) else { return };
         if lane.queued.is_some_and(|queued| queued.clip == Some(clip)) {
             lane.queued = None;
         }
         if lane.playing.is_some_and(|play| play.clip == clip) {
-            lane.queued = Some(Queued { clip: None, mode: LaunchMode::Gate, at });
+            // Ended here rather than queued as a stop, which would take the waiting clip's place:
+            // cut at the next block's first frame, as a stop on the line would be.
+            self.end_lane(track, self.pos, Some(0));
         }
     }
 

@@ -266,6 +266,8 @@ impl Chords<'_> {
                     *lowest += octave;
                 }
                 steps.sort_unstable();
+                // A raised tone can land on one the voicing already has (power, open): play it once.
+                steps.dedup();
             }
             steps
         };
@@ -677,6 +679,13 @@ mod tests {
         let written = &s.project.patterns[1].notes[&s.project.channels[2].id];
         assert_eq!(keys(written), [60, 64, 67, 69, 69, 72, 76, 77]);
         assert!(written.iter().all(|n| n.len == 768 && n.vel == 0.5) && written[4].start == 768);
+
+        // An inverted power chord raises its root onto its own octave tone: that tone sounds once.
+        for (inversion, chord) in [(1, vec![(0, 384, 67), (0, 384, 72)]), (2, vec![(0, 384, 72), (0, 384, 79)])] {
+            let mut power = Session::default();
+            run(&mut power, "tools.chordProgression", json!({"progression": "1", "voicing": "power", "inversion": inversion}));
+            assert_eq!(notes(&power), chord, "inversion {inversion}");
+        }
 
         let before = s.project.clone();
         for bad in [

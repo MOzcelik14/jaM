@@ -247,6 +247,10 @@ fn consolidate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let span = chosen.iter().map(|c| c.start).min().zip(chosen.iter().map(Clip::end).max());
     let span = span.ok_or_else(|| Error::BadParam("there are no pattern or audio clips there to consolidate".into()))?;
+    // A frozen track's audio stands for the clips hidden behind it: replacing either would lose the other.
+    if let Some(frozen) = chosen.iter().find(|c| c.audio.frozen != 0) {
+        return Err(Error::BadParam(format!("track {} is frozen: unfreeze it before consolidating its clips", frozen.track + 1)));
+    }
     let track = chosen.iter().map(|c| c.track).min().unwrap_or(0);
     let effects = flag(p, "effects").unwrap_or(true);
     let label = format!("Consolidate {} clip{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
@@ -460,7 +464,11 @@ fn save_template(s: &mut Session, p: &Value) -> Result<Value> {
     let file = dir.join(format!("{name}.{PROJECT_EXTENSION}"));
     let io = |e: std::io::Error| Error::Io(format!("{}: {e}", file.display()));
     std::fs::create_dir_all(&dir).map_err(io)?;
-    std::fs::write(&file, serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
+    // What the plugins' own editors changed since they loaded, as Save keeps it, in a copy: the
+    // open project is not edited (no undo step, no unsaved work).
+    let mut project = (*s.project).clone();
+    s.with_renderer(|r| r.hosts()).store(&mut project);
+    std::fs::write(&file, serde_json::to_vec_pretty(&project).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
     Ok(json!({"template": name}))
 }
 
@@ -608,6 +616,26 @@ mod tests {
         assert!(done["frozen"] == 2 && s.project.clips.last().unwrap().len == 768 && s.project.clips[0].frozen_original(), "{done}");
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(*s.project == *before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_frozen_track_is_not_consolidated() {
+        let (mut s, dir) = saved_session("consolidate-frozen");
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        for start in [0, 384] {
+            s.execute("playlist.addClip", &json!({"track": 0, "start": start})).unwrap();
+        }
+        let before = s.project.clone();
+        s.execute("playlist.freezeTrack", &json!({"track": 0, "tail": 0, "sample_rate": 8000})).unwrap();
+        let frozen = s.project.clone();
+        // Neither the frozen clip nor the track's time takes the hidden originals with it.
+        for params in [json!({"clips": [2], "sample_rate": 8000}), json!({"track": 0, "start": 0, "end": 768, "sample_rate": 8000})] {
+            let refused = s.execute("playlist.consolidate", &params).unwrap_err().to_string();
+            assert!(refused.contains("unfreeze") && s.project == frozen, "{params}: {refused}");
+        }
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap()["restored"], 2);
+        assert_eq!(s.project, before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

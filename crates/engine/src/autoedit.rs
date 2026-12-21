@@ -6,7 +6,7 @@
 //! out) and `index?` or `indexes?` (the editor's selection, else every point, when left out).
 //!
 //! **Recording.** With `options.recordAutomation` on, Record armed and the song playing, a command
-//! that sets a parameter also writes the parameter's level into its automation clip under the
+//! that sets a parameter (a linked controller's move too) also writes the parameter's level into its automation clip under the
 //! playhead ([`follow`], which `Session::execute` runs after every command; a parameter without a
 //! clip is given one). `automation.record` is the same write by name. Points are thinned as they
 //! are written: none while the level stays within [`EPSILON`] of the last one, and at most one a
@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    Command, automation_add, cmd, describe, drag_start, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick,
+    Command, automation_add, cmd, describe, drag_start, fits_track, flag, free_track, index, missing, no_history, num, parse_target, points_of, set_f32, text,
+    tick,
 };
 use crate::{Error, Result, Session, controllers};
 
@@ -507,15 +508,19 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
             for (i, (pt, from)) in span.iter_mut().zip(old.iter().rev()).enumerate() {
                 // A point shapes the stretch after it: turned around, that is the stretch that ended at it,
                 // bent the other way. The last point's stretch leaves the span and stays as it was.
-                let (shape, turn) =
-                    old.len().checked_sub(i + 2).and_then(|before| old.get(before)).map_or((old.last().unwrap_or(from), 1.0), |shape| (shape, -1.0));
-                *pt = AutoPoint {
-                    tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK),
-                    value: from.value,
-                    tension: turn * shape.tension,
-                    mode: shape.mode,
-                    steps: shape.steps,
-                };
+                let shape = old
+                    .len()
+                    .checked_sub(i + 2)
+                    .and_then(|before| old.get(before))
+                    .map_or_else(|| *old.last().unwrap_or(from), |shape| AutoPoint { mode: shape.mode.mirrored(), tension: -shape.tension, ..*shape });
+                *pt = AutoPoint { tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK), value: from.value, exact: from.exact, ..shape };
+            }
+            for jump in span.chunk_by_mut(|a, b| a.tick == b.tick) {
+                if let [first, rest @ .., last] = jump {
+                    // The former last point is now first. A second flip restores the default ownership.
+                    first.exact |= !last.exact && !rest.iter().any(|pt| pt.exact);
+                    last.exact = false;
+                }
             }
         }
         other => return Err(Error::BadParam(format!("'axis' is vertical or horizontal, not '{other}'"))),
@@ -576,20 +581,8 @@ fn playhead(s: &Session) -> Option<f64> {
     s.with_renderer(|r| r.playing.then(|| r.pos_ticks())).filter(|_| s.song_mode)
 }
 
-/// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
-/// (see the module notes). A target without a clip is given one, lying where the parameter stood
-/// (`before`, else `level`). Answers whether a point was written: not while the level has not
-/// changed enough, and not where none of the target's clips plays.
-fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64) -> Result<bool> {
-    let level = level.clamp(0.0, 1.0);
-    if !s.project.automation.iter().any(|a| a.target == *target) {
-        let flat = before.unwrap_or(level).clamp(0.0, 1.0);
-        // (Flat, and as long as `automation.add` makes a new clip.)
-        automation_add(s, &json!({"target": target, "place": true}))?;
-        if let Some(points) = s.edit().automation.last_mut().map(|clip| &mut clip.points) {
-            points.iter_mut().for_each(|point| point.value = flat);
-        }
-    }
+/// The automation clip of `target` that plays at song position `song`, and the tick in it.
+fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
     // An empty placement has no playback value yet. It can still receive
     // the first recorded point if no audible curve controls the parameter.
     let placed = loopcraft_audio::automation_clip_at(&s.project, song, target).map(|(clip, _)| clip).or_else(|| {
@@ -597,10 +590,34 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
             !clip.muted && f64::from(clip.start) <= song && song < f64::from(clip.end()) && s.project.track_audible(clip.track)
                 && matches!(clip.source, ClipSource::Automation { index } if s.project.automation.get(index).is_some_and(|a| a.target == *target && a.points.is_empty()))
         })
-    });
-    let Some(placed) = placed else { return Ok(false) };
-    let ClipSource::Automation { index: clip } = placed.source else { return Ok(false) };
-    let at = (song - f64::from(placed.start) + f64::from(placed.offset)).min(f64::from(MAX_TICK)) as Tick;
+    })?;
+    let ClipSource::Automation { index } = placed.source else { return None };
+    Some((index, (song - f64::from(placed.start) + f64::from(placed.offset)).min(f64::from(MAX_TICK)) as Tick))
+}
+
+/// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
+/// (see the module notes). A target without a clip is given one, lying where the parameter stood
+/// (`before`, else `level`). Answers whether a point was written: not while the level has not
+/// changed enough, and not where none of the target's clips plays.
+fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64) -> Result<bool> {
+    let level = level.clamp(0.0, 1.0);
+    if !s.project.automation.iter().any(|a| a.target == *target) {
+        // A new curve goes on a track that plays (on a muted one it could not take the move) and takes it.
+        let (track, curves) = (free_track(&s.project), s.project.automation.len());
+        if !s.project.track_audible(track) || fits_track(&s.project, track, &ClipSource::Automation { index: curves }).is_err() {
+            return Ok(false);
+        }
+        let flat = before.unwrap_or(level).clamp(0.0, 1.0);
+        // (Flat, and as long as `automation.add` makes a new clip.) A curve it could not place is not kept.
+        if let Err(error) = automation_add(s, &json!({"target": target, "place": true})) {
+            s.edit().automation.truncate(curves);
+            return Err(error);
+        }
+        if let Some(points) = s.edit().automation.last_mut().map(|clip| &mut clip.points) {
+            points.iter_mut().for_each(|point| point.value = flat);
+        }
+    }
+    let Some((clip, at)) = placed(s, target, song) else { return Ok(false) };
     let take = &mut s.live.automation;
     if song < take.at {
         take.end();
@@ -620,8 +637,8 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         // A straight line from the last point that stays to here, over what the curve held between
         // them and over the point that followed the hand since.
         Some((stays, _)) => {
-            points.iter_mut().filter(|pt| pt.tick == stays).for_each(|pt| pt.mode = CurveMode::Single);
-            splice(points, stays.saturating_add(1).min(at), at, vec![newest])?;
+            let first = splice(points, stays.saturating_add(1).min(at), at, vec![newest])?;
+            points[..first].iter_mut().rev().take_while(|pt| pt.tick == stays).for_each(|pt| pt.mode = CurveMode::Single);
             if at - stays >= STEP { at } else { stays }
         }
         // The first of a pass: the curve keeps what it held right up to the move.
@@ -729,16 +746,20 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
         };
         let mut targets: Vec<Target> = Vec::new();
         for q in std::iter::once(p.clone()).chain(grouped.map(with)) {
-            if let Some(target) = controllers::target_of(s, id, &q).filter(|t| !targets.contains(t)) {
+            if let Some(target) = controllers::moved(s, id, &q).filter(|t| !targets.contains(t)) {
                 targets.push(target);
             }
         }
         for target in targets {
             let Some(level) = s.project.automation_level(&target) else { continue };
             // A curve that cannot be written (it is full of points) never takes the move back with it, and a
-            // move too small for a point of its own still belongs to the pass.
-            let _ = write(s, &target, level, before.automation_level(&target), song);
-            s.live.automation.wrote = true;
+            // move too small for a point of its own still belongs to the pass; one where none of the
+            // target's clips plays only moves the parameter.
+            let clips = s.project.automation.len();
+            let Ok(wrote) = write(s, &target, level, before.automation_level(&target), song) else { continue };
+            if wrote || clips != s.project.automation.len() || placed(s, &target, song).is_some() {
+                s.live.automation.wrote = true;
+            }
         }
     }
     let take = &mut s.live.automation;
@@ -800,7 +821,7 @@ mod tests {
         // No editor is open: the clip has to be named.
         assert!(s.execute("automation.shape", &json!({"index": 0, "tension": 0.5})).is_err());
         run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "tension": 0.5, "mode": "stairs", "steps": 8}));
-        let shaped = AutoPoint { tick: 0, value: 0.0, tension: 0.5, mode: CurveMode::Stairs, steps: 8 };
+        let shaped = AutoPoint { tick: 0, value: 0.0, tension: 0.5, mode: CurveMode::Stairs, steps: 8, ..AutoPoint::default() };
         assert_eq!(s.project.automation[0].points[0], shaped);
         // A moved point keeps its shape; numbers are brought into range.
         run(&mut s, "automation.point", json!({"automation": 0, "index": 0, "tick": 0, "value": 0.25}));
@@ -1566,6 +1587,80 @@ mod tests {
     }
 
     #[test]
+    fn a_flipped_curve_plays_every_shape_backwards() {
+        // Each tick of the turned curve plays what the curve played at the mirrored tick, steps included.
+        for mode in CurveMode::ALL {
+            for (tension, steps) in [(0.0, 4), (0.6, 3), (-0.8, 7), (0.0, 64)] {
+                let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.9], [200, 0.5], [203, 0.2], [600, 0.7]]));
+                let shape = json!({"automation": 0, "indexes": [0, 1, 2, 3], "mode": mode, "tension": tension, "steps": steps});
+                run(&mut s, "automation.shape", shape);
+                let before = s.project.automation[0].clone();
+                run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+                let after = s.project.automation[0].clone();
+                for eighth in 0..=4800 {
+                    let tick = f64::from(eighth) / 8.0;
+                    let (was, is) = (before.curve_at(600.0 - tick).unwrap(), after.curve_at(tick).unwrap());
+                    assert!(close(was, is), "{mode:?} {tension} {steps} at {tick}: {was} {is}");
+                }
+                // Turned back, it plays as it did.
+                run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+                let back = &s.project.automation[0];
+                assert_eq!(before.points, back.points);
+                assert!((0..=600).all(|tick| close(before.curve_at(f64::from(tick)).unwrap(), back.curve_at(f64::from(tick)).unwrap())), "{mode:?}");
+            }
+        }
+
+        // A reversed Hold keeps the selected points and jumps immediately after its start.
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.9], [200, 0.5]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.edit", json!({"automation": 0, "select": [0, 1, 2]}));
+        assert_eq!(run(&mut s, "automation.flip", json!({"axis": "horizontal"})), json!({"points": 3}));
+        assert_eq!(points(&s), [(0, 0.5), (100, 0.9), (200, 0.1)]);
+        assert_eq!(s.view.automation.selected, [0, 1, 2]);
+        let after = &s.project.automation[0];
+        assert_eq!(after.curve_at(100.0), Some(0.9));
+        assert_eq!(after.curve_at(100.5), Some(0.1));
+
+        // A stair boundary can fall between ticks. Check both sides and the boundary itself.
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [10, 0.9]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "stairs", "steps": 4}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        for tick in [2.4999, 2.5, 2.5001] {
+            assert_eq!(s.project.automation[0].curve_at(tick), before.curve_at(10.0 - tick));
+        }
+    }
+
+    #[test]
+    fn reversed_hold_preserves_a_coincident_jump() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.3], [100, 0.9], [200, 0.5]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        for tick in [99.5, 100.0, 100.5] {
+            assert!(close(s.project.automation[0].curve_at(tick).unwrap(), before.curve_at(200.0 - tick).unwrap()), "{tick}");
+        }
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        assert_eq!(s.project.automation[0], before);
+    }
+
+    #[test]
+    fn a_flipped_curve_keeps_dense_pulses_compact() {
+        let points: Vec<_> = (0..=128).map(|i| [256 * i, i % 2]).collect();
+        let mut s = curve(json!({"type": "tempo"}), json!(points));
+        run(&mut s, "automation.shape", json!({"automation": 0, "mode": "pulse", "steps": 64}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        let after = &s.project.automation[0];
+        assert_eq!(after.points.len(), 129);
+        for edge in (0..=32768).step_by(2) {
+            for tick in [-0.001, 0.0, 0.001].map(|offset| f64::from(edge) + offset) {
+                assert_eq!(after.curve_at(tick), before.curve_at(32768.0 - tick), "{tick}");
+            }
+        }
+    }
+
+    #[test]
     fn a_clip_gets_an_lfo_and_the_windows_follow_their_clips() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.5], [384, 0.5]]));
         assert_eq!(s.project.automation[0].lfo, Lfo::default());
@@ -1727,6 +1822,202 @@ mod tests {
         assert_eq!((s.project.automation[0].clone(), s.project.channels[0].volume), (auto, 0.9));
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.automation.is_empty() && s.project.channels[0].volume == 0.5);
+    }
+
+    #[test]
+    fn a_linked_controller_moved_while_recording_writes_its_curve() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        let mut block = vec![0.0f32; 2 * 480];
+        let knob = |s: &mut Session, value: f32| {
+            run(s, "controller.input", json!({"cc": 7, "value": value}));
+            s.with_renderer(|r| r.pos_ticks())
+        };
+
+        // Without Record automation a move only moves the volume, outside the history.
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut block));
+        let steps = s.history().0.len();
+        knob(&mut s, 0.4);
+        assert_eq!((s.project.channels[0].volume, s.project.automation.len(), s.history().0.len()), (0.4, 0, steps));
+        run(&mut s, "transport.stop", json!({}));
+
+        // With it, two moves a beat apart are the curve, one undo step.
+        run(&mut s, "options.recordAutomation", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut block));
+        let steps = s.history().0.len();
+        let first = knob(&mut s, 0.25);
+        while s.with_renderer(|r| r.pos_ticks()) < first + f64::from(loopcraft_project::PPQ) {
+            s.with_renderer(|r| r.render(&mut block));
+        }
+        let second = knob(&mut s, 0.75);
+        run(&mut s, "transport.stop", json!({}));
+        assert!((96.0..120.0).contains(&(second - first)), "{first} {second}");
+        let auto = s.project.automation[0].clone();
+        let at = |tick: f64| auto.curve_at(tick.floor()).unwrap();
+        assert_eq!(auto.target, Target::ChannelVolume { channel: 1 });
+        assert!(close(at(first - 2.0), 0.4) && close(at(first), 0.25) && close(at(second), 0.75), "{:?}", auto.points);
+        assert_eq!(s.history().0.len(), steps + 1);
+
+        // Saved and reopened, the curve is still there; undone, it goes and the link stays.
+        let path = std::env::temp_dir().join(format!("loopcraft-controller-pass-{}.loopcraft", std::process::id()));
+        run(&mut s, "file.save", json!({"path": path}));
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.is_empty() && s.project.channels[0].volume == 0.4);
+        assert_eq!(s.project.controllers.len(), 1);
+
+        let mut reopened = Session::default();
+        run(&mut reopened, "file.open", json!({"path": path}));
+        let _ = std::fs::remove_file(path);
+        assert_eq!(reopened.project.automation[0], auto);
+    }
+
+    /// A song playing four bars on track 0, CC 7 linked to the kick's volume, recording automation,
+    /// with `muted` tracks muted.
+    fn recording_linked_cc7(muted: impl IntoIterator<Item = usize>) -> Session {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        run(&mut s, "options.recordAutomation", json!({"on": true}));
+        for track in muted {
+            run(&mut s, "playlist.track", json!({"track": track, "muted": true}));
+        }
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        s
+    }
+
+    #[test]
+    fn a_linked_controller_records_its_new_curve_on_a_track_that_plays() {
+        let mut s = recording_linked_cc7([1]);
+        let steps = s.history().0.len();
+        let knob = |s: &mut Session, value: f32| {
+            run(s, "controller.input", json!({"cc": 7, "value": value}));
+            s.with_renderer(|r| r.pos_ticks())
+        };
+        let first = knob(&mut s, 0.25);
+        while s.with_renderer(|r| r.pos_ticks()) < first + f64::from(loopcraft_project::PPQ) {
+            s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        }
+        let second = knob(&mut s, 0.75);
+        run(&mut s, "transport.stop", json!({}));
+        let placement = s.project.clips.iter().find(|c| c.source == ClipSource::Automation { index: 0 }).unwrap();
+        assert!(placement.track != 1 && s.project.track_audible(placement.track), "{placement:?}");
+        let auto = &s.project.automation[0];
+        assert!(close(auto.curve_at(first.floor()).unwrap(), 0.25) && close(auto.curve_at(second.floor()).unwrap(), 0.75), "{:?}", auto.points);
+        assert_eq!(s.history().0.len(), steps + 1);
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
+        assert_eq!(s.project.controllers.len(), 1);
+    }
+
+    #[test]
+    fn a_linked_controller_with_no_track_that_plays_only_moves_its_parameter() {
+        let tracks = Session::default().project.tracks.len();
+        let mut s = recording_linked_cc7(0..tracks);
+        let history = s.history();
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.25}));
+        assert_eq!(s.project.channels[0].volume, 0.25);
+        assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
+        assert_eq!(s.history(), history);
+    }
+
+    #[test]
+    fn a_linked_controller_with_every_track_locked_records_once_one_is_unlocked() {
+        let mut s = recording_linked_cc7([]);
+        let tracks = s.project.tracks.len();
+        run(&mut s, "transport.stop", json!({}));
+        for track in 0..tracks {
+            run(&mut s, "playlist.track", json!({"track": track, "locked": true}));
+        }
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        let history = s.history();
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.25}));
+        assert_eq!(s.project.channels[0].volume, 0.25);
+        assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
+        assert_eq!(s.history(), history);
+
+        run(&mut s, "transport.stop", json!({}));
+        run(&mut s, "playlist.track", json!({"track": 1, "locked": false}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        let steps = s.history().0.len();
+        let knob = |s: &mut Session, value: f32| {
+            run(s, "controller.input", json!({"cc": 7, "value": value}));
+            s.with_renderer(|r| r.pos_ticks())
+        };
+        let first = knob(&mut s, 0.4);
+        while s.with_renderer(|r| r.pos_ticks()) < first + f64::from(loopcraft_project::PPQ) {
+            s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        }
+        let second = knob(&mut s, 0.75);
+        run(&mut s, "transport.stop", json!({}));
+        let auto = &s.project.automation[0];
+        assert!(close(auto.curve_at(first.floor()).unwrap(), 0.4) && close(auto.curve_at(second.floor()).unwrap(), 0.75), "{:?}", auto.points);
+        assert_eq!(s.history().0.len(), steps + 1);
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
+        assert_eq!(s.project.controllers.len(), 1);
+    }
+
+    fn assert_controller_move_outside_history(configure_curve: impl FnOnce(&mut Session)) {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "channel-volume", "channel": 1}, "place": true}));
+        configure_curve(&mut s);
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        run(&mut s, "options.recordAutomation", json!({"on": true}));
+        // Give the move a redo step it could accidentally clear.
+        run(&mut s, "channel.set", json!({"channel": 0, "pan": 0.2}));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        let mut block = vec![0.0f32; 2 * 480];
+        s.with_renderer(|r| r.render(&mut block));
+        let (curve, history) = (s.project.automation[0].clone(), s.history());
+        assert_eq!(history.1.len(), 1);
+
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.25}));
+        assert!(s.with_renderer(|r| r.pos_ticks()) < 384.0);
+        assert_eq!(s.project.channels[0].volume, 0.25);
+        assert_eq!((s.project.automation[0].clone(), s.history()), (curve, history));
+    }
+
+    #[test]
+    fn a_linked_controller_moved_where_its_curve_does_not_play_stays_out_of_the_history() {
+        assert_controller_move_outside_history(|s| {
+            run(s, "playlist.setClip", json!({"clip": 1, "start": 2 * 384, "len": 2 * 384}));
+        });
+    }
+
+    #[test]
+    fn a_linked_controller_moved_on_a_muted_automation_track_stays_out_of_the_history() {
+        assert_controller_move_outside_history(|s| {
+            let track = s.project.clips[1].track;
+            run(s, "playlist.track", json!({"track": track, "muted": true}));
+        });
+    }
+
+    #[test]
+    fn a_linked_controller_move_rejected_by_a_full_curve_stays_out_of_the_history() {
+        assert_controller_move_outside_history(|s| {
+            // Leave room in time for the first move, but no room in the point budget.
+            s.edit().automation[0].points = (0..MAX_POINTS as Tick).map(|i| AutoPoint::at(if i == 0 { 0 } else { 384 + i }, 0.5)).collect();
+        });
     }
 
     #[test]

@@ -48,8 +48,11 @@ Work down the list.
 
 ## MIDI keyboard does nothing
 
-- Switch its port on under **Options ▸ MIDI settings**; **Rescan devices** after plugging it in. A
-  port that is switched on but unplugged is shown as "not connected".
+- After plugging in the keyboard, wait a few seconds and choose **Enable** on its notification.
+  If the port is in use, close the application using it and choose **Retry**.
+  If the notification is missing, switch its port on under **Options ▸ MIDI settings**. Use
+  **Rescan devices** if the port is missing from the list. A port that is switched on but unplugged
+  is shown as "not connected".
 - **Incoming MIDI** below the ports lists the last 64 supported messages from enabled inputs in
   arrival order. Each row shows the source port, the channel when applicable, and the message.
   Note-on shows the key and velocity. Note-off shows the key. The log also shows controller numbers

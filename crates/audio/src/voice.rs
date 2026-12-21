@@ -239,7 +239,10 @@ impl Playhead {
     /// through the region an output frame goes.
     fn flip(&mut self, age: f64, left: f64, ratio: f64) {
         let step = self.step * ratio;
-        let begun = self.pos - age * step;
+        let mut begun = self.pos - age * step;
+        if begun < self.span.0 && self.span.0 - begun < 1e-6 {
+            begun = self.span.0;
+        }
         if (self.span.0..self.span.1).contains(&begun) {
             let end = (self.pos + left * step).clamp(self.span.0 - 1.0, self.span.1);
             self.span = if step > 0.0 { (begun, end) } else { (end + 1.0, begun + 1.0) };
