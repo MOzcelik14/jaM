@@ -233,6 +233,14 @@ pub const CLIP_STRETCH: (f32, f32) = (0.25, 4.0);
 pub const CLIP_TRANSPOSE: f32 = 24.0;
 pub const CLIP_FINE: f32 = 100.0;
 
+/// The surrounding placement of a marker-cut part, for its fades and tempo-warped sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MarkerSlice {
+    pub before: Tick,
+    pub after: Tick,
+    pub original_offset: Tick,
+}
+
 /// How a clip plays its sample, plus placement properties for automation trims and frozen tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -242,6 +250,8 @@ pub struct AudioProps {
     /// The fades at the clip's two ends, in ticks.
     pub fade_in: Tick,
     pub fade_out: Tick,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_slice: Option<MarkerSlice>,
     /// Plays the sample backwards.
     pub reversed: bool,
     /// The shape of each fade.
@@ -271,6 +281,7 @@ impl Default for AudioProps {
         let (curve_in, curve_out) = Default::default();
         AudioProps {
             gain: 0.0,
+            marker_slice: None,
             fade_in: 0,
             fade_out: 0,
             reversed: false,

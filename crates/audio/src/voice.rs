@@ -147,7 +147,7 @@ struct Playhead {
     looped: Option<(f64, f64, bool)>,
     gain: f32,
     /// The last frame put out, and what is left of the step at the last loop wrap: the jump per
-    /// side and how much of it is still applied (1 → 0). Fading the step out instead of
+    /// side and how much of it is still applied (1 Ã¢â€ â€™ 0). Fading the step out instead of
     /// overlapping two reads keeps the loop its exact length and leaves a seamless loop untouched.
     last: (f32, f32),
     seam: (f32, f32, f32),
@@ -448,6 +448,8 @@ pub(crate) struct Spare {
     /// The next voice plays an audio clip: it ends with the clip however short that is, where a
     /// short note of a one-shot sampler rings on.
     pub clip: bool,
+    /// A marker continuation starts immediately, past the sampler envelope delay.
+    pub continued: bool,
 }
 
 impl Spare {
@@ -464,6 +466,7 @@ impl Spare {
             sculpts,
             made: 0,
             clip: false,
+            continued: false,
         }
     }
 
@@ -556,6 +559,8 @@ pub(crate) struct Voice {
     carried: bool,
     /// Frames until note-off; infinite for held notes.
     pub gate: f64,
+    /// End at an interior marker without a release tail over the next part.
+    pub cut_at_gate: bool,
     /// The originating channel ID and key a player holds down for it; `None` for a note of the song.
     pub played: Option<(u32, u8)>,
     /// The performance lane (playlist track) whose launched clip started it, counted from 1; 0
@@ -718,7 +723,9 @@ impl Voice {
                 let enveloped = sculpt.as_ref().is_some_and(|sculpt| sculpt.enveloped());
                 let env = if one_shot || enveloped { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };
                 // The envelope's delay is the note's: nothing of it plays before.
-                delay += (p.get(sampler::ENV_DELAY) * sr) as usize;
+                if !spare.continued {
+                    delay += (p.get(sampler::ENV_DELAY) * sr) as usize;
+                }
                 let cut = Cut::of_sampler(p, &buf);
                 let mut head = Playhead::new(buf, cut, ratio, sr, skip_secs);
                 head.refine(p, 1.0 - soft, vel.clamp(0.0, 1.5));
@@ -822,6 +829,7 @@ impl Voice {
             pan,
             delay,
             counted: delay,
+            cut_at_gate: false,
             carried: false,
             gate,
             played: None,
@@ -947,11 +955,11 @@ impl Voice {
     /// shaped as `curves` say, at the ends of a clip that is `age` frames in and has `left` to go,
     /// and `reversed` what it would have played of the sample, backwards: the mirror image of the
     /// clip played forwards.
-    pub fn shape(&mut self, gain: f32, fades: (f64, f64), curves: (FadeCurve, FadeCurve), age: f64, left: f64, reversed: bool) {
+    pub fn shape(&mut self, gain: f32, fades: (f64, f64), curves: (FadeCurve, FadeCurve), (age, left): (f64, f64), trimmed: (f64, f64), reversed: bool) {
         if reversed && let Source::Sample(head) = &mut self.src {
             head.flip(age, left);
         }
-        self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1, curves });
+        self.clip = Some(ClipShape { gain, age: age + trimmed.0, fade_in: fades.0, left: left + trimmed.1, fade_out: fades.1, curves });
     }
 
     /// The audio of a frozen track is the sound itself, to the frame: it starts at full level,
@@ -1096,7 +1104,7 @@ impl Voice {
     }
 
     /// Makes the release of the note's amplitude envelope (the instrument's, or the Sampler's own)
-    /// `2^(2 × release)` times as long: `release` is -1..1, a quarter to four times
+    /// `2^(2 Ãƒâ€” release)` times as long: `release` is -1..1, a quarter to four times
     /// ([`loopcraft_project::Note::release`]). A voice without a release stage takes no notice.
     pub fn stretch_release(&mut self, release: f32) {
         let release = if release.is_finite() { release.clamp(-1.0, 1.0) } else { 0.0 };
@@ -1200,6 +1208,9 @@ impl Voice {
         let mut level = 1.0;
         // Every voice counts its note down, so one without an envelope also knows when it is held.
         let held = self.gate > 0.0;
+        if self.cut_at_gate && !held {
+            return None;
+        }
         self.gate -= 1.0;
         if let Some(env) = &mut self.env {
             if !held {

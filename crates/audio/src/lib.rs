@@ -1178,7 +1178,7 @@ impl Renderer {
         self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
     }
 
-    /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
+    /// How hard `key` of `channel` is pressed (0Ã¢â‚¬â€œ1), or every key of it for `None`: for a hosted
     /// instrument; the built-in ones do not answer to it.
     pub fn press(&mut self, channel: usize, key: Option<u8>, pressure: f32) {
         let vel = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 0.0 };
@@ -1383,6 +1383,7 @@ impl Renderer {
         let started = Voice::start(channel, ch, &self.bank, stretched, sr, key, vel, pan, delay, gate, skip_secs, &mut self.spare);
         // Whatever the voice was, the word that it plays a clip was for it alone.
         self.spare.clip = false;
+        self.spare.continued = false;
         let mut v = started?;
         // A closed hat cuts off the open hats of its kit that ring as it starts, in whichever
         // order the two were started.
@@ -1762,22 +1763,41 @@ impl Renderer {
                     if repitched {
                         into *= props.pitch();
                     }
+                    let slice = props.marker_slice.unwrap_or_default();
+                    let amp_delay =
+                        channels.get(ch).map_or(0.0, |c| f64::from(c.plugin.get(loopcraft_project::sampler::ENV_DELAY)) * f64::from(self.sample_rate));
+                    let continued = slice.before > 0;
+                    let gate = if slice.after > 0 && !continued {
+                        left - amp_delay
+                    } else if slice.after == 0 && continued {
+                        left + amp_delay
+                    } else {
+                        left
+                    };
                     self.spare.clip = true;
-                    let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
+                    self.spare.continued = continued;
+                    // An interior cut meets the preceding voice on the nearest sample boundary.
+                    // Flooring a tick just below that boundary would start its cue a frame early.
+                    let onset = delay(if continued && starts_now { from + 0.5 * tps } else { from });
+                    let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, onset, gate, into, copy.as_ref());
                     if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                         v.play_copy(copy, secs);
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
                         v.tune(props.transpose + props.fine / 100.0);
                     }
-                    if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
+                    if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && (props.frozen != 0 || continued)) {
                         v.open();
                     }
                     // A plain clip leaves its voice as any note's.
                     if let Some(v) = voice.filter(|_| props != Default::default()) {
-                        let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
+                        let total = |fade: Tick, trimmed: Tick| if fade == 0 { 0.0 } else { (f64::from(fade) + f64::from(trimmed)) / tps };
+                        let fades = (total(props.fade_in, slice.before), total(props.fade_out, slice.after));
+                        let played_delay = if continued { amp_delay } else { 0.0 };
+                        let trimmed = (f64::from(slice.before) / tps - played_delay, f64::from(slice.after) / tps + played_delay);
+                        v.cut_at_gate = slice.after > 0;
                         let gain = db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1));
-                        v.shape(gain, fades, (props.curve_in, props.curve_out), (from - start) / tps, left, props.reversed);
+                        v.shape(gain, fades, (props.curve_in, props.curve_out), ((from - start) / tps, left), trimmed, props.reversed);
                     }
                 }
             }

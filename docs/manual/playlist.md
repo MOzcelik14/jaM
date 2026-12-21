@@ -151,7 +151,7 @@ Its menu adds:
 | Fit to bars… | Stretches the clip to last that many bars |
 | Reset stretch | Back to the sample's own length |
 | Chop at transients… | Cuts the clip at the hits of its sample. Sensitivity sets how faint a hit still cuts |
-| Chop at markers | Splits at embedded WAV cue points and keeps the audio before the first cut. The cuts follow the clip's offset, stretch and pitch, the sampler's pitch and tempo, and the song's tempo. Disabled when the clip or its sampler plays backwards, or no cue plays inside the clip (a sampler loop ends before the cues after it) |
+| Chop at markers | Splits at embedded WAV cue points and keeps the audio before the first cut. Fades continue through each cut. The cuts follow the clip's offset, stretch and pitch, the sampler's pitch, tempo, loop and amp delay, and the song's tempo. Disabled when the clip or its sampler plays backwards, or no cue plays inside the clip (a sampler loop ends before the cues after it) |
 | Strip silence… | Takes the silent stretches out and leaves what sounds as clips of its own. Threshold is the level below which it counts as silence; the shortest silence is in milliseconds |
 
 Chopping and stripping silence are each one undo step, and need a clip that plays forwards.
