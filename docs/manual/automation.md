@@ -18,8 +18,9 @@ LoopCraft, pick one of its parameters under **Automate a parameter…** instead.
 parameters the plugin lets a host automate, and fills in once the plugin has loaded. The clip starts
 flat at the parameter's default, and its curve spans the parameter's whole range.
 
-The clip appears on the first free playlist track, as long as the song, flat at the control's
-present value. It is also listed under the patterns at the left of the playlist, from where you can
+The clip appears in the playlist on the first unlocked track that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no
+clips, else the first unlocked track that plays, else the first unlocked track with no clips, else
+the first unlocked track. It is as long as the song, flat at the control's present value. It is also listed under the patterns at the left of the playlist, from where you can
 place it again; right-click it there to delete it.
 
 **Add ▸ Automation for last tweaked parameter** does the same for whatever you moved last.
@@ -34,6 +35,11 @@ With the draw tool:
 
 - Click the clip to add a point; drag a point to move it. Right-click a point for its menu.
 - Drag the handle in the middle of a stretch to bend it.
+- With **STEP** on in the playlist's title bar, drag across the curve (below the clip's name) to
+  write a point on each grid line you cross, at the height you pass it. While you hold
+  <kbd>Shift</kbd>, the level before each line you cross holds until that line and jumps there. The
+  stroke replaces the points it spans, every clip of the curve shows it, and it is one undo step. A
+  curve holds at most 16384 points: a stroke that would fill it stops there, and the status bar says so.
 
 With the draw or select tool, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+drag inside a trimmed clip slides the curve under it
 without moving the clip: left to play a later part of the curve. It stops where the curve starts and
@@ -48,7 +54,7 @@ The point menu:
 | Mode | The shape of the stretch after this point: **Single curve**, **Hold** (stays until the next point), **Smooth**, **Half sine**, **Stairs**, **Pulse** |
 | Steps | How many stairs or pulses |
 | Reset tension | Straightens the stretch |
-| Type in value… | Sets the point's level in the target's own units: "-6 dB", "50% left", "138 BPM", "on" |
+| Type in value… | Sets the point's level in the target's own units: "-6 dB", "50% left", "138 BPM", "on", or a choice by its name ("High pass", "4 bars"): whatever the point's read-out shows |
 | Copy value, Paste value | |
 | Delete | |
 
@@ -85,8 +91,16 @@ for the curve at full size.
 - **Snap**: points land on the grid of the toolbar's snap setting.
 - **Slide**: dragging a point takes every point after it along, keeping their spacing and levels.
   The switch also applies when you drag a single point with Select or in the Playlist.
-  Full-length Playlist clips follow the end of the curve. Trimmed clips keep their length.
 - The scale at the left reads in the target's units.
+
+Full-length Playlist clips follow the end of the curve when you slide points, move a selection,
+draw, paste or stretch time. Moving a selection and pasting work this way even with Slide off.
+When the level jumps at the last tick (Hold, Stairs or points sharing a tick), the clip leaves
+one step for that level to play, even if you drag the point straight up or down with Slide off.
+A full-length clip lasts at least one bar. Inside that bar overlapping clips keep their usual
+order. In the extra time added for a jump, the next clip on the same control takes over.
+Mute it or move it away to hear the last level again.
+Trimmed clips and clips that start partway through the curve keep their length.
 
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in
 the box beside Paste), **Flip vertically**, **Flip horizontally**, **Copy**, **Paste** (after the

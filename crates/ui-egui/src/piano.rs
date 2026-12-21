@@ -5,15 +5,18 @@
 //! be grabbed), the chord or scale run the draw tool stamps, the view and the note tools. With the
 //! draw tool, click to add a note, drag to move, drag the right edge to resize; double-click or
 //! Alt+click a note for its properties. Right-click deletes a note, or opens the note tools on empty space;
-//! drag on the ruler selects a stretch of time for them. The lane at the bottom edits velocity,
+//! drag on the ruler selects a stretch of time for them, and the handle on it where the selection
+//! ends stretches the selected notes as a phrase. The lane at the bottom edits velocity,
 //! pan or fine pitch. Muted notes are hollow, slide notes carry a ramp, portamento notes a tab
 //! in the corner they start at.
 //!
 //! What is switched on here beyond the tool in hand is `Session::view.piano` (so `inspect` shows
 //! it); the tools that take numbers open the dialog in [`crate::pianotools`].
 
+use std::collections::HashSet;
+
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, stamped, stretched};
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -22,6 +25,8 @@ use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::theme::{self as t, font, line};
 use crate::{LoopcraftApp, control, focus, snap, widgets};
 
+/// The piano roll auditions one note at a time, above the keyboard and rack preview holds.
+pub(crate) const PREVIEW_HOLD: u8 = u8::MAX;
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
 const RULER_H: f32 = 18.0;
@@ -54,6 +59,9 @@ const TRANSPOSE: [(Modifiers, Key, i32, &str, &str); 4] = [
     (Modifiers::SHIFT, Key::ArrowUp, 1, "semitoneUp", "Semitone up (Shift+Up)"),
     (Modifiers::SHIFT, Key::ArrowDown, -1, "semitoneDown", "Semitone down (Shift+Down)"),
 ];
+
+/// The arrows that rotate the notes with Ctrl+Shift, and the way each goes (in grid steps).
+const ROTATE: [(Key, i64); 2] = [(Key::ArrowLeft, -1), (Key::ArrowRight, 1)];
 
 /// What the lane under the grid edits.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -99,15 +107,22 @@ impl Lane {
         }
     }
 
+    /// The value at height `frac`, as the note stores it (fine pitch in whole cents).
+    fn level(self, frac: f32) -> f32 {
+        match self {
+            Lane::Velocity => frac,
+            Lane::Fine => (frac * 200.0 - 100.0).round(),
+            _ => frac * 2.0 - 1.0,
+        }
+    }
+
     /// The command that gives note `index` the value at height `frac`.
     fn set(self, index: usize, frac: f32) -> (&'static str, Value) {
+        let (level, field) = (self.level(frac), self.names().1);
         match self {
-            Lane::Velocity => ("note.set", json!({"index": index, "vel": frac})),
-            Lane::Pan => ("note.set", json!({"index": index, "pan": frac * 2.0 - 1.0})),
-            Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": (frac * 200.0 - 100.0).round()})),
-            Lane::Cutoff => ("note.set", json!({"index": index, "cutoff": frac * 2.0 - 1.0})),
-            Lane::Resonance => ("note.set", json!({"index": index, "resonance": frac * 2.0 - 1.0})),
-            Lane::Release => ("note.set", json!({"index": index, "release": frac * 2.0 - 1.0})),
+            Lane::Velocity => ("note.set", json!({"index": index, "vel": level})),
+            Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": level})),
+            _ => ("note.set", json!({"index": index, field: level})),
         }
     }
 }
@@ -121,9 +136,9 @@ enum Drag {
     /// The notes it resizes are [`View::resizing`].
     Resize {
         index: usize,
-        /// Where the press that began the resize landed: a release on the grid line it snaps to
-        /// changes nothing.
-        press_origin: Pos2,
+        /// Where the press that began the resize landed, in ticks (so a scroll does not move it):
+        /// a release on the grid line it snaps to changes nothing.
+        press_tick: f32,
         /// The channel and pattern it began in.
         within: (usize, usize),
     },
@@ -149,10 +164,16 @@ enum Drag {
 /// crosses a grid line (or drags), on the notes as they were when it landed ([`View::resize_list`]).
 #[derive(Clone)]
 struct EdgePress {
-    /// Where the press landed.
+    /// Where the press landed, on the screen and in ticks (so a scroll does not move it).
     at: Pos2,
+    tick: f32,
     /// The note it landed on, by index.
     index: usize,
+    /// Pressed with Ctrl: a drag from it selects, not resizes, but let go where it was pressed it
+    /// is still a click on the note, by the modifiers it is let go with. With Shift too, the box
+    /// adds to the selection instead of replacing it.
+    ctrl: bool,
+    shift: bool,
     /// The channel and pattern it landed in.
     within: (usize, usize),
     /// The selection as the press makes it (with the Shift it was made with), and the notes it
@@ -164,15 +185,40 @@ struct EdgePress {
     notes: (u32, Vec<Note>),
 }
 
+/// A drag of the stretch handle at the end of the selection, as the press found the notes.
+struct Stretch {
+    /// The channel (by id) and pattern, and all the channel's notes there: the indexes of `held`
+    /// name the same notes only while these are so.
+    within: (u32, usize),
+    list: Vec<Note>,
+    /// The selected notes' indexes, and the notes.
+    indexes: Vec<usize>,
+    held: Vec<Note>,
+    /// Where the press landed, along the ruler: a release on the grid line it snaps to changes nothing.
+    at: f32,
+}
+
+/// The notes a click asked the properties of: the channel (by id) and pattern it was in, and the
+/// notes by place, as they were then.
+struct Asked {
+    channel: u32,
+    pattern: usize,
+    notes: Vec<(usize, Note)>,
+}
+
 /// What was picked from the note tools, by menu or by key.
 enum Pick {
     /// A command to run on the notes the tools act on.
     Run(&'static str, Value),
     /// A command acting on the ruler selection, independently of the picked notes.
     Time(&'static str, Value),
+    /// The notes rotated this many ticks round the pattern ([`LoopcraftApp::rotate_notes`]).
+    Rotate(i64),
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
     Dialog(&'static str),
-    Props,
+    /// The properties of the notes a click on one asked about, which a later click in the same
+    /// frame does not change; of the selection when picked from the menu.
+    Props(Option<Asked>),
     ExportMidi,
     SelectAll,
     /// The extra notes of exact stacks, as `note.stacked` finds them.
@@ -183,7 +229,7 @@ enum Pick {
 pub(crate) struct View {
     pub px_per_tick: f32,
     pub scroll: f32,
-    /// The key in the top row.
+    /// The key in the top row when scrolling freely.
     pub top_key: f32,
     /// Length given to new notes: the last length drawn or resized to.
     pub note_len: u32,
@@ -200,6 +246,8 @@ pub(crate) struct View {
     resize_dropped: bool,
     /// A press on a note's right edge that has not become a resize yet, kept until the press ends.
     edge_press: Option<EdgePress>,
+    /// The selection's stretch under way; let go of (Escape, a lost keyboard) until the press ends.
+    stretching: Option<Stretch>,
     /// The note sounding while the pointer is held (channel ID, key).
     previewing: Option<(u32, u8)>,
     /// Whether the last press on the grid landed on a note.
@@ -207,11 +255,19 @@ pub(crate) struct View {
     /// Selected note indexes, valid for `selected_in` (channel, pattern).
     pub selected: Vec<usize>,
     selected_in: (usize, usize),
+    /// The selection a rubber band adds its notes to: what was selected when it began with
+    /// Ctrl+Shift, nothing when it began with Ctrl alone or with the select tool.
+    band_base: Option<(HashSet<usize>, Held)>,
     /// The project the selection was made or kept in: see [`Held`].
     pub held: Held,
     pub lane: Lane,
     /// The note whose handle a drag in the lane edits, picked as it began.
     lane_note: Option<usize>,
+    /// A drag pressed with Shift in the lane, giving the notes it crosses `lane_level` (a height
+    /// in the lane, 0..1, where it was pressed). `lane_shift`: the last press in the lane had Shift.
+    lane_sweep: widgets::Sweep,
+    lane_level: f32,
+    lane_shift: bool,
     /// Rows the tool strip took last frame: it wraps when the window is too narrow for one.
     strip_rows: usize,
     /// The keyboard's cursor on the grid (a tick and a key), and where a selection made with
@@ -229,6 +285,10 @@ pub(crate) struct View {
     pub said: Option<(String, Said)>,
     /// The pattern and channel the cursor's Shift range (`anchor`) and `passing` belong to.
     keys_in: (usize, usize),
+    /// The span the last rotation went round, in the channel and pattern it was in, on the notes
+    /// it rotated (`None`: all of them) and the project it left: the next rotation of the same
+    /// notes goes round the same span while nothing has changed.
+    rotated: Option<(std::sync::Arc<Project>, (usize, usize), Option<Vec<usize>>, u64)>,
 }
 
 /// The project revision, pattern and channel a grid command's words were said in.
@@ -269,19 +329,25 @@ impl Default for View {
             resize_list: (0, Vec::new()),
             resize_dropped: false,
             edge_press: None,
+            stretching: None,
             previewing: None,
             on_note: false,
             selected: Vec::new(),
             selected_in: (0, 0),
+            band_base: None,
             strip_rows: 1,
             held: Held::default(),
             lane: Lane::default(),
             lane_note: None,
+            lane_sweep: widgets::Sweep::default(),
+            lane_level: 0.0,
+            lane_shift: false,
             cursor: (0, loopcraft_project::ROOT_KEY),
             anchor: None,
             passing: None,
             said: None,
             keys_in: (0, 0),
+            rotated: None,
         }
     }
 }
@@ -343,6 +409,14 @@ fn keyboard(
             grid_command(app, command, far, (channel, pattern), (step, bar));
             continue;
         }
+        // Ctrl+Shift and Left or Right rotate the notes a grid step, as with the pointer over the roll.
+        if let Some((_, way)) =
+            ROTATE.into_iter().find(|(arrow, _)| *arrow == key).filter(|_| focus::same_held(Modifiers::COMMAND | Modifiers::SHIFT, modifiers))
+        {
+            settle_range(app);
+            app.rotate_notes(way * i64::from(step));
+            continue;
+        }
         // Only the arrows are left: the cursor's own. (With Alt they belong to a move bound elsewhere.)
         let (across, up) = if modifiers.command { (i64::from(bar), 12) } else { (i64::from(step), 1) };
         let (dtick, dkey) = match key {
@@ -376,15 +450,19 @@ fn keyboard(
     }
 }
 
+/// A Shift range that a command acts on is done: the next Shift move starts one where the cursor is.
+fn settle_range(app: &mut LoopcraftApp) {
+    if app.piano.anchor.take().is_some() {
+        app.piano.passing = Some(app.piano.selected.clone());
+    }
+}
+
 /// Runs the grid command `command` at the cursor (on the selection, when there is one), and brings
 /// the selection, the cursor and what is told in line with what it did. `far`: a move by a bar or
 /// an octave.
 fn grid_command(app: &mut LoopcraftApp, command: &str, far: bool, (channel, pattern): (usize, usize), (step, bar): (u32, u32)) {
     let (tick, pitch) = app.piano.cursor;
-    // A Shift range that a command acts on is done: the next Shift move starts one where the cursor is.
-    if app.piano.anchor.take().is_some() {
-        app.piano.passing = Some(app.piano.selected.clone());
-    }
+    settle_range(app);
     let mut params = json!({"channel": channel, "pattern": pattern, "start": tick, "key": pitch});
     let writes = matches!(command, "pianoRoll.addNote" | "pianoRoll.selectNote");
     if !writes && !app.piano.selected.is_empty() {
@@ -512,6 +590,17 @@ fn commit_resize(app: &mut LoopcraftApp, channel: usize, held: &[(usize, Note)],
     }
 }
 
+/// The tick where the phrase the `notes` make ends: the last end among them.
+fn phrase_end(notes: &[Note]) -> Option<u32> {
+    notes.iter().map(|n| n.start.saturating_add(n.len)).max()
+}
+
+/// Stretches the notes `indexes` of `channel` as a phrase to end at the tick `end`, never shorter
+/// than `shortest` (a grid cell): one command, one undo step ([`stretched`] says how).
+fn commit_stretch(app: &mut LoopcraftApp, channel: usize, indexes: &[usize], end: u32, shortest: u32) {
+    app.exec("note.stretch", json!({"channel": channel, "indexes": indexes, "end": end.min(MAX_TICK), "shortest": shortest}));
+}
+
 /// A note that is not there yet (a stamp under the pointer, a resize being dragged): see-through.
 fn preview(g: &egui::Painter, r: Rect, color: Color32) {
     g.rect_filled(r, 3.0, color.gamma_multiply(0.25));
@@ -548,10 +637,36 @@ fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, label: &str) -> bool
     widgets::menu_item(app, ui, "piano.menu", id, label, true)
 }
 
+fn keyboard_range_menu(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let entry = widgets::sub_menu(ui, "Keyboard range", |ui| {
+        let mut choice = |id: &str, label: &str, range| {
+            let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio(app.session.view.piano.keyboard_range == range));
+            if widgets::menu_entry(app, ui, "piano.view.keyboard", id, label, row, true) {
+                app.session.view.piano.keyboard_range = range;
+                if let Some((low, high)) = range
+                    && !(low..=high).contains(&app.piano.cursor.1)
+                {
+                    app.piano.cursor.1 = app.piano.cursor.1.clamp(low, high);
+                    app.piano.anchor = None;
+                    app.piano.said = None;
+                }
+            }
+        };
+        choice("free", "Free scrolling", None);
+        for (low, high) in [(48, 72), (36, 84), (36, 96), (28, 103), (21, 108)] {
+            let count = high - low + 1;
+            let label = format!("{count} keys ({}–{})", key_name(low), key_name(high));
+            choice(&count.to_string(), &label, Some((low, high)));
+        }
+    });
+    widgets::submenu(app, ui, "piano.view.keyboard", "Keyboard range", &entry);
+}
+
 /// Register in drawing order at the scroll area's origin, just like its ordinary menu items.
 fn tool_submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
     app.focus.entry_at(entry, label, focus::Menu::Sub, ui.clip_rect().min);
+    widgets::tell_submenu(app, ui, entry);
     if entry.gained_focus() {
         entry.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
     }
@@ -663,7 +778,7 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         pick = dialog_item(app, ui, id, "").or(pick);
     }
     if menu_item(app, ui, "props", "Properties… (Alt+click a note)") {
-        pick = Some(Pick::Props);
+        pick = Some(Pick::Props(None));
     }
     ui.separator();
     for (id, label, picked) in [
@@ -678,9 +793,11 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
     pick
 }
 
-/// Opens the properties of the selection: one note's own values to set, or the amounts to change
-/// several notes (every note, when none is selected) by.
-fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
+/// Opens the properties of the selection of `notes`, the notes of the channel (by id) `channel`
+/// in `pattern`: one note's own values to set, or the amounts to change several notes (those in
+/// the time selection, else every note, when none is selected) by. The dialog keeps to those notes
+/// ([`Dialog::on`](loopcraft_engine::pianoroll::Dialog::on)).
+fn open_props(app: &mut LoopcraftApp, channel: u32, pattern: usize, notes: &[Note]) {
     let one = match *app.piano.selected {
         [i] => notes.get(i),
         _ => None,
@@ -691,6 +808,21 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
             pianotools::open(app, PROPS, &own);
         }
         None => pianotools::open(app, PROPS_MANY, &Value::Null),
+    }
+    let indexes = match (&*app.piano.selected, app.session.view.piano.range) {
+        ([], Some(range)) => in_range(notes, range),
+        ([], None) => (0..notes.len()).collect(),
+        (chosen, _) => chosen.to_vec(),
+    };
+    let on = loopcraft_engine::pianoroll::Target {
+        channel,
+        pattern,
+        indexes: indexes.into_iter().filter(|i| *i < notes.len()).collect(),
+        row: notes.to_vec(),
+        gone: false,
+    };
+    if let Some(dialog) = &mut app.session.view.piano.dialog {
+        dialog.on = Some(on);
     }
 }
 
@@ -703,13 +835,13 @@ impl LoopcraftApp {
             return;
         }
         // Its channel may have moved in the rack since: the note ends where the channel is now.
-        if let Some((id, key)) = self.piano.previewing.take()
+        if let Some((id, _)) = self.piano.previewing.take()
             && let Some(channel) = self.session.project.channels.iter().position(|ch| ch.id == id)
         {
-            self.exec("channel.noteOff", json!({"channel": channel, "key": key}));
+            self.exec("channel.noteOff", json!({"channel": channel, "hold": PREVIEW_HOLD}));
         }
         if let (Some((channel, key)), Some(_)) = (note, sounding) {
-            self.exec("channel.noteOn", json!({"channel": channel, "key": key, "vel": vel}));
+            self.exec("channel.noteOn", json!({"channel": channel, "key": key, "vel": vel, "hold": PREVIEW_HOLD}));
             self.piano.previewing = sounding;
         }
     }
@@ -744,6 +876,47 @@ impl LoopcraftApp {
         self.piano.held.keep(&self.session.project);
         true
     }
+
+    /// Runs a Properties dialog's command on the notes `on` it was opened on, in their channel and
+    /// pattern, whatever is selected or shown now. Returns whether the command went through: never
+    /// once any of those notes has changed or gone (their places may hold other notes by then).
+    pub(crate) fn target_tool(&mut self, on: &loopcraft_engine::pianoroll::Target, command: &str, mut params: serde_json::Map<String, Value>) -> bool {
+        let Some(channel) = on.live(&self.session.project) else { return false };
+        params.extend([("channel".to_string(), json!(channel)), ("pattern".to_string(), json!(on.pattern)), ("indexes".to_string(), json!(on.indexes()))]);
+        let Some(result) = self.exec(command, Value::Object(params)) else { return false };
+        // A command that removed notes renumbered the rest: in its channel, the selection is not
+        // known any more.
+        if result["removed"].as_u64().unwrap_or(0) > 0 && channel == self.session.channel && on.pattern == self.session.pattern {
+            self.piano.selected.clear();
+        }
+        self.piano.held.keep(&self.session.project);
+        true
+    }
+
+    /// Rotates [`Self::note_targets`] `by` ticks round the pattern (`note.rotate`), so that the other
+    /// way brings them back: notes a time selection gave become the selection (once round they may
+    /// have left it), and while the same notes go round with nothing else changed the span is the
+    /// last rotation's (one that brought a note round from the last bar, or took a long one there,
+    /// may have changed an automatic pattern length). Other notes go round the length as it is.
+    pub(crate) fn rotate_notes(&mut self, by: i64) {
+        let within = (self.session.channel, self.session.pattern);
+        let targets = self.note_targets();
+        let mut params = json!({"by": by});
+        if let Some((project, at, rotated, span)) = &self.piano.rotated
+            && (*at, rotated) == (within, &targets)
+            && std::sync::Arc::ptr_eq(project, &self.session.project)
+        {
+            params["span"] = json!(span);
+        }
+        if let Some(targets) = &targets {
+            params["indexes"] = json!(targets);
+        }
+        let Some(out) = self.exec("note.rotate", params) else { return };
+        if let Some(targets) = &targets {
+            self.piano.select(targets.clone(), &self.session.project);
+        }
+        self.piano.rotated = out["span"].as_u64().map(|span| (self.session.project.clone(), within, targets, span));
+    }
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
@@ -767,11 +940,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     fn channel_notes(project: &Project, pattern: usize, channel: u32) -> Option<&Vec<Note>> {
         project.patterns.get(pattern)?.notes.get(&channel)
     }
-    if app.piano.held.stale(&project, |then, now| channel_notes(then, pattern, ch.id) == channel_notes(now, pattern, ch.id)) {
+    // The selected notes of `channel` in `pattern` as the project has them now: what a click asks about.
+    fn asked_about(app: &LoopcraftApp, pattern: usize, channel: u32) -> Asked {
+        let live = channel_notes(&app.session.project, pattern, channel).map_or(&[][..], Vec::as_slice);
+        let notes = app.piano.selected.iter().filter_map(|&i| Some((i, live.get(i)?.clone()))).collect();
+        Asked { channel, pattern, notes }
+    }
+    let same_notes = |then: &Project, now: &Project| {
+        then.channels.get(channel).is_some_and(|c| c.id == ch.id) && channel_notes(then, pattern, ch.id) == channel_notes(now, pattern, ch.id)
+    };
+    if app.piano.held.stale(&project, same_notes) {
         app.piano.selected.clear();
     }
     let set = app.session.view.piano.clone();
-    let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+    let free_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
 
     // The tool strip starts in the title bar and goes on, as far as it needs, in rows under it.
     let (bar, title_min) = (app.dock.bar, app.dock.title_min);
@@ -780,7 +962,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let lane = Rect::from_min_max(pos2(ruler.left(), rect.bottom() - VEL_H), rect.max);
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
     let keys = Rect::from_min_max(pos2(rect.left(), grid.top()), grid.left_bottom());
-    if app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing && !app.input_batched() && !app.piano.sweep.pins_view(ui) {
+    // While the stretch handle has the keyboard, the arrows are its alone, and the view follows
+    // the phrase end it moves rather than the playhead.
+    let stretch_keys = ui.memory(|m| m.has_focus(egui::Id::unique("piano.stretch")));
+    if app.session.record.auto_scroll
+        && !app.session.song_mode
+        && app.transport.playing
+        && !app.input_batched()
+        && !app.piano.sweep.pins_view(ui)
+        && !app.piano.lane_sweep.pins_view(ui)
+        && !stretch_keys
+    {
         crate::follow(
             &mut app.piano.scroll,
             app.transport.tick as f32,
@@ -789,7 +981,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.session.record.smooth_scroll,
         );
     }
-    let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
+    let (ppt, scroll) = (app.piano.px_per_tick, app.piano.scroll);
+    // Fit both the keyboard and the grid again whenever the panel changes size.
+    let (low, high, top_key, key_h) = match set.keyboard_range.filter(|&(lo, hi)| lo <= hi && hi <= 127) {
+        Some((low, high)) => (low, high, f32::from(high), grid.height().max(1.0) / f32::from(high - low + 1)),
+        None => (0, 127, app.piano.top_key, free_h),
+    };
     // The piano roll's own snap, or the toolbar's while it follows that.
     let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(STEP, project.beat_ticks(), project.bar_ticks());
     // The grid the note tools work on: the snap grid, or steps when snap is off.
@@ -803,17 +1000,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let snap_to = snap_with(alt);
     let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;
     let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
-    // The line nearest to `x` of a grid `step` ticks wide, and of the snap grid.
-    let nearest_on = |x: f32, step: u32| snap(tick_of(x) + step as f32 / 2.0, step);
+    // The line nearest to `tick` (or to `x`) of a grid `step` ticks wide, and of the snap grid.
+    let nearest_tick = |tick: f32, step: u32| snap(tick + step as f32 / 2.0, step);
+    let nearest_on = |x: f32, step: u32| nearest_tick(tick_of(x), step);
     let nearest = |x: f32| nearest_on(x, snap_to);
     let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
     // A row starts at y_of(key). Keep the fractional scroll offset until we have the pitch.
-    let key_of = |y: f32| (top_key - (y - grid.top()) / key_h).ceil().clamp(0.0, 127.0) as u8;
-    // The top row the keyboard can be scrolled to, with rows of this height.
-    let top_row = |top: f32| top.clamp((grid.height() / key_h).min(127.0), 127.0);
+    let key_of = |y: f32| ((top_key - (y - grid.top()) / key_h).ceil() as u8).clamp(low, high);
+    // The top row the keyboard can be scrolled to in the free view.
+    let top_row = |top: f32| top.clamp((grid.height() / free_h).min(127.0), 127.0);
+    // Leave room for the note itself even when fitting many keys to a short panel.
+    let row_gap = (key_h * 0.25).min(1.0);
     let note_rect = |n: &Note| {
         let (top, end) = (y_of(f32::from(n.key)), n.start.saturating_add(n.len));
-        Rect::from_min_max(pos2(x_of(n.start as f32), top + 1.0), pos2(x_of(end as f32) - 1.0, top + key_h))
+        Rect::from_min_max(pos2(x_of(n.start as f32), top + row_gap), pos2(x_of(end as f32) - 1.0, top + key_h))
     };
 
     // Tool strip: the tools, the channel, the scale, the ghost notes, the stamp, the view and the note tools.
@@ -884,17 +1084,28 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         resp
     });
     if let Some(next) = cycled(&scale_keys[0], usize::from(root), NOTE_NAMES.len()) {
-        app.session.view.piano.root = next as u8;
+        app.exec("piano.scale", json!({"root": next}));
     }
     // Off comes first, then the scales in their order.
     let at = SCALES.iter().position(|scale| scale.0 == set.scale).map_or(0, |at| at + 1);
     if let Some(next) = cycled(&scale_keys[1], at, SCALES.len() + 1) {
-        app.session.view.piano.scale = next.checked_sub(1).and_then(|at| SCALES.get(at)).map_or_else(String::new, |scale| scale.0.to_string());
+        let name = next.checked_sub(1).and_then(|at| SCALES.get(at)).map_or("off", |scale| scale.0);
+        app.exec("piano.scale", json!({"scale": name}));
     }
-    let hint = "Scale snap: notes drawn and moved land on the highlighted scale";
-    if caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint).clicked() {
-        app.session.view.piano.snap_to_scale = !set.snap_to_scale;
+    let hint = "Scale snap: notes drawn and moved land on the highlighted scale. Right-click to snap notes played on a MIDI or the typing keyboard too";
+    let resp = caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
+    if resp.clicked() {
+        app.exec("piano.scale", json!({"draw": !set.snap_to_scale}));
     }
+    egui::Popup::context_menu(&resp).show(|ui| {
+        let on = |snaps: bool| if snaps { "on" } else { "off" };
+        if widgets::menu_item(app, ui, "piano.scale.snap", "midi", &format!("MIDI input: {}", on(set.snap_midi)), true) {
+            app.exec("piano.scale", json!({"midi": !set.snap_midi}));
+        }
+        if widgets::menu_item(app, ui, "piano.scale.snap", "typing", &format!("Typing keyboard: {}", on(set.snap_typing)), true) {
+            app.exec("piano.scale", json!({"typing": !set.snap_typing}));
+        }
+    });
     cell(8.0);
     let ghosts_on = set.ghosts;
     if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
@@ -925,7 +1136,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     cell(8.0);
     // The view: what the pattern, or the notes the tools act on, take up; the key rows; the shading.
-    let resp = caption_key(app, ui, &p, "piano.view", cell(42.0), "View", false, "View: zoom to the pattern or the selection, key height, velocity shading");
+    let resp = caption_key(app, ui, &p, "piano.view", cell(42.0), "View", false, "View: zoom, keyboard range, key height, velocity shading");
     let (mut zoom, mut taller, mut shade, mut whole) = (None, None, false, false);
     egui::Popup::menu(&resp).show(|ui| {
         let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.view", id, label, true);
@@ -941,6 +1152,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         shade = item(ui, "shade", if set.velocity_shade { "Velocity shading: on" } else { "Velocity shading: off" });
         whole = set.range.is_some() && item(ui, "clearRange", "Clear the time selection");
+        keyboard_range_menu(app, ui);
     });
     if let Some(fit) = zoom {
         // The selection is the notes the tools act on: its span in time, and in keys.
@@ -958,12 +1170,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.scroll = (from as f32 - 12.0 / view.px_per_tick).max(0.0);
         let pitches = picked.iter().map(|n| f32::from(n.key));
         if let (false, Some(low), Some(high)) = (fit, pitches.clone().reduce(f32::min), pitches.reduce(f32::max)) {
-            view.top_key = top_row(((low + high + grid.height() / key_h) / 2.0).round());
+            app.session.view.piano.keyboard_range = None;
+            view.top_key = top_row(((low + high + grid.height() / free_h) / 2.0).round());
         }
     }
     let piano = &mut app.session.view.piano;
     if let Some(by) = taller {
-        piano.key_height = (key_h * by).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+        piano.keyboard_range = None;
+        piano.key_height = (free_h * by).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
     }
     piano.velocity_shade ^= shade;
     if whole {
@@ -982,7 +1196,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tool = set.tool;
     // A key drawn or dragged to: on the highlighted scale, when notes snap to it.
     let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
-        Some((_, tones)) => nearest_in_scale(key, root, tones),
+        Some((_, tones)) => (low..=high).filter(|&k| in_scale(k, root, tones)).min_by_key(|&k| k.abs_diff(key)).unwrap_or(key),
         None => key,
     };
 
@@ -994,7 +1208,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rows = (grid.height() / key_h).ceil() as i32 + 1;
     for row in 0..rows {
         let key = first_key - row;
-        if !(0..=127).contains(&key) {
+        if !(i32::from(low)..=i32::from(high)).contains(&key) {
             continue;
         }
         let y = y_of(key as f32);
@@ -1020,9 +1234,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             g.line_segment([pos2(grid.left(), y + key_h), pos2(grid.right(), y + key_h)], line(t::GRID_BAR()));
         }
         let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, key_h));
-        let sounding = app.piano.previewing == Some((ch.id, key as u8));
+        let sounding = app.piano.previewing == Some((ch.id, key as u8)) || app.held.iter().any(|held| held.0 == key as u8 && held.1.id() == Some(ch.id));
         // White rows span the keyboard; black keys are shorter and sit on top, like the real thing.
-        let white = key_rect.shrink2(vec2(0.0, 0.5));
+        let white = key_rect.shrink2(vec2(0.0, row_gap * 0.5));
         k.rect_filled(white, 0.0, key_color(sounding && !is_black(key), WHITE_KEY));
         k.rect_filled(Rect::from_min_max(pos2(white.right() - 3.0, white.top()), white.max), 0.0, egui::Color32::from_black_alpha(40));
         // A key of a kit is a pad, whatever its colour on a piano: it shows the pad's name, whole.
@@ -1095,12 +1309,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .collect();
     // Notes scrolled out of the grid (by more than the shadow they cast) are neither painted nor
     // registered; their stems in the lane stay for as long as their starts are in sight.
-    let in_sight = |n: &Note| note_rect(n).expand(2.0).intersects(grid);
+    let pitch_visible = |n: &Note| (low..=high).contains(&n.key);
+    let in_sight = |n: &Note| pitch_visible(n) && note_rect(n).expand(2.0).intersects(grid);
+    let in_band = |n: &Note, band: Rect| pitch_visible(n) && note_rect(n).intersects(band);
     for (_, n) in ghosts.iter().filter(|(_, n)| in_sight(n)) {
         g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
     }
     if app.piano.selected_in != (channel, pattern) {
         app.piano.selected.clear();
+        app.piano.band_base = None;
         app.piano.selected_in = (channel, pattern);
     }
     app.piano.selected.retain(|i| *i < notes.len());
@@ -1117,10 +1334,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if kind.bipolar() {
         v.line_segment([pos2(lane.left(), rest), pos2(lane.right(), rest)], line(t::GRID_LINE()));
     }
-    // Notes under a resize drag are only outlined where they are: their preview at the length
-    // being dragged to is drawn over them below. They keep their automation ids all the while.
-    let resize_group: Vec<usize> = match app.piano.drag {
-        Some(Drag::Resize { .. }) => app.piano.resizing.iter().map(|(j, _)| *j).collect(),
+    // Notes under a resize or a stretch drag are only outlined where they are: their preview at
+    // the length being dragged to is drawn over them below. They keep their automation ids all the while.
+    let resize_group: Vec<usize> = match (app.piano.drag, &app.piano.stretching) {
+        (Some(Drag::Resize { .. }), _) => app.piano.resizing.iter().map(|(j, _)| *j).collect(),
+        (_, Some(stretch)) if stretch.within == (ch.id, pattern) => stretch.indexes.clone(),
         _ => Vec::new(),
     };
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| in_sight(n)) {
@@ -1198,6 +1416,85 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.record.step_edit && step_x >= grid.left() {
         p.line_segment([pos2(step_x, ruler.top()), pos2(step_x, grid.bottom())], Stroke::new(2.0, t::RECORD()));
     }
+    // The stretch handle, on the ruler where the selection ends: dragged, it scales the selected
+    // notes' places and lengths alike from the earliest start, previewed see-through until it is
+    // let go, as one undo step. Escape, a lost keyboard or the notes changing under it lets go.
+    // With the keyboard on it, an arrow moves the end a grid step (with Ctrl a bar), a step each.
+    let indexes: Vec<usize> = app.piano.selected.iter().copied().filter(|j| *j < notes.len()).collect();
+    let selection: Vec<Note> = indexes.iter().filter_map(|&j| notes.get(j).cloned()).collect();
+    let handle_end = app.piano.stretching.as_ref().and_then(|s| phrase_end(&s.held)).or_else(|| phrase_end(&selection));
+    if let Some(end) = handle_end.filter(|end| app.piano.stretching.is_some() || ruler.x_range().contains(x_of(*end as f32))) {
+        let hint = "Stretch handle: drag to stretch or squeeze the selected notes, their places and lengths alike, from the first one's start. Alt ignores \
+                    snap; Left and Right move the end a grid step, with Ctrl a bar";
+        let at = Rect::from_center_size(pos2(x_of(end as f32), ruler.center().y), vec2(12.0, RULER_H));
+        let handle = widgets::hit(app, ui, "piano.stretch", at, Sense::drag(), hint);
+        let beat = project.beat_ticks();
+        widgets::access(app, ui, handle.id, |node| {
+            node.set_role(egui::accesskit::Role::Slider);
+            node.set_numeric_value(f64::from(end));
+            node.set_numeric_value_step(f64::from(tool_grid));
+            node.set_value(format!("Selection ends at {}", focus::beat_place(end, beat, bar)));
+            node.add_action(egui::accesskit::Action::Increment);
+            node.add_action(egui::accesskit::Action::Decrement);
+        });
+        if handle.hovered() || handle.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if handle.drag_started() && !selection.is_empty() {
+            let at = origin.map_or(at.center().x, |o| o.x);
+            app.piano.stretching = Some(Stretch { within: (ch.id, pattern), list: notes.clone(), indexes: indexes.clone(), held: selection.clone(), at });
+        }
+        let live = channel_notes(&app.session.project, pattern, ch.id).map_or(&[][..], Vec::as_slice);
+        let focused = ui.input(|i| i.focused);
+        let lost = ui.input(|i| i.key_pressed(Key::Escape)) || !focused || !(handle.dragged() || handle.drag_stopped());
+        let mut shown_end = end;
+        if let Some(stretch) = app.piano.stretching.take().filter(|s| !lost && s.within == (ch.id, pattern) && s.list == live) {
+            let pos = handle.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.interact_pos()));
+            let to = pos.map(|pos| nearest(pos.x)).filter(|to| *to != nearest(stretch.at));
+            let now = to.map_or_else(|| stretch.held.clone(), |to| stretched(&stretch.held, to, snap_to));
+            for n in &now {
+                preview(&g, note_rect(n), color);
+            }
+            shown_end = phrase_end(&now).unwrap_or(end);
+            let x = x_of(shown_end as f32);
+            g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(2.0, t::ACCENT()));
+            match to.filter(|_| handle.drag_stopped()) {
+                Some(to) => commit_stretch(app, channel, &stretch.indexes, to, snap_to),
+                None if !handle.drag_stopped() => app.piano.stretching = Some(stretch),
+                None => {}
+            }
+        } else if !handle.dragged() && !handle.drag_stopped() && focused {
+            // A press, a move and a release all in one frame is no drag to egui: it is a whole
+            // stretch, from where it was pressed to where it was let go, with the Alt it was let go with.
+            let whole = ui.input(|i| {
+                let (mut press, mut whole) = (None, None);
+                for e in &i.raw.events {
+                    match e {
+                        egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } => press = Some(*pos).filter(|p| at.contains(*p)),
+                        egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers } => {
+                            whole = press.take().map(|from| (from, *pos, snap_with(modifiers.alt))).or(whole);
+                        }
+                        egui::Event::Key { key: Key::Escape, pressed: true, .. } => press = None,
+                        _ => {}
+                    }
+                }
+                whole
+            });
+            let mine = whole.filter(|(from, ..)| ui.ctx().layer_id_at(*from) == Some(ui.layer_id()));
+            if let Some((_, to, step)) = mine.filter(|(from, to, step)| nearest_on(to.x, *step) != nearest_on(from.x, *step)) {
+                commit_stretch(app, channel, &indexes, nearest_on(to.x, step), step);
+            } else if let Some(by) = app.focus.nudge(ui, &handle).and_then(focus::Nudge::pixels) {
+                let step = if ctrl { bar } else { tool_grid };
+                let to = if by > 0.0 { end.saturating_add(step) } else { end.saturating_sub(step) };
+                commit_stretch(app, channel, &indexes, to, tool_grid);
+                // The end it went to stays in sight, and with it the handle the next key acts on.
+                let tick = phrase_end(&stretched(&selection, to.min(MAX_TICK), tool_grid)).unwrap_or(end) as f32;
+                let margin = (tool_grid as f32).min(grid.width() / ppt / 4.0);
+                app.piano.scroll = app.piano.scroll.min(tick - margin).max(tick + margin - grid.width() / ppt).max(0.0);
+            }
+        }
+        r.circle(pos2(x_of(shown_end as f32), ruler.center().y), 4.5, t::ACCENT(), Stroke::new(1.0, if handle.hovered() { t::TEXT() } else { t::TEXT_DARK() }));
+    }
 
     // Keyboard: press to audition.
     let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::drag(), "Keyboard: press to hear a note");
@@ -1243,7 +1540,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         keyboard(app, &keys, &bindings, (channel, ch.id, pattern), (tool_grid, bar));
         let (tick, pitch, view) = (app.piano.cursor.0 as f32, f32::from(app.piano.cursor.1), &mut app.piano);
         view.scroll = view.scroll.min(tick).max(tick + tool_grid as f32 - grid.width() / ppt).max(0.0);
-        view.top_key = top_row(view.top_key.max(pitch).min(pitch + (grid.height() / key_h).floor() - 1.0));
+        if app.session.view.piano.keyboard_range.is_none() || !(low..=high).contains(&view.cursor.1) {
+            app.session.view.piano.keyboard_range = None;
+            view.top_key = top_row(view.top_key.max(pitch).min(pitch + (grid.height() / free_h).floor() - 1.0));
+        }
         ui.ctx().request_repaint();
     }
     if resp.has_focus() {
@@ -1295,7 +1595,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if took {
         app.piano.held.keep(&now);
     }
-    let notes: &Vec<Note> = if took { now.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes) } else { notes };
+    // Pointer gestures use the notes left by both the grid's keyboard edits and the sweep.
+    let notes = channel_notes(&now, pattern, ch.id).unwrap_or(&no_notes);
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
     // Whether a slice at `tick` cuts `n` in two (a note that ends or starts there keeps its length).
     let cuts = |tick: u32, n: &Note| n.start < tick && tick < n.start.saturating_add(n.len);
@@ -1391,12 +1692,63 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A press at `at` on the right edge of one of `list` (the channel's notes as the press finds
     // them), for a tool that resizes, and what it takes hold of with the selection `view` has.
     let edge_press_at = |at: Pos2, modifiers: Modifiers, list: &[Note], view: &View| {
-        let mine = !modifiers.command && matches!(tool, Tool::Draw | Tool::Paint | Tool::Select) && grid.contains(at) && ctx.layer_id_at(at) == Some(layer);
+        let mine = !menu_open && matches!(tool, Tool::Draw | Tool::Paint | Tool::Select) && grid.contains(at) && ctx.layer_id_at(at) == Some(layer);
         let (index, _) = list.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(at)).filter(|(_, n)| mine && on_end(at, n))?;
         let selected = view.pressed(index, modifiers.shift);
         let group = if selected.contains(&index) { selected.clone() } else { vec![index] };
-        Some(EdgePress { at, index, within: (channel, pattern), selected, group, notes: (ch.id, list.to_vec()) })
+        let (ctrl, shift) = (modifiers.command, modifiers.shift);
+        Some(EdgePress { at, tick: tick_of(at.x), index, ctrl, shift, within: (channel, pattern), selected, group, notes: (ch.id, list.to_vec()) })
     };
+    // An edge press let go at `to`, with the modifiers `up`, that resizes nothing: a selection box
+    // when it was pressed with Ctrl and dragged, a click on its note otherwise, by the modifiers it
+    // was let go with. Whether it asks for the note's properties.
+    let max_click_dist = ctx.options(|o| o.input_options.max_click_dist);
+    let settle = |view: &mut View, press: EdgePress, to: Pos2, up: Modifiers| {
+        // It was pressed on a note: a click right after it on the same spot is its double-click.
+        view.on_note = true;
+        if press.ctrl && press.at.distance(to) > max_click_dist {
+            // With Shift as well, the box keeps what was selected, as one held over frames does.
+            let band = Rect::from_two_pos(press.at, to);
+            let kept: HashSet<usize> = if press.shift { view.selected.iter().copied().collect() } else { HashSet::new() };
+            view.selected = press.notes.1.iter().enumerate().filter(|(i, n)| kept.contains(i) || in_band(n, band)).map(|(i, _)| i).collect();
+            false
+        } else if up.command {
+            // With Ctrl, a click on the note changes nothing.
+            false
+        } else if up.alt && !up.shift {
+            // Alt asks about the note, or the selection it is in.
+            view.selected = view.group(press.index);
+            true
+        } else {
+            view.selected = view.pressed(press.index, up.shift);
+            false
+        }
+    };
+    let focused = ui.input(|i| i.focused);
+    let same_press = |press: &EdgePress| press.within == (channel, pattern) && press.notes.0 == ch.id && press.notes.1 == *notes;
+    // A press held on an edge and let go in this frame without resizing is done with first when
+    // its release finishes a selection box (pressed with Ctrl and dragged, which egui may not have
+    // reported as a drag if the first move came with the release), or when another press follows
+    // it in the frame: that press is then taken as one of its own. Whether it crossed a line is
+    // where it was let go: egui gives up a press's drag at its release, so a drag begun in this
+    // frame is a later press's.
+    let settled = if let (false, Some((to, up))) = (resizing, before)
+        && let Some(press) = app.piano.edge_press.take_if(|press| {
+            let step = snap_with(up.alt);
+            let crossed = !press.ctrl && nearest_on(to.x, step) != nearest_tick(press.tick, step);
+            let boxed = press.ctrl && press.at.distance(to) > max_click_dist;
+            !escaped_held && focused && same_press(press) && !crossed && (boxed || press_event.is_some())
+        }) {
+        if settle(&mut app.piano, press, to, up) {
+            pick = Some(Pick::Props(Some(asked_about(app, pattern, ch.id))));
+        }
+        true
+    } else {
+        false
+    };
+    // The frame's click, after that, was the settled press's: a press after it is a click only by
+    // its own release, within the click distance of where it was pressed.
+    let clicked = if settled { press_event.zip(after).is_some_and(|((at, _), (to, _))| at.distance(to) <= max_click_dist) } else { clicked };
     // A gesture held from before this frame (a resize, or a press waiting on an edge) is finished
     // first, with its own release. A press that follows it in the frame is taken after that,
     // below, on the notes as it left them.
@@ -1410,31 +1762,47 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // and whether Escape came during that press.
     let (released, escaped) = if press_event.is_some() && deferred.is_none() { (after, escaped_new) } else { (before, escaped_held) };
     if app.piano.edge_press.is_some() && !resizing {
-        let same = app.piano.edge_press.as_ref().is_some_and(|press| press.within == (channel, pattern) && press.notes.0 == ch.id && press.notes.1 == *notes);
-        if escaped || !same {
+        let same = app.piano.edge_press.as_ref().is_some_and(same_press);
+        if escaped || !same || !focused {
             (app.piano.edge_press, app.piano.resize_dropped) = (None, true);
         }
     }
     // A release snaps by the Alt it was made with; the pointer while held, by the Alt held now.
     let step = released.map_or(snap_to, |(_, modifiers): (Pos2, Modifiers)| snap_with(modifiers.alt));
     let pointer = released.map(|(pos, _)| pos).or_else(|| resp.interact_pointer_pos()).or_else(|| ui.input(|i| i.pointer.interact_pos()));
-    let crossed =
-        |press: &EdgePress| resp.drag_started_by(PointerButton::Primary) || pointer.is_some_and(|pos| nearest_on(pos.x, step) != nearest_on(press.at.x, step));
+    // A press let go in this frame goes by where it was let go: a drag begun in this frame is not
+    // its own (egui gives up a press's drag at its release).
+    let crossed = |press: &EdgePress| {
+        let dragged = released.is_none() && resp.drag_started_by(PointerButton::Primary);
+        !press.ctrl && (dragged || pointer.is_some_and(|pos| nearest_on(pos.x, step) != nearest_tick(press.tick, step)))
+    };
     let edge_drag = !resizing && (down || released.is_some()) && app.piano.edge_press.as_ref().is_some_and(crossed);
     if let Some(press) = if edge_drag { app.piano.edge_press.take() } else { None } {
         app.piano.resizing = press.group.iter().filter_map(|&j| Some((j, press.notes.1.get(j)?.clone()))).collect();
         (app.piano.selected, app.piano.resize_list) = (press.selected, press.notes);
-        app.piano.drag = Some(Drag::Resize { index: press.index, press_origin: press.at, within: press.within });
+        app.piano.drag = Some(Drag::Resize { index: press.index, press_tick: press.tick, within: press.within });
     }
     // A press whose resize was let go of without a release (Escape) does nothing more, its release included.
     let primary_press = !menu_open && !resizing && !edge_drag && !app.piano.resize_dropped && (resp.drag_started_by(PointerButton::Primary) || clicked);
     // A press on an edge let go without crossing a line is a click on the note it pressed, where
     // it pressed it, however far the pointer went from there.
-    let edge_click = app.piano.edge_press.as_ref().filter(|_| released.is_some()).map(|press| press.at);
-    let pressed_at = edge_click.or(origin).or(resp.interact_pointer_pos()).filter(|_| primary_press);
+    let edge_click = app.piano.edge_press.as_ref().filter(|_| released.is_some()).map(|press| (press.at, press.index));
+    let pressed_at = edge_click.map(|(at, _)| at).or(origin).or(resp.interact_pointer_pos()).filter(|_| primary_press);
     let key = app.drag_key("note");
     if let Some(origin) = pressed_at {
-        let on_note = note_at(origin);
+        // An edge click is on the note it pressed, wherever a scroll has taken it since (the notes
+        // are as the press found them, or it was let go), and goes by the modifiers its release was
+        // made with: they can change in the same frame.
+        let on_note = match edge_click {
+            Some((_, i)) => notes.get(i).map(|n| (i, n)),
+            None => note_at(origin),
+        };
+        // A drag from a press waiting on an edge goes by the Ctrl it was pressed with: pressed with
+        // Ctrl, it is a selection box even with Ctrl let go since.
+        let (ctrl, shift, alt) = match edge_click.and(released) {
+            Some((_, m)) => (m.command, m.shift, m.alt),
+            None => (app.piano.edge_press.as_ref().map_or(ctrl, |press| press.ctrl), shift, alt),
+        };
         // Alt+click, or the second click of a double-click, on a note opens its properties. The first
         // click of a double-click on empty space drew the note the second lands on: that one is not
         // asked about.
@@ -1443,16 +1811,26 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         match (tool, on_note) {
             _ if ctrl => {
                 if resp.drag_started() {
+                    // With Shift too, the band adds to the selection instead of replacing it.
+                    app.piano.band_base = shift.then(|| {
+                        let mut held = Held::default();
+                        held.keep(&now);
+                        (app.piano.selected.iter().copied().collect(), held)
+                    });
                     app.piano.drag = Some(Drag::Select { origin });
+                    // The box is the press's gesture now: its release is no edge click, and a
+                    // press after it is taken as a press of its own.
+                    app.piano.edge_press = None;
                 }
             }
             (Tool::Draw | Tool::Paint | Tool::Select, Some((i, _))) if asked => {
                 app.piano.selected = app.piano.group(i);
-                pick = Some(Pick::Props);
+                pick = Some(Pick::Props(Some(asked_about(app, pattern, ch.id))));
             }
-            _ if ghost_at(origin).is_some() => drop(app.exec("channel.select", json!({"channel": ghost_at(origin)}))),
+            _ if on_note.is_none() && ghost_at(origin).is_some() => drop(app.exec("channel.select", json!({"channel": ghost_at(origin)}))),
             (Tool::Select, None) => {
                 if resp.drag_started() {
+                    app.piano.band_base = None;
                     app.piano.drag = Some(Drag::Select { origin });
                 } else {
                     app.piano.selected.clear();
@@ -1470,7 +1848,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     app.piano.drag = Some(if on_end(origin, n) {
                         app.piano.resizing = app.piano.group(i).into_iter().filter_map(|j| Some((j, notes.get(j)?.clone()))).collect();
                         app.piano.resize_list = (ch.id, notes.clone());
-                        Drag::Resize { index: i, press_origin: origin, within: (channel, pattern) }
+                        Drag::Resize { index: i, press_tick: tick_of(origin.x), within: (channel, pattern) }
                     } else {
                         Drag::Move { index: i, grab: tick_of(origin.x) - n.start as f32 }
                     });
@@ -1534,7 +1912,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let band = Rect::from_two_pos(origin, pos);
                 g.rect_filled(band, 2.0, t::ACCENT().gamma_multiply(0.15));
                 g.rect_stroke(band, 2.0, line(t::ACCENT()), egui::StrokeKind::Inside);
-                app.piano.selected = notes.iter().enumerate().filter(|(_, n)| note_rect(n).intersects(band)).map(|(i, _)| i).collect();
+                let base = &mut app.piano.band_base;
+                if base.as_mut().is_some_and(|(_, held)| held.stale(&now, same_notes)) {
+                    *base = None;
+                }
+                app.piano.selected = notes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, n)| base.as_ref().is_some_and(|(indexes, _)| indexes.contains(i)) || in_band(n, band))
+                    .map(|(i, _)| i)
+                    .collect();
             }
             Drag::Paint { origin, mut lo, mut hi } => {
                 // One note per note length (or grid step, when that is longer), at the pointer's pitch.
@@ -1602,8 +1989,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // (While the grid has the keyboard, deleting is its command's, by whatever key that is bound to.)
         if !resp.has_focus() && (pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace)) {
             let group = std::mem::take(&mut app.piano.selected);
-            if !group.is_empty() {
-                app.exec("note.removeMany", json!({"channel": channel, "indexes": group}));
+            if !group.is_empty() && app.exec("note.removeMany", json!({"channel": channel, "indexes": &group})).is_some() {
+                // Properties a click asked for in this frame follows its notes by place: the
+                // removed ones are gone (an identical note moved into a removed one's place is not
+                // it), and those after them move down.
+                if let Some(Pick::Props(Some(asked))) = &mut pick
+                    && (asked.channel, asked.pattern) == (ch.id, pattern)
+                {
+                    asked.notes.retain(|(i, _)| !group.contains(i));
+                    for (i, _) in &mut asked.notes {
+                        *i -= group.iter().filter(|&&g| g < *i).count();
+                    }
+                }
             }
         }
         let on_grid = || json!({"grid": tool_grid});
@@ -1612,9 +2009,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let moves = nudges
             .into_iter()
             .flat_map(|(modifiers, by)| [(modifiers, Key::ArrowLeft, json!({"dstart": -by})), (modifiers, Key::ArrowRight, json!({"dstart": by}))]);
-        let keyed = TRANSPOSE
+        // Ctrl+Shift rotates a grid step round the pattern, as on the grid with the keyboard. Tried
+        // first: plain Ctrl's keys would take it too.
+        let keyed = ROTATE
             .into_iter()
-            .map(|(modifiers, key, semitones, ..)| (modifiers, key, Pick::Run("note.transpose", json!({"semitones": semitones}))))
+            .map(|(key, way)| (Modifiers::COMMAND | Modifiers::SHIFT, key, Pick::Rotate(way * i64::from(tool_grid))))
+            .chain(TRANSPOSE.into_iter().map(|(modifiers, key, semitones, ..)| (modifiers, key, Pick::Run("note.transpose", json!({"semitones": semitones})))))
             .chain(moves.map(|(modifiers, key, by)| (modifiers, key, Pick::Run("note.edit", by))))
             .chain([
                 (Modifiers::COMMAND, Key::A, Pick::SelectAll),
@@ -1626,7 +2026,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 (Modifiers::ALT, Key::W, Pick::Dialog("claw")),
                 (Modifiers::ALT, Key::F, Pick::Dialog("flam")),
             ]);
-        for (modifiers, key, picked) in keyed {
+        let arrow = |key: &Key| matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
+        for (modifiers, key, picked) in keyed.filter(|(_, key, _)| !(stretch_keys && arrow(key))) {
             if pressed(modifiers, key) {
                 pick = Some(picked);
             }
@@ -1641,7 +2042,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // project is now, after the keys of this frame (the grid's, and Delete over the roll above),
     // and all of them: a note that took a deleted one's place shifts the indexes even when it is
     // the same.
-    if let Some(Drag::Resize { index, press_origin, within }) = app.piano.drag {
+    if let Some(Drag::Resize { index, press_tick, within }) = app.piano.drag {
         let session = &app.session;
         let (id, list) = &app.piano.resize_list;
         let live =
@@ -1659,14 +2060,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 app.piano.resize_dropped = true;
             }
             Some(pos) => {
-                let moved = nearest_on(pos.x, step) != nearest_on(press_origin.x, step);
+                let moved = nearest_on(pos.x, step) != nearest_tick(press_tick, step);
                 let lengths = if moved {
                     resized(&app.piano.resizing, index, nearest_on(pos.x, step), step).1
                 } else {
                     app.piano.resizing.iter().map(|(j, n)| (*j, n.len)).collect()
                 };
+                // Only the notes in sight are drawn: a large selection reaches far off the grid.
                 for ((j, n), (_, len)) in app.piano.resizing.iter().zip(&lengths) {
-                    preview(&g, note_rect(&Note { len: *len, ..n.clone() }), color);
+                    let shown = Note { len: *len, ..n.clone() };
+                    if !in_sight(&shown) {
+                        continue;
+                    }
+                    preview(&g, note_rect(&shown), color);
                     if *j == index {
                         let (x, top) = (x_of(n.start.saturating_add(*len) as f32), y_of(f32::from(n.key)));
                         g.line_segment([pos2(x, top), pos2(x, top + key_h)], Stroke::new(2.0, color));
@@ -1690,6 +2096,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let held =
         resp.dragged() || matches!(app.piano.drag, Some(Drag::Resize { .. })) && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     if resp.drag_stopped() || !held {
+        app.piano.band_base = None;
         app.piano.drag = None;
     }
     // Pair each slice with its own primary release. Resolve its indexes after this frame's
@@ -1735,19 +2142,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let session = &app.session;
         let live = session.project.patterns.get(pattern).and_then(|p| p.notes.get(&ch.id)).filter(|_| (session.channel, session.pattern) == (channel, pattern));
         let press = live.and_then(|list| edge_press_at(at, modifiers, list, &app.piano));
-        app.piano.resize_dropped = false;
+        // Escape during it, or a window without the keyboard, lets go of it as of any resize,
+        // and of the rest of it while it is still held.
+        let lost = escaped_new || !focused;
+        app.piano.resize_dropped = press.is_some() && lost && after.is_none();
         match (press, after) {
-            // Escape during it, or a window without the keyboard, lets go of it as of any resize.
-            (Some(_), Some(_)) if escaped_new || !ui.input(|i| i.focused) => {}
+            (Some(_), Some(_)) if lost => {}
             (Some(press), Some((to, up))) => {
                 let step = snap_with(up.alt);
-                let held: Vec<(usize, Note)> = press.group.iter().filter_map(|&j| Some((j, press.notes.1.get(j)?.clone()))).collect();
-                app.piano.selected = press.selected;
-                if nearest_on(to.x, step) != nearest_on(press.at.x, step) {
+                let crossed = nearest_on(to.x, step) != nearest_tick(press.tick, step);
+                if crossed && !press.ctrl {
+                    let held: Vec<(usize, Note)> = press.group.iter().filter_map(|&j| Some((j, press.notes.1.get(j)?.clone()))).collect();
+                    app.piano.selected = press.selected;
                     commit_resize(app, channel, &held, press.index, nearest_on(to.x, step), step);
+                } else if settle(&mut app.piano, press, to, up) {
+                    // A selection box or a click, as one held over frames makes.
+                    pick = Some(Pick::Props(Some(asked_about(app, pattern, ch.id))));
                 }
             }
-            (press, _) => app.piano.edge_press = press.filter(|_| down),
+            (press, _) => app.piano.edge_press = press.filter(|_| down && !lost),
         }
     }
     if !matches!(app.piano.drag, Some(Drag::Resize { .. })) {
@@ -1777,14 +2190,68 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     });
     app.piano.lane = shown.unwrap_or(kind);
-    let resp = widgets::hit(app, ui, "piano.lane", lane, Sense::click_and_drag(), &format!("{label}: drag a note's handle up or down"));
+    let resp = widgets::hit(
+        app,
+        ui,
+        "piano.lane",
+        lane,
+        Sense::click_and_drag(),
+        &format!("{label}: drag a note's handle up or down, Shift+drag across notes to give them all one value"),
+    );
+    // The lane's value at height `y`. Near the centre line, pan and pitch settle on it.
+    let frac_at = |y: f32| {
+        let frac = ((lane.bottom() - y) / (lane.height() - 6.0)).clamp(0.0, 1.0);
+        if kind.bipolar() && (frac - 0.5).abs() < 0.05 { 0.5 } else { frac }
+    };
+    // Pressed with Shift, a drag sweeps: every note whose handle its path crosses, up to where it
+    // is let go, takes the value where the press landed, all in one undo step.
+    for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]) {
+        app.piano.lane_shift = press.modifiers.shift;
+        if press.modifiers.shift {
+            app.gesture += 1;
+            app.piano.lane_level = frac_at(press.at.y);
+            let key = app.drag_key(name);
+            app.piano.lane_sweep.press(ui, press, key);
+        }
+    }
+    // A sweep's release is no click: only the click `take` tells of edits a single note.
+    let (all_swept, click_at, _) = app.piano.lane_sweep.take(ui, &resp);
+    let clicked = click_at.is_some();
+    // The stretch of `a`..`b` the pointer spent in the lane's height, as the span of x it covered there.
+    let in_lane = |&(a, b): &(Pos2, Pos2)| {
+        let dy = b.y - a.y;
+        let (from, to) = if dy == 0.0 {
+            if !lane.y_range().contains(a.y) {
+                return None;
+            }
+            (0.0, 1.0)
+        } else {
+            let (top, bottom) = ((lane.top() - a.y) / dy, (lane.bottom() - a.y) / dy);
+            (top.min(bottom).max(0.0), top.max(bottom).min(1.0))
+        };
+        let x = |t: f32| a.x + (b.x - a.x) * t;
+        (from <= to).then(|| x(from).min(x(to))..=x(from).max(x(to)))
+    };
+    for swept in all_swept {
+        // Only stems the lane shows, crossed while the pointer was in it: none scrolled behind the
+        // keyboard, none passed over in the grid above.
+        let spans: Vec<_> = swept.path.iter().filter_map(in_lane).collect();
+        let crossed = |n: &Note| {
+            let x = x_of(n.start as f32);
+            lane.x_range().contains(x) && spans.iter().any(|span| span.contains(&x))
+        };
+        let indexes: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| crossed(n)).map(|(i, _)| i).collect();
+        if !indexes.is_empty() {
+            app.exec("note.props", json!({"channel": channel, "indexes": indexes, name: kind.level(app.piano.lane_level), "drag": swept.key}));
+        }
+    }
     // The note a press edits is picked as it lands and kept for the drag. The notes of a chord
     // share a start: of those, the selected one, else the one whose handle is nearest the pointer.
     // It is picked where the pointer went down, however far it has moved by the time the drag is
-    // known; where the pointer is now sets the value.
-    let pressed = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
+    // known; where the pointer is now sets the value. A drag pressed with Shift is a sweep instead.
+    let pressed = resp.interact_pointer_pos().filter(|_| clicked || resp.dragged() && !app.piano.lane_shift);
     let origin = ui.input(|i| i.pointer.press_origin());
-    if let Some(pos) = pressed.filter(|_| resp.clicked() || resp.drag_started() || app.piano.lane_note.is_none()).map(|now| origin.unwrap_or(now)) {
+    if let Some(pos) = pressed.filter(|_| clicked || resp.drag_started() || app.piano.lane_note.is_none()).map(|now| origin.unwrap_or(now)) {
         let near = |n: &Note| (x_of(n.start as f32) - pos.x).abs();
         let closest = notes.iter().map(near).filter(|d| *d < 10.0).min_by(f32::total_cmp);
         let selected = &app.piano.selected;
@@ -1802,9 +2269,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(pos) = pressed
         && let Some(i) = app.piano.lane_note.filter(|i| *i < notes.len())
     {
-        let frac = ((lane.bottom() - pos.y) / (lane.height() - 6.0)).clamp(0.0, 1.0);
-        // Near the centre line, pan and pitch settle on it.
-        let (command, mut params) = kind.set(i, if kind.bipolar() && (frac - 0.5).abs() < 0.05 { 0.5 } else { frac });
+        let (command, mut params) = kind.set(i, frac_at(pos.y));
         params["channel"] = json!(channel);
         // One undo step per drag.
         params["drag"] = json!(app.drag_key(name));
@@ -1816,6 +2281,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     match pick {
         Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
+        Some(Pick::Rotate(by)) => app.rotate_notes(by),
         Some(Pick::Time(command, params)) => {
             if app.exec(command, params).and_then(|result| result["removed"].as_u64()).unwrap_or(0) > 0 {
                 app.piano.selected.clear();
@@ -1824,7 +2290,36 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
         Some(Pick::ExportMidi) => crate::export::piano_score(app),
-        Some(Pick::Props) => open_props(app, notes),
+        // The notes as this frame left them: a resize let go in it has changed their lengths.
+        Some(Pick::Props(None)) => {
+            let live = channel_notes(&app.session.project, pattern, ch.id).cloned().unwrap_or_default();
+            open_props(app, ch.id, pattern, &live);
+        }
+        // A click that asked about notes has them, in its channel, for the dialog to act on,
+        // whatever a click after it in the frame did: a Draw click clears the selection, a click on
+        // a ghost selects the ghost's channel. Those of them still in their places (a note drawn
+        // since is added after them); with none left (Delete took them), nothing is asked about, as
+        // the dialog's Apply would act on every note.
+        Some(Pick::Props(Some(asked))) => {
+            let session = &app.session;
+            let place = session.project.channels.iter().position(|c| c.id == asked.channel).filter(|_| session.pattern == asked.pattern);
+            let live = channel_notes(&session.project, asked.pattern, asked.channel).cloned().unwrap_or_default();
+            let kept: Vec<usize> = asked.notes.into_iter().filter(|(i, n)| live.get(*i) == Some(n)).map(|(i, _)| i).collect();
+            if let Some(place) = place.filter(|_| !kept.is_empty()) {
+                if app.session.channel != place {
+                    app.exec("channel.select", json!({"channel": place}));
+                }
+                app.piano.select(kept, &app.session.project);
+                open_props(app, asked.channel, asked.pattern, &live);
+                // A press made after the click in its frame and still held is given up, as Escape
+                // gives up a resize: dragged on, it would move the selection Properties acts on.
+                if down {
+                    (app.piano.edge_press, app.piano.drag, app.piano.band_base, app.piano.resize_dropped) = (None, None, None, true);
+                    app.piano.resizing.clear();
+                    app.piano.resize_list = (0, Vec::new());
+                }
+            }
+        }
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
         Some(Pick::Stacked) => app.piano.selected = app.exec("note.stacked", json!({})).map(|found| indexes_of(&found)).unwrap_or_default(),
@@ -1836,13 +2331,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
         // Ctrl+scroll zooms in time; with Alt as well, the height of the key rows.
         if zoom != 1.0 && alt {
-            app.session.view.piano.key_height = (key_h * zoom).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+            app.session.view.piano.keyboard_range = None;
+            app.session.view.piano.key_height = (free_h * zoom).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
         } else if zoom != 1.0 {
             app.piano.px_per_tick = (app.piano.px_per_tick * zoom).clamp(0.05, 8.0);
         }
         let view = &mut app.piano;
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
-        view.top_key = top_row(view.top_key + delta.y / key_h);
+        if delta.y != 0.0 {
+            app.session.view.piano.keyboard_range = None;
+        }
+        if app.session.view.piano.keyboard_range.is_none() {
+            view.top_key = top_row(view.top_key + delta.y / free_h);
+        }
     }
 }
 
@@ -1854,6 +2355,45 @@ mod tests {
     use loopcraft_engine::{Session, View};
 
     use super::*;
+
+    #[test]
+    fn a_preview_and_a_snapped_midi_key_release_independently() {
+        use loopcraft_engine::pianoroll::InputSource;
+        for midi_first in [false, true] {
+            let mut app = LoopcraftApp::new(Session::default());
+            app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
+            app.exec("channel.select", json!({"channel": 0}));
+            app.exec("piano.scale", json!({"scale": "major", "midi": true}));
+            app.exec("transport.record", json!({"on": true}));
+            app.recording = true;
+            app.transport = crate::Transport { playing: true, tick: 0.0 };
+            app.record_pass();
+            let midi = InputSource::Midi("Keys".into(), 0);
+            app.input_key(midi.clone(), 66, true, Some(0.8));
+            app.preview(Some((0, 65)), None);
+            assert_eq!(app.session.with_renderer(|r| r.voice_count()), 2);
+            for release_midi in [midi_first, !midi_first] {
+                app.transport.tick += 48.0;
+                if release_midi {
+                    app.input_key(midi.clone(), 66, false, None);
+                } else {
+                    app.preview(None, None);
+                }
+                let voices = app.session.with_renderer(|r| {
+                    let mut buffer = vec![0.0; 9600];
+                    for _ in 0..20 {
+                        r.render(&mut buffer);
+                    }
+                    r.voice_count()
+                });
+                assert_eq!(voices, usize::from(release_midi == midi_first));
+            }
+            let id = app.session.project.channels[0].id;
+            let notes = &app.session.project.patterns[0].notes[&id];
+            assert_eq!(notes.len(), 1);
+            assert_eq!((notes[0].key, notes[0].len), (65, if midi_first { 48 } else { 96 }));
+        }
+    }
 
     #[test]
     fn a_previewed_note_ends_on_its_channel_after_a_rack_move() {
@@ -1922,7 +2462,8 @@ mod tests {
     fn hold_through(h: &mut Harness<'_, LoopcraftApp>, path: &[Pos2], modifiers: Modifiers) {
         let Some((&from, rest)) = path.split_first() else { return };
         h.event(egui::Event::PointerMoved(from));
-        h.event_modifiers(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers }, modifiers);
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
         h.run_steps(2);
         for &to in rest {
             h.event(egui::Event::PointerMoved(to));
@@ -1932,7 +2473,8 @@ mod tests {
 
     /// Lets go of the held pointer at `at`.
     fn release(h: &mut Harness<'_, LoopcraftApp>, at: Pos2, modifiers: Modifiers) {
-        h.event_modifiers(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers }, modifiers);
+        h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers });
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         h.run_steps(2);
     }
 
@@ -2014,6 +2556,77 @@ mod tests {
     }
 
     #[test]
+    fn a_shift_sweep_across_the_lane_gives_the_notes_it_crosses_one_value_in_one_step() {
+        let mut h = harness();
+        for (start, vel) in [(96, 0.9), (192, 0.2), (288, 0.7), (384, 0.4)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": 60, "len": 48, "vel": vel}));
+        }
+        h.run_steps(2);
+        let vels = |h: &Harness<'_, LoopcraftApp>| {
+            let session = &h.state().session;
+            let id = session.project.channels[session.channel].id;
+            session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| n.vel).collect::<Vec<f32>>()
+        };
+        let history = h.state().session.history().0.len();
+        let (grid, lane) = (rect_of(&h, "piano.grid"), rect_of(&h, "piano.lane"));
+        let at = |tick: f32, frac: f32| pos2(grid.left() + tick, lane.bottom() - (lane.height() - 6.0) * frac);
+        let shift = Modifiers::SHIFT;
+        // Pressed at 50% between the first and second handles, with Shift held throughout.
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(shift), egui::Event::PointerMoved(at(144.0, 0.5)), button(at(144.0, 0.5), true, shift)]);
+        h.run_steps(2);
+        // Across the second handle, then drifting up before the third.
+        for to in [at(200.0, 0.5), at(250.0, 0.8)] {
+            h.event(egui::Event::PointerMoved(to));
+            h.run_steps(2);
+        }
+        // Down across the third handle and let go between the third and fourth, in one frame.
+        let end = at(336.0, 0.3);
+        h.input_mut().events.extend([egui::Event::PointerMoved(end), button(end, false, shift), egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        h.run_steps(3);
+        let swept = vels(&h);
+        assert_eq!([swept[0], swept[3]], [0.9, 0.4], "the outer notes keep theirs");
+        assert!(swept[1] == swept[2] && (swept[1] - 0.5).abs() < 0.01, "the crossed notes take the value where the sweep was pressed: {swept:?}");
+        assert_eq!(h.state().session.history().0.len(), history + 1, "one undo step");
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(vels(&h), [0.9, 0.2, 0.7, 0.4]);
+        // The pointer's only news after the press is the release, higher up across the second
+        // handle: a sweep at 50%, not a click setting the release height as well.
+        let history = h.state().session.history().0.len();
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(shift), egui::Event::PointerMoved(at(150.0, 0.5)), button(at(150.0, 0.5), true, shift)]);
+        h.run_steps(2);
+        h.input_mut().events.extend([button(at(200.0, 0.9), false, shift), egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        h.run_steps(3);
+        let swept = vels(&h);
+        assert!((swept[1] - 0.5).abs() < 0.01 && swept[0] == 0.9 && swept[2] == 0.7, "{swept:?}");
+        assert_eq!(h.state().session.history().0.len(), history + 1, "one undo step");
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(vels(&h), [0.9, 0.2, 0.7, 0.4]);
+        // Pressed in a gap, straight up into the grid and sideways there over two stems: the
+        // stems it passed above the lane keep their values.
+        let up = |tick: f32| pos2(grid.left() + tick, grid.center().y);
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(shift), egui::Event::PointerMoved(at(150.0, 0.5)), button(at(150.0, 0.5), true, shift)]);
+        h.run_steps(2);
+        for to in [up(150.0), up(250.0)] {
+            h.event(egui::Event::PointerMoved(to));
+            h.run_steps(2);
+        }
+        h.input_mut().events.extend([egui::Event::PointerMoved(up(330.0)), button(up(330.0), false, shift), egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        h.run_steps(3);
+        assert_eq!(vels(&h), [0.9, 0.2, 0.7, 0.4], "nothing crossed in the lane");
+        // Scrolled so the first stem is behind the keyboard: a sweep let go over the keys changes
+        // only the stem the lane shows.
+        h.state_mut().piano.scroll = 144.0;
+        h.run_steps(2);
+        let (from, to) = (at(100.0, 0.5), at(-100.0, 0.5));
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(shift), egui::Event::PointerMoved(from), button(from, true, shift)]);
+        h.run_steps(2);
+        h.input_mut().events.extend([egui::Event::PointerMoved(to), button(to, false, shift), egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        h.run_steps(3);
+        let swept = vels(&h);
+        assert!(swept[0] == 0.9 && (swept[1] - 0.5).abs() < 0.01, "{swept:?}");
+    }
+
+    #[test]
     fn a_slice_dragged_across_a_chord_cuts_every_note_of_the_pitches_it_spans_in_one_step() {
         let mut h = harness();
         // A chord, a note in its range that ends on the cut, and one above it.
@@ -2086,6 +2699,60 @@ mod tests {
     }
 
     #[test]
+    fn input_scale_menu_snaps_midi_but_keeps_the_typing_pitch() {
+        let mut h = harness();
+        let midi = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        h.state_mut().settings.attach_midi(Box::new(crate::tests::Queued(midi.clone())));
+        h.state_mut().session.execute("channel.add", &json!({"kind": "triple-osc"})).unwrap();
+        h.run_steps(2);
+        click(&mut h, "piano.scale.kind");
+        let at = rect_of(&h, "piano.scale.snap").center();
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(3);
+        click(&mut h, "piano.scale.snap.midi");
+        h.state_mut().exec("options.typingKeyboard", json!({"on": true}));
+        h.state_mut().exec("transport.record", json!({"on": true}));
+        h.state_mut().exec("transport.play", json!({}));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            midi.borrow_mut().push(vec![if pressed { 0x90 } else { 0x80 }, 66, 100]);
+            h.event(egui::Event::Key { key: Key::G, physical_key: Some(Key::G), pressed, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+            let mut pitches: Vec<_> = h
+                .state()
+                .session
+                .log()
+                .iter()
+                .filter(|entry| entry.command == "record.key")
+                .map(|entry| serde_json::from_str::<Value>(&entry.params).unwrap())
+                .filter(|p| p["on"] == pressed)
+                .map(|p| p["key"].as_u64().unwrap())
+                .collect();
+            pitches.sort_unstable();
+            assert_eq!(pitches, [65, 66], "audition events, pressed={pressed}");
+            if pressed {
+                h.state().session.with_renderer(|r| {
+                    assert_eq!(r.voice_count(), 2);
+                    r.render(&mut vec![0.0; 24000]);
+                });
+                click(&mut h, "piano.scale.root");
+                click(&mut h, "piano.scale.root");
+                assert_eq!(h.state().session.view.piano.root, 2);
+            }
+        }
+        let mut recorded: Vec<_> = notes(&h).into_iter().map(|(_, _, pitch)| pitch).collect();
+        recorded.sort_unstable();
+        assert_eq!(recorded, [65, 66]);
+        h.state().session.with_renderer(|r| {
+            r.render(&mut vec![0.0; 48000]);
+            assert_eq!(r.voice_count(), 0);
+        });
+    }
+
+    #[test]
     fn the_stamp_draws_a_chord_as_one_step_and_drawn_notes_snap_to_the_scale() {
         let mut h = harness();
         click(&mut h, "piano.stamp");
@@ -2131,6 +2798,70 @@ mod tests {
         assert_eq!(h.state().session.view.piano.snap, None);
         click_cell(&mut h, 900.0, 67, Modifiers::NONE);
         assert_eq!(notes(&h).last().map(|n| n.0), Some(864));
+    }
+
+    #[test]
+    fn ctrl_shift_arrows_rotate_the_notes_a_snap_step_round_the_bar() {
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        let add = |h: &mut Harness<'_, LoopcraftApp>, starts: &[u32]| {
+            h.state_mut().exec("note.removeMany", json!({}));
+            for (i, start) in starts.iter().enumerate() {
+                h.state_mut().exec("note.add", json!({"start": start, "key": 60 + 4 * i, "len": 48}));
+            }
+            h.state_mut().piano.selected.clear();
+            h.run_steps(2);
+        };
+        let mut h = harness();
+        // A half beat of its own in 4/4: 48 ticks, last in the picker so the others keep their ids.
+        for (item, snap) in [("piano.snap.3", Snap::Beat), ("piano.snap.6", Snap::HalfBeat)] {
+            click(&mut h, "piano.snap");
+            click(&mut h, item);
+            assert_eq!(h.state().session.view.piano.snap, Some(snap));
+        }
+        add(&mut h, &[0, 336]);
+        press(&mut h, both, Key::ArrowRight);
+        assert_eq!(notes(&h), [(48, 48, 60), (0, 48, 64)], "the last half beat comes round to the first");
+        press(&mut h, both, Key::ArrowLeft);
+        assert_eq!(notes(&h), [(0, 48, 60), (336, 48, 64)]);
+        assert_eq!(h.state().session.history().0.last(), Some(&"Rotate notes"));
+        // An automatic two-bar length that the first rotation shortens: the second goes round two bars still.
+        add(&mut h, &[0, 720]);
+        press(&mut h, both, Key::ArrowRight);
+        assert_eq!(notes(&h), [(48, 48, 60), (0, 48, 64)]);
+        press(&mut h, both, Key::ArrowLeft);
+        assert_eq!(notes(&h), [(0, 48, 60), (720, 48, 64)]);
+        // Other notes go round the length as it is now: a long note taken to the last half beat
+        // makes the pattern two bars, and the next note selected goes on into the second.
+        add(&mut h, &[336]);
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 72, "len": 96}));
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![1];
+        press(&mut h, both, Key::ArrowLeft);
+        assert_eq!((notes(&h), h.state().session.project.pattern_len(0)), (vec![(336, 48, 60), (336, 96, 72)], 768));
+        h.state_mut().piano.selected = vec![0];
+        press(&mut h, both, Key::ArrowRight);
+        assert_eq!(notes(&h), [(384, 48, 60), (336, 96, 72)]);
+        press(&mut h, both, Key::ArrowLeft);
+        assert_eq!(notes(&h), [(336, 48, 60), (336, 96, 72)], "the same notes back the same way");
+        // A note the time selection gave stays the target once it has come round out of it.
+        add(&mut h, &[0, 336]);
+        h.state_mut().session.view.piano.range = Some((336, 384));
+        press(&mut h, both, Key::ArrowRight);
+        assert_eq!((notes(&h), h.state().piano.selected.clone()), (vec![(0, 48, 60), (0, 48, 64)], vec![1]));
+        press(&mut h, both, Key::ArrowLeft);
+        assert_eq!(notes(&h), [(0, 48, 60), (336, 48, 64)], "the note outside the range is untouched");
+        h.state_mut().session.view.piano.range = None;
+        // With the keyboard on the grid the same keys rotate, once; plain Ctrl still moves the cursor a bar.
+        add(&mut h, &[0, 336]);
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
+        h.run_steps(1);
+        press(&mut h, both, Key::ArrowRight);
+        assert_eq!(notes(&h), [(48, 48, 60), (0, 48, 64)]);
+        press(&mut h, both, Key::ArrowLeft);
+        assert_eq!(notes(&h), [(0, 48, 60), (336, 48, 64)]);
+        let cursor = h.state().piano.cursor.0;
+        press(&mut h, Modifiers::COMMAND, Key::ArrowRight);
+        assert_eq!((h.state().piano.cursor.0, notes(&h)), (cursor + 384, vec![(0, 48, 60), (336, 48, 64)]));
     }
 
     #[test]
@@ -2196,6 +2927,249 @@ mod tests {
         h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
         h.run_steps(1);
         assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
+    }
+
+    /// Feeds `events` one a frame, as slow hands make them, or as one batch of input, which
+    /// [`LoopcraftApp::pace_input`] hands over a click a frame; then lets the frames after run.
+    fn feed(h: &mut Harness<'_, LoopcraftApp>, events: Vec<egui::Event>, batched: bool) {
+        if batched {
+            batch_with(h, events, |_| {});
+            return;
+        }
+        for event in events {
+            h.event(event);
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+    }
+
+    /// An Alt+click at `at`: pressed and let go with Alt held.
+    fn alt_click(at: Pos2) -> Vec<egui::Event> {
+        let alt = Modifiers::ALT;
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::ModifiersChanged(alt),
+            button(at, true, alt),
+            button(at, false, alt),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+        ]
+    }
+
+    /// A press at the first point of `path`, moved through the rest and let go at its end.
+    fn drag_events(path: &[Pos2]) -> Vec<egui::Event> {
+        let (Some(&from), Some(&to)) = (path.first(), path.last()) else { return Vec::new() };
+        let moves = path.iter().skip(1).map(|&at| egui::Event::PointerMoved(at));
+        [egui::Event::PointerMoved(from), button(from, true, Modifiers::NONE)].into_iter().chain(moves).chain([button(to, false, Modifiers::NONE)]).collect()
+    }
+
+    #[test]
+    fn properties_writes_nothing_onto_another_note_resized_while_it_is_open() {
+        for batched in [false, true] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+            h.run_steps(2);
+            // Alt+click the first note for its properties, then drag the second note's end across
+            // grid lines, which selects that note.
+            let mut events = alt_click(cell(&h, 40.0, 60));
+            events.extend(drag_events(&[cell(&h, 285.0, 64), cell(&h, 360.0, 64), cell(&h, 430.0, 64)]));
+            feed(&mut h, events, batched);
+            let resized = notes(&h);
+            assert_eq!((resized[0], resized[1].0), ((0, 96, 60), 192), "the second note is resized (batched: {batched}): {resized:?}");
+            assert!(resized[1].1 > 96 && h.state().piano.selected == [1], "and selected (batched: {batched}): {resized:?}");
+            let vels = vels_of(&h, 0);
+            // Where it stayed open, its Apply wrote the first note's values onto the second.
+            if props_dialog(&h).is_some() {
+                apply_velocity(&mut h, 0.25);
+            }
+            assert_eq!((notes(&h), vels_of(&h, 0)), (resized, vels), "no note changes (batched: {batched})");
+            assert_eq!(props_dialog(&h), None, "Properties closes: its row changed (batched: {batched})");
+            assert!(h.state().status.contains("closed"), "and says why (batched: {batched}): {}", h.state().status);
+        }
+    }
+
+    #[test]
+    fn properties_closes_once_a_rack_fill_replaces_its_note() {
+        // Properties on the first note, then Fill each 4 steps: over the first four rack steps,
+        // the four notes go and four come, the first just like it; over a row filled each 4 steps
+        // already, they go and come back just as they were, which leaves the project as it was.
+        for filled in [false, true] {
+            let mut h = harness();
+            if filled {
+                h.state_mut().exec("channel.fillSteps", json!({"every": 4}));
+            } else {
+                for step in 0..4 {
+                    h.state_mut().exec("channel.step", json!({"step": step, "on": true}));
+                }
+            }
+            h.run_steps(2);
+            let events = alt_click(cell(&h, 10.0, 60));
+            feed(&mut h, events, false);
+            assert_eq!(props_dialog(&h).map(|d| d.0), Some(PROPS.to_string()), "the first note's properties (filled: {filled})");
+            h.state_mut().exec("channel.fillSteps", json!({"every": 4}));
+            h.run_steps(2);
+            let refilled = notes(&h);
+            assert_eq!(refilled.iter().map(|n| n.0).collect::<Vec<_>>(), [0, 96, 192, 288], "filled each 4 steps (filled: {filled})");
+            let vels = vels_of(&h, 0);
+            if props_dialog(&h).is_some() {
+                apply_velocity(&mut h, 0.25);
+            }
+            assert_eq!((notes(&h), vels_of(&h, 0)), (refilled, vels), "the new notes keep their values (filled: {filled})");
+            assert_eq!(props_dialog(&h), None, "Properties closes (filled: {filled})");
+            assert!(h.state().status.contains("closed"), "and says why (filled: {filled}): {}", h.state().status);
+        }
+    }
+
+    #[test]
+    fn properties_applies_to_its_note_on_its_channel_after_another_channel_is_selected() {
+        // Another channel selected from the rack (as its command), or by a click on one of its
+        // ghost notes: by hand, or in the batch of input the Alt+click came in.
+        for (ghost, batched) in [(false, false), (true, false), (true, true)] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            for (start, key) in [(192, 64), (384, 67)] {
+                h.state_mut().exec("note.add", json!({"channel": 2, "start": start, "key": key, "len": 48}));
+            }
+            h.run_steps(2);
+            let mut events = alt_click(cell(&h, 40.0, 60));
+            if ghost {
+                click(&mut h, "piano.ghosts.lock");
+                let at = cell(&h, 210.0, 64);
+                events.extend([egui::Event::PointerMoved(at), button(at, true, Modifiers::NONE), button(at, false, Modifiers::NONE)]);
+            }
+            feed(&mut h, events, batched);
+            if !ghost {
+                h.state_mut().exec("channel.select", json!({"channel": 2}));
+                h.run_steps(2);
+            }
+            let case = format!("ghost: {ghost}, batched: {batched}");
+            assert_eq!(h.state().session.channel, 2, "the other channel is selected ({case})");
+            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "the first note's properties stay open ({case})");
+            let theirs = notes(&h);
+            apply_velocity(&mut h, 0.25);
+            assert_eq!(notes(&h), theirs, "the other channel's notes keep their places ({case})");
+            assert!(vels_of(&h, 2).iter().all(|&v| v != 0.25), "and their velocities ({case})");
+            assert_eq!(vels_of(&h, 0), [0.25], "Apply edits the Alt-clicked note, on its channel ({case})");
+        }
+    }
+
+    #[test]
+    fn properties_closes_once_its_note_is_resized_or_deleted() {
+        let key = |pressed| egui::Event::Key { key: Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        for (delete, batched) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+            h.run_steps(2);
+            // Alt+click the first note, then drag its own end across grid lines, or press Delete
+            // (which takes the selection the Alt+click made) with the pointer on the grid.
+            let mut events = alt_click(cell(&h, 40.0, 60));
+            if delete {
+                events.extend([egui::Event::PointerMoved(cell(&h, 20.0, 82)), key(true), key(false)]);
+            } else {
+                events.extend(drag_events(&[cell(&h, 93.0, 60), cell(&h, 120.0, 60), cell(&h, 141.0, 60)]));
+            }
+            feed(&mut h, events, batched);
+            let case = format!("delete: {delete}, batched: {batched}");
+            let left = notes(&h);
+            if delete {
+                assert_eq!(left, [(192, 96, 64)], "the Alt-clicked note is deleted ({case})");
+            } else {
+                assert!(left[0].1 > 96 && left[1] == (192, 96, 64), "the Alt-clicked note is resized ({case}): {left:?}");
+            }
+            assert_eq!(props_dialog(&h), None, "Properties closes: its Apply would write the old values onto other notes ({case})");
+            assert!(h.state().status.contains("closed"), "and says why ({case}): {}", h.state().status);
+            assert_eq!(notes(&h), left, "nothing else changes ({case})");
+        }
+    }
+
+    #[test]
+    fn properties_closes_once_a_note_alike_may_have_taken_its_place() {
+        let key = |key, pressed, modifiers| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        // Two notes alike, stacked. Properties opens on the first (selected, from the tools menu),
+        // which is then deleted with Delete, and the other slides into its place. Or the first is
+        // deleted before Properties opens on the other, and Ctrl+Z brings the first back into its
+        // place. Either way the note in its place is not the one it was opened on.
+        for (undo, batched) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut h = harness();
+            for _ in 0..2 {
+                h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            }
+            if undo {
+                h.state_mut().exec("note.remove", json!({"index": 0}));
+            }
+            h.run_steps(2);
+            h.state_mut().piano.selected = vec![0];
+            h.run_steps(1);
+            click(&mut h, "piano.tools");
+            click_tool(&mut h, "Properties… (Alt+click a note)");
+            let case = format!("undo: {undo}, batched: {batched}");
+            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "its properties ({case})");
+            let events = if undo {
+                let ctrl = Modifiers::COMMAND;
+                vec![egui::Event::ModifiersChanged(ctrl), key(Key::Z, true, ctrl), key(Key::Z, false, ctrl), egui::Event::ModifiersChanged(Modifiers::NONE)]
+            } else {
+                vec![egui::Event::PointerMoved(cell(&h, 20.0, 82)), key(Key::Delete, true, Modifiers::NONE), key(Key::Delete, false, Modifiers::NONE)]
+            };
+            feed(&mut h, events, batched);
+            let left = notes(&h);
+            assert_eq!(left, if undo { vec![(0, 96, 60); 2] } else { vec![(0, 96, 60)] }, "the note is deleted or back ({case})");
+            let vels = vels_of(&h, 0);
+            // Where it stayed open, its Apply wrote onto the note in its place.
+            if props_dialog(&h).is_some() {
+                apply_velocity(&mut h, 0.25);
+            }
+            assert_eq!(vels_of(&h, 0), vels, "every note keeps its values ({case})");
+            assert_eq!(props_dialog(&h), None, "Properties closes ({case})");
+            assert!(h.state().status.contains("closed"), "and says why ({case}): {}", h.state().status);
+        }
+    }
+
+    #[test]
+    fn properties_closes_once_its_pattern_is_deleted_and_a_clone_takes_its_place() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        let events = alt_click(cell(&h, 40.0, 60));
+        feed(&mut h, events, false);
+        assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "its properties");
+        // The pattern cloned (the clone after it, and in hand), then the pattern deleted, from the
+        // Patterns menu: the clone, and its note alike, take its place.
+        h.state_mut().exec("pattern.clone", json!({}));
+        h.run_steps(1);
+        let said = h.state().status.clone();
+        h.state_mut().exec("pattern.remove", json!({"pattern": 0}));
+        h.run_steps(2);
+        assert_eq!((h.state().session.project.patterns.len(), notes(&h)), (1, vec![(0, 96, 60)]), "the clone is the pattern now");
+        let vels = vels_of(&h, 0);
+        if props_dialog(&h).is_some() {
+            apply_velocity(&mut h, 0.25);
+        }
+        assert_eq!(vels_of(&h, 0), vels, "the clone's note keeps its values");
+        assert_eq!(props_dialog(&h), None, "Properties closes");
+        assert!(said.contains("closed"), "and says why, once the clone is made: {said}");
+    }
+
+    #[test]
+    fn properties_of_several_notes_applies_to_those_after_the_selection_changes() {
+        let mut h = harness();
+        for start in [0, 96, 192] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": 60, "len": 48}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.run_steps(1);
+        click(&mut h, "piano.tools");
+        click_tool(&mut h, "Properties… (Alt+click a note)");
+        assert_eq!(props_dialog(&h).map(|d| d.0).as_deref(), Some(PROPS_MANY), "the selection's properties");
+        assert_eq!(h.state().piano.selected, [0, 1], "opened on the two notes");
+        // Another note selected while the dialog is open; then a change by a step, applied.
+        h.state_mut().piano.selected = vec![2];
+        h.run_steps(1);
+        click(&mut h, "piano.dialog.start.more");
+        click(&mut h, "piano.dialog.go");
+        assert_eq!(h.state().session.view.piano.dialog, None, "applied: {}", h.state().status);
+        assert_eq!(notes(&h).iter().map(|n| n.0).collect::<Vec<_>>(), [6, 102, 192], "the notes it was opened on move, the one selected since stays");
     }
 
     /// A drag with `button` from `from` to `to` in `steps` movements, a frame for each.
@@ -2763,6 +3737,43 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_repeats_the_notes_at_the_width_of_the_ruler_selection() {
+        let mut h = harness();
+        for start in [480, 528] {
+            h.state_mut().exec("note.add", json!({"start": start, "len": 24, "key": 60}));
+        }
+        // With nothing selected, both notes repeat even though the ruler range is empty of notes.
+        h.state_mut().session.view.piano.range = Some((0, 384));
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[2..], [(864, 24, 60), (912, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [2, 3]);
+        // Repeat again with just the new copies selected.
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[4..], [(1248, 24, 60), (1296, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [4, 5]);
+        // No time selection: the notes' own span, on the step grid.
+        h.state_mut().session.view.piano.range = None;
+        h.state_mut().piano.selected = vec![0, 1];
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[6..], [(552, 24, 60), (600, 24, 60)]);
+        // Behind the playlist tab, Ctrl+D ignores the hidden ruler and keeps the phrase span.
+        h.state_mut().session.view.piano.range = Some((0, 384));
+        h.state_mut().show_window(crate::Panel::Playlist);
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run_steps(3);
+        assert_eq!(notes(&h)[8..], [(552, 24, 60), (600, 24, 60)]);
+        // Back in sight, Ctrl+D repeats at the ruler's width again.
+        h.state_mut().show_window(crate::Panel::PianoRoll);
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run_steps(3);
+        assert_eq!(notes(&h)[10..], [(864, 24, 60), (912, 24, 60)]);
+    }
+
+    #[test]
     fn deleting_space_clears_selection_when_a_note_takes_a_removed_index() {
         let mut h = harness();
         for start in [96, 192] {
@@ -2988,6 +3999,74 @@ mod tests {
     }
 
     #[test]
+    fn fitting_a_keyboard_keeps_the_end_keys_aligned_with_their_notes() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::NodeT;
+        let mut h = harness();
+        for (start, key) in [(0, 82), (96, 108), (192, 21)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0];
+        let original = notes(&h);
+        let before = (h.state().piano.top_key, h.state().session.view.piano.key_height);
+        let open = |h: &mut Harness<'_, LoopcraftApp>| {
+            click(h, "piano.view");
+            click(h, "piano.view.keyboard");
+            let rows = h.query_all_by_role(Role::MenuItemRadio);
+            assert_eq!(rows.filter(|n| n.accesskit_node().toggled() == Some(Toggled::True)).count(), 1);
+        };
+        open(&mut h);
+        assert_eq!(h.get_by_label("Free scrolling").accesskit_node().toggled(), Some(Toggled::True));
+        let label = format!("61 keys ({}–{})", key_name(36), key_name(96));
+        h.get_by_role_and_label(Role::MenuItemRadio, &label).focus();
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().session.inspect()["view"]["piano"]["keyboard_range"], json!([36, 96]));
+        open(&mut h);
+        assert_eq!(h.get_by_label(&label).accesskit_node().toggled(), Some(Toggled::True));
+        click(&mut h, "piano.view.keyboard.88");
+        h.set_size(vec2(1024.0, 600.0));
+        h.run_steps(3);
+        let grid = rect_of(&h, "piano.grid");
+        let half_row = grid.height() / 88.0 / 2.0;
+        for (id, pitch, y) in [("piano.note1", 108, grid.top() + half_row), ("piano.note2", 21, grid.bottom() - half_row)] {
+            assert!(rect_of(&h, id).y_range().contains(y));
+            let at = pos2(rect_of(&h, "piano.keys").center().x, y);
+            hold_through(&mut h, &[at], Modifiers::NONE);
+            assert_eq!(h.state().piano.previewing.map(|(_, key)| key), Some(pitch));
+            release(&mut h, at, Modifiers::NONE);
+        }
+        open(&mut h);
+        click(&mut h, "piano.view.keyboard.free");
+        assert!(h.state().session.inspect()["view"]["piano"]["keyboard_range"].is_null());
+        assert!(rect_of(&h, "piano.note0").contains(cell(&h, 24.0, 82)));
+        assert_eq!((h.state().piano.top_key, h.state().session.view.piano.key_height), before);
+        assert_eq!(notes(&h), original);
+        assert_eq!(h.state().piano.selected, [0]);
+
+        // A box dragged into the lane must not pick up the next, hidden key.
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 20, "len": 48}));
+        open(&mut h);
+        click(&mut h, "piano.view.keyboard.88");
+        let last = rect_of(&h, "piano.note2");
+        let path = [last.left_top() - vec2(6.0, 5.0), last.right_bottom() + vec2(6.0, 14.0)];
+        drag_through(&mut h, &path, Modifiers::COMMAND);
+        assert_eq!(h.state().piano.selected, [2]);
+        press(&mut h, Modifiers::NONE, Key::Delete);
+        assert_eq!(notes(&h), [(0, 48, 82), (96, 48, 108), (192, 48, 20)]);
+
+        // D major: the B below the lowest C is hidden, so snap up to C sharp.
+        open(&mut h);
+        click(&mut h, "piano.view.keyboard.25");
+        h.state_mut().exec("piano.scale", json!({"root": 2, "scale": "major", "draw": true}));
+        let grid = rect_of(&h, "piano.grid");
+        click_at(&mut h, pos2(grid.left() + 300.0, grid.bottom() - grid.height() / 50.0), Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.2), Some(49));
+    }
+
+    #[test]
     fn ghost_notes_are_grabbed_only_when_unlocked_and_the_strip_switches_channel() {
         let mut h = harness();
         h.state_mut().exec("note.add", json!({"channel": 2, "start": 96, "key": 64, "len": 96}));
@@ -3011,6 +4090,76 @@ mod tests {
         click(&mut h, "piano.view");
         click(&mut h, "piano.view.fit");
         assert!(h.state().piano.px_per_tick > 2.0, "the one bar fills the grid");
+    }
+
+    #[test]
+    fn a_ctrl_shift_band_adds_to_the_selection_and_a_ctrl_band_replaces_it() {
+        let mut h = harness();
+        // A chord, a note between, and a later chord.
+        for (start, key) in [(0, 72), (0, 76), (96, 74), (192, 72), (192, 76)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(2);
+        // A band from empty space around each chord in turn, held with `modifiers` throughout.
+        let band = |h: &mut Harness<'_, LoopcraftApp>, from: f32, modifiers: Modifiers| {
+            let path = [cell(h, from, 79), cell(h, from + 70.0, 70)];
+            drag_through(h, &path, modifiers);
+        };
+        band(&mut h, 2.0, Modifiers::COMMAND);
+        assert_eq!(h.state().piano.selected, [0, 1]);
+        band(&mut h, 180.0, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(h.state().piano.selected, [0, 1, 3, 4], "the second band adds its chord");
+        // Both chords go up a semitone; the note between stays where it was.
+        assert!(h.state_mut().note_tool("note.transpose", json!({"semitones": 1})));
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 48, 73), (0, 48, 77), (96, 48, 74), (192, 48, 73), (192, 48, 77)]);
+        // Without Shift a band selects just what it covers.
+        band(&mut h, 180.0, Modifiers::COMMAND);
+        assert_eq!(h.state().piano.selected, [3, 4]);
+        h.state_mut().session.view.piano.tool = Tool::Select;
+        band(&mut h, 2.0, Modifiers::NONE);
+        assert_eq!(h.state().piano.selected, [0, 1]);
+    }
+
+    #[test]
+    fn an_additive_band_discards_indexes_after_a_note_is_removed() {
+        let mut h = harness();
+        for start in [0, 96, 192] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": 72, "len": 48}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0];
+        let path = [cell(&h, 180.0, 79), cell(&h, 250.0, 70)];
+        let modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
+        hold_through(&mut h, &path, modifiers);
+        assert_eq!(h.state().piano.selected, [0, 2]);
+        h.state_mut().exec("note.remove", json!({"index": 0}));
+        h.run_steps(2);
+        release(&mut h, path[1], modifiers);
+        assert!(h.state_mut().note_tool("note.transpose", json!({"semitones": 1})));
+        assert_eq!(notes(&h), [(96, 48, 72), (192, 48, 73)]);
+    }
+
+    #[test]
+    fn a_band_released_after_keyboard_deletion_leaves_surviving_notes_unselected() {
+        let mut h = harness();
+        for start in [0, 96, 192, 288, 384] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": 72, "len": 48}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0];
+        let path = [cell(&h, 180.0, 79), cell(&h, 250.0, 70)];
+        hold_through(&mut h, &path, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [0, 2]);
+
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.key_down(Key::Delete);
+        h.run_steps(1);
+        release(&mut h, path[1], Modifiers::NONE);
+        assert_eq!(notes(&h), [(96, 48, 72), (288, 48, 72), (384, 48, 72)]);
+        assert!(h.state().piano.selected.is_empty());
     }
 
     #[test]
@@ -3076,6 +4225,164 @@ mod tests {
         // Growing stops at the longest note there is.
         assert_eq!(resized(&[held[0].clone(), held[2].clone()], 0, u32::MAX, 24).1, [(0, MAX_TICK), (2, MAX_TICK)]);
         assert!(resized(&held, 7, 96, 24).1.is_empty(), "a note that is not held has no length");
+    }
+
+    const PHRASE: [(u32, u32, u8); 3] = [(24, 12, 60), (72, 24, 64), (192, 24, 67)];
+    /// [`PHRASE`] stretched from 96 to 168: spacing and lengths doubled, the note left out as it was.
+    const STRETCHED: [(u32, u32, u8); 3] = [(24, 24, 60), (120, 48, 64), (192, 24, 67)];
+
+    /// The notes of [`PHRASE`], the first two selected: the stretch handle sits where they end (tick 96).
+    fn phrase(h: &mut Harness<'_, LoopcraftApp>) -> Pos2 {
+        for (start, len, key) in PHRASE {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.run_steps(2);
+        let from = rect_of(h, "piano.stretch").center();
+        assert_eq!(from.x, cell(h, 96.0, 60).x, "the handle sits where the selection ends");
+        from
+    }
+
+    /// [`phrase`], with the stretch handle held and dragged to the tick `to`.
+    fn stretching_phrase(h: &mut Harness<'_, LoopcraftApp>, to: f32) {
+        let from = phrase(h);
+        hold_through(h, &[from, from + vec2(10.0, 0.0), pos2(cell(h, to, 60).x, from.y)], Modifiers::NONE);
+    }
+
+    #[test]
+    fn a_whole_stretch_in_one_frame_lands_as_one_step() {
+        let mut h = harness();
+        let from = phrase(&mut h);
+        let (steps, revision) = (h.state().session.history().0.len(), h.state().session.revision);
+        let to = pos2(cell(&h, 168.0, 60).x, from.y);
+        h.event(egui::Event::PointerMoved(from));
+        h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.event(egui::Event::PointerMoved(to));
+        h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+        assert_eq!(notes(&h), STRETCHED);
+        let session = &h.state().session;
+        assert_eq!((session.history().0.len() - steps, session.revision - revision), (1, 1), "one undo step, one update");
+    }
+
+    #[test]
+    fn the_keyboard_moves_the_phrase_end_a_grid_step_or_a_bar() {
+        let mut h = harness();
+        phrase(&mut h);
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.stretch")));
+        h.run_steps(2);
+        let steps = h.state().session.history().0.len();
+        // Three grid steps (a step is 24 ticks) take the end from 96 to 168.
+        for _ in 0..3 {
+            h.key_press(Key::ArrowRight);
+            h.run_steps(2);
+        }
+        assert_eq!(notes(&h), STRETCHED);
+        assert_eq!(h.state().session.history().0.len() - steps, 3, "a step each");
+        // With Ctrl a bar: from 168 back to the shortest the phrase may be, a grid cell. The
+        // roll's own Ctrl+Left (a move by a bar) leaves the notes alone meanwhile.
+        h.event(egui::Event::PointerMoved(cell(&h, 600.0, 70)));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowLeft);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(24, 4, 60), (40, 8, 64), (192, 24, 67)]);
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), STRETCHED, "one undo takes back one press");
+    }
+
+    fn focus_handle(h: &mut Harness<'_, LoopcraftApp>) {
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.stretch")));
+        h.run_steps(2);
+    }
+
+    /// Where the selected notes' phrase ends.
+    fn phrase_end_of(h: &Harness<'_, LoopcraftApp>) -> u32 {
+        notes(h)[..2].iter().map(|(start, len, _)| start + len).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn with_bar_snap_in_the_longest_time_signature_a_stretch_lands_by_drag_and_by_key() {
+        let mut h = harness();
+        h.state_mut().exec("pattern.timeSignature", json!({"name": "32/1"}));
+        h.state_mut().exec("piano.snap", json!({"snap": "bar"}));
+        let bar = h.state().session.project.bar_ticks();
+        assert_eq!(bar, 12_288);
+        h.state_mut().piano.px_per_tick = 0.05;
+        for (start, len, key) in PHRASE {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": len}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.run_steps(2);
+        // Dragged out to the first bar line, the phrase (24..96) is a bar long from 24.
+        let (from, left) = (rect_of(&h, "piano.stretch").center(), rect_of(&h, "piano.grid").left());
+        let steps = h.state().session.history().0.len();
+        drag_through(&mut h, &[from, from + vec2(10.0, 0.0), pos2(left + bar as f32 * 0.05, from.y)], Modifiers::NONE);
+        assert_eq!(notes(&h)[..2], [(24, 2048, 60), (8216, 4096, 64)]);
+        assert_eq!(h.state().session.history().0.len() - steps, 1);
+        // A key takes the end a bar further: the phrase is twice as long.
+        focus_handle(&mut h);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(notes(&h)[..2], [(24, 4096, 60), (16408, 8192, 64)]);
+        assert_eq!(h.state().session.history().0.len() - steps, 2);
+    }
+
+    #[test]
+    fn the_keyboard_takes_the_phrase_end_out_of_sight_and_back_with_the_handle_in_view() {
+        let mut h = harness();
+        phrase(&mut h);
+        // Playing with Auto scrolling on, the playhead stays on the first page meanwhile.
+        h.state_mut().session.record.auto_scroll = true;
+        h.state_mut().session.song_mode = false;
+        h.state_mut().exec("transport.play", json!({}));
+        focus_handle(&mut h);
+        assert!(h.state().transport.playing);
+        let steps = h.state().session.history().0.len();
+        for end in [480, 864, 1248, 1632, 2016] {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+            h.run_steps(2);
+            assert_eq!(phrase_end_of(&h), end);
+            assert!(rect_of(&h, "piano.stretch").intersects(rect_of(&h, "piano.ruler")), "the handle stays in sight");
+        }
+        assert!(h.state().piano.scroll > 0.0, "the roll followed the end");
+        for end in [1632, 1248, 864, 480, 96] {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowLeft);
+            h.run_steps(2);
+            assert_eq!(phrase_end_of(&h), end);
+        }
+        assert_eq!(h.state().session.history().0.len() - steps, 10, "a step each");
+    }
+
+    #[test]
+    fn the_stretch_handle_scales_the_selected_phrase_in_one_undo_step() {
+        let mut h = harness();
+        stretching_phrase(&mut h, 168.0);
+        let before = h.state().session.history().0.len();
+        assert_eq!(notes(&h), [(24, 12, 60), (72, 24, 64), (192, 24, 67)], "held, it only previews");
+        let at = pos2(cell(&h, 168.0, 60).x, rect_of(&h, "piano.stretch").center().y);
+        release(&mut h, at, Modifiers::NONE);
+        assert_eq!(notes(&h), [(24, 24, 60), (120, 48, 64), (192, 24, 67)], "spacing and lengths doubled; the note left out stays");
+        assert_eq!(h.state().session.history().0.len() - before, 1, "one undo step");
+        assert_eq!(h.state().piano.selected, [0, 1], "the phrase stays selected");
+        h.state_mut().exec("edit.undo", json!({}));
+        assert_eq!(notes(&h), [(24, 12, 60), (72, 24, 64), (192, 24, 67)]);
+    }
+
+    #[test]
+    fn escape_or_a_release_where_it_began_lets_go_of_a_stretch() {
+        let mut h = harness();
+        stretching_phrase(&mut h, 168.0);
+        key(&mut h, Key::Escape);
+        let at = pos2(cell(&h, 168.0, 60).x, rect_of(&h, "piano.stretch").center().y);
+        release(&mut h, at, Modifiers::NONE);
+        assert_eq!(notes(&h), [(24, 12, 60), (72, 24, 64), (192, 24, 67)]);
+        assert!(h.state().piano.stretching.is_none());
+        h.state_mut().exec("note.clear", json!({}));
+        stretching_phrase(&mut h, 96.0);
+        let at = rect_of(&h, "piano.stretch").center();
+        release(&mut h, at, Modifiers::NONE);
+        assert_eq!(notes(&h), [(24, 12, 60), (72, 24, 64), (192, 24, 67)], "let go where it began");
     }
 
     /// Two notes a bar apart, both selected (and the notes `also` after them, not), and the pointer
@@ -3502,5 +4809,703 @@ mod tests {
         let at = cell(&h, 144.0, 60);
         key_and_release(&mut h, Key::Delete, at);
         assert_eq!(notes(&h), [(384, 48, 67), (576, 48, 69)], "the notes left keep their lengths");
+    }
+
+    #[test]
+    fn a_press_on_an_edge_lets_go_when_the_window_loses_the_keyboard_before_it_resizes() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        // Held on the edge, not yet across a grid line (nor long enough to be a drag): no resize yet.
+        let from = cell(&h, 93.0, 60);
+        h.event(egui::Event::PointerMoved(from));
+        h.event(button(from, true, Modifiers::NONE));
+        h.run_steps(1);
+        assert!(h.state().piano.drag.is_none() && h.state().piano.edge_press.is_some(), "a press waiting on the edge");
+        // One frame without the keyboard.
+        h.input_mut().focused = false;
+        h.run_steps(1);
+        h.input_mut().focused = true;
+        let to = cell(&h, 192.0, 60);
+        drag_rest(&mut h, &[to]);
+        assert_eq!(notes(&h), [(0, 96, 60)], "the rest of the press resizes nothing");
+    }
+
+    #[test]
+    fn escape_or_a_lost_keyboard_lets_go_of_an_edge_press_that_came_with_a_release() {
+        for lose_keyboard in [false, true] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+            h.run_steps(2);
+            let path = [cell(&h, 93.0, 60), cell(&h, 144.0, 60)];
+            hold_through(&mut h, &path, Modifiers::NONE);
+            assert!(matches!(h.state().piano.drag, Some(Drag::Resize { .. })), "the first resize is under way");
+            // Its release and a press on the second note's edge in one frame, and in it Escape, or
+            // the window losing the keyboard, while that press is still held.
+            let b = cell(&h, 285.0, 64);
+            let escape = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            h.input_mut().events.extend([button(path[1], false, Modifiers::NONE), egui::Event::PointerMoved(b), button(b, true, Modifiers::NONE)]);
+            if lose_keyboard {
+                h.input_mut().focused = false;
+            } else {
+                h.input_mut().events.extend([escape(true), escape(false)]);
+            }
+            h.run_steps(1);
+            h.input_mut().focused = true;
+            let to = cell(&h, 384.0, 64);
+            drag_rest(&mut h, &[to]);
+            assert_eq!(notes(&h)[1], (192, 96, 64), "the second press resizes nothing (lost keyboard: {lose_keyboard})");
+        }
+    }
+
+    #[test]
+    fn a_press_that_closes_the_menu_does_not_resize() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        let pos = rect_of(&h, "piano.grid").center();
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(3);
+        assert!(h.state().widgets.iter().any(|w| w.0 == "piano.menu.quantize"), "the menu is open");
+        let path = [cell(&h, 93.0, 60), cell(&h, 192.0, 60)];
+        drag_through(&mut h, &path, Modifiers::NONE);
+        assert_eq!(notes(&h), [(0, 96, 60)], "the press only closes the menu");
+    }
+
+    #[test]
+    fn alt_let_go_after_the_button_in_one_frame_still_opens_the_properties() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 90}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        // Alt+click on the first note's edge, with Alt let go in the same frame as the button.
+        let from = cell(&h, 88.0, 60);
+        let alt_click = [
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            egui::Event::PointerMoved(from),
+            button(from, true, Modifiers::ALT),
+            button(from, false, Modifiers::ALT),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+        ];
+        h.input_mut().events.extend(alt_click.clone());
+        h.run_steps(3);
+        let dialog = |h: &Harness<'_, LoopcraftApp>| h.state().session.view.piano.dialog.as_ref().map(|d| d.tool.clone());
+        assert_eq!(dialog(&h).as_deref(), Some(PROPS), "made with Alt, the click asks about the note");
+        h.state_mut().session.view.piano.dialog = None;
+        h.run_steps(1);
+        // The same click coming in the frame a resize of the second note is let go.
+        let path = [cell(&h, 285.0, 64), cell(&h, 336.0, 64)];
+        hold_through(&mut h, &path, Modifiers::NONE);
+        h.input_mut().events.push(button(path[1], false, Modifiers::NONE));
+        h.input_mut().events.extend(alt_click);
+        h.run_steps(3);
+        assert_eq!(notes(&h), [(0, 90, 60), (192, 144, 64)], "the resize lands, the click resizes nothing");
+        assert_eq!(dialog(&h).as_deref(), Some(PROPS), "and the click still asks about its note");
+        assert_eq!(h.state().piano.selected, [0]);
+    }
+
+    #[test]
+    fn a_release_on_the_line_it_began_on_changes_nothing_after_a_scroll() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 90}));
+        h.run_steps(2);
+        // Pressed at 88 on the edge of a note ending at 90 (the line at 96), and dragged out.
+        let path = [cell(&h, 88.0, 60), cell(&h, 160.0, 60)];
+        hold_through(&mut h, &path, Modifiers::NONE);
+        assert!(matches!(h.state().piano.drag, Some(Drag::Resize { .. })), "the resize is under way");
+        // The view scrolls half a bar on, and the pointer goes back to the line at 96.
+        h.state_mut().piano.scroll = 48.0;
+        h.run_steps(1);
+        let back = cell(&h, 96.0 - 48.0, 60);
+        drag_rest(&mut h, &[back]);
+        assert_eq!(notes(&h), [(0, 90, 60)], "let go on the line it began on, at any scroll");
+    }
+
+    /// The Properties dialog open, if one is: its tool, and the note's length it shows.
+    fn props_dialog(h: &Harness<'_, LoopcraftApp>) -> Option<(String, Option<u64>)> {
+        h.state().session.view.piano.dialog.as_ref().map(|d| (d.tool.clone(), d.params.get("len").and_then(Value::as_u64)))
+    }
+
+    #[test]
+    fn an_edge_click_goes_by_the_shift_and_ctrl_its_release_was_made_with() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 90}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        let from = cell(&h, 88.0, 60);
+        // Alt+click on the edge, and Shift or Ctrl going down after the release in the same frame.
+        for after in [Modifiers::SHIFT, Modifiers::COMMAND] {
+            h.state_mut().session.view.piano.dialog = None;
+            h.state_mut().piano.selected.clear();
+            h.run_steps(1);
+            h.input_mut().events.extend([
+                egui::Event::ModifiersChanged(Modifiers::ALT),
+                egui::Event::PointerMoved(from),
+                button(from, true, Modifiers::ALT),
+                button(from, false, Modifiers::ALT),
+                egui::Event::ModifiersChanged(after),
+            ]);
+            h.run_steps(1);
+            h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(2);
+            assert_eq!(props_dialog(&h).map(|d| d.0).as_deref(), Some(PROPS), "{after:?} after the release");
+        }
+        // With both notes selected: Shift held at the press and let go before the release, Alt
+        // throughout. The release says Alt alone: the properties of the whole selection.
+        let resize_second = |h: &mut Harness<'_, LoopcraftApp>| {
+            let path = [cell(h, 285.0, 64), cell(h, 285.0, 64)];
+            hold_through(h, &path, Modifiers::NONE);
+        };
+        for deferred in [false, true] {
+            h.state_mut().session.view.piano.dialog = None;
+            h.state_mut().piano.selected = vec![0, 1];
+            h.run_steps(1);
+            if deferred {
+                // In the frame a press on the second note is let go.
+                resize_second(&mut h);
+                let at = cell(&h, 285.0, 64);
+                h.input_mut().events.push(button(at, false, Modifiers::NONE));
+            }
+            let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
+            h.input_mut().events.extend([
+                egui::Event::ModifiersChanged(shift_alt),
+                egui::Event::PointerMoved(from),
+                button(from, true, shift_alt),
+                egui::Event::ModifiersChanged(Modifiers::ALT),
+                button(from, false, Modifiers::ALT),
+            ]);
+            h.run_steps(1);
+            h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(2);
+            assert_eq!(props_dialog(&h).map(|d| d.0).as_deref(), Some(PROPS_MANY), "the selection's properties (deferred: {deferred})");
+            assert_eq!(h.state().piano.selected, [0, 1], "the selection kept (deferred: {deferred})");
+        }
+    }
+
+    #[test]
+    fn an_alt_click_on_a_note_just_resized_shows_its_new_length() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        let path = [cell(&h, 93.0, 60), cell(&h, 144.0, 60)];
+        hold_through(&mut h, &path, Modifiers::NONE);
+        assert!(matches!(h.state().piano.drag, Some(Drag::Resize { .. })), "the resize is under way");
+        // Its release, and an Alt+click on the note's new edge, in one frame.
+        let edge = cell(&h, 141.0, 60);
+        h.input_mut().events.extend([
+            button(path[1], false, Modifiers::NONE),
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            egui::Event::PointerMoved(edge),
+            button(edge, true, Modifiers::ALT),
+            button(edge, false, Modifiers::ALT),
+        ]);
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 144, 60)], "the resize lands");
+        assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(144))), "the dialog shows the length it has now");
+    }
+
+    #[test]
+    fn an_edge_click_after_a_short_scroll_stays_on_its_note() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        // Pressed on the edge, 3 ticks short of the end.
+        let from = cell(&h, 93.0, 60);
+        h.event(egui::Event::PointerMoved(from));
+        h.event(button(from, true, Modifiers::NONE));
+        h.run_steps(1);
+        // The view scrolls 4 ticks on: the note is no longer under where the press landed. Let go on
+        // the same tick (4 points back: short of a drag).
+        h.state_mut().piano.scroll = 4.0;
+        h.run_steps(1);
+        let to = cell(&h, 89.0, 60);
+        h.event(egui::Event::PointerMoved(to));
+        h.event(button(to, false, Modifiers::NONE));
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 96, 60)], "a click on the note, not a note drawn where it was");
+        assert_eq!(h.state().piano.selected, [0], "the note it pressed is selected");
+    }
+
+    #[test]
+    fn an_edge_click_pressed_with_ctrl_goes_by_the_alt_it_was_let_go_with() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (192, 64), (384, 67)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 90}));
+        }
+        h.run_steps(2);
+        let from = cell(&h, 88.0, 60);
+        // Ctrl down at the press, let go before the button, which comes up with Alt alone; Alt
+        // comes up right after it, in the same frame.
+        let ctrl_then_alt = [
+            egui::Event::ModifiersChanged(Modifiers::COMMAND),
+            egui::Event::PointerMoved(from),
+            button(from, true, Modifiers::COMMAND),
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            button(from, false, Modifiers::ALT),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+        ];
+        // On its own, on a note in a two-note selection: the selection's properties.
+        h.state_mut().piano.selected = vec![0, 1];
+        h.run_steps(1);
+        h.input_mut().events.extend(ctrl_then_alt.clone());
+        h.run_steps(3);
+        assert_eq!(props_dialog(&h).map(|d| d.0).as_deref(), Some(PROPS_MANY), "the selection's properties");
+        assert_eq!(h.state().piano.selected, [0, 1]);
+        assert_eq!(notes(&h), [(0, 90, 60), (192, 90, 64), (384, 90, 67)], "nothing resized");
+        // In the frame a resize of the third note is let go: that note alone is selected then, and
+        // the click asks about the note it pressed.
+        h.state_mut().session.view.piano.dialog = None;
+        h.run_steps(1);
+        let path = [cell(&h, 471.0, 67), cell(&h, 528.0, 67)];
+        hold_through(&mut h, &path, Modifiers::NONE);
+        assert!(matches!(h.state().piano.drag, Some(Drag::Resize { .. })), "the resize is under way");
+        h.input_mut().events.push(button(path[1], false, Modifiers::NONE));
+        h.input_mut().events.extend(ctrl_then_alt);
+        h.run_steps(3);
+        assert_eq!(notes(&h), [(0, 90, 60), (192, 90, 64), (384, 144, 67)], "the resize lands");
+        assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(90))), "the pressed note's properties");
+        assert_eq!(h.state().piano.selected, [0]);
+    }
+
+    #[test]
+    fn a_ctrl_drag_from_a_note_edge_selects_and_resizes_nothing() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        // Ctrl held from the press on the first note's edge through the whole drag.
+        let ctrl = Modifiers::COMMAND;
+        let path = [cell(&h, 93.0, 60), cell(&h, 200.0, 62), cell(&h, 300.0, 65)];
+        h.event_modifiers(egui::Event::PointerMoved(path[0]), ctrl);
+        h.event_modifiers(button(path[0], true, ctrl), ctrl);
+        h.run_steps(1);
+        for &to in &path[1..] {
+            h.event_modifiers(egui::Event::PointerMoved(to), ctrl);
+            h.run_steps(1);
+        }
+        assert!(matches!(h.state().piano.drag, Some(Drag::Select { .. })), "a selection box, not a resize");
+        h.event_modifiers(button(path[2], false, ctrl), ctrl);
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 96, 60), (192, 96, 64)], "nothing resized");
+        assert!(!h.state().piano.selected.is_empty(), "the box selected what it crossed");
+    }
+
+    #[test]
+    fn a_drag_pressed_on_an_edge_with_ctrl_selects_even_with_ctrl_let_go() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (192, 64), (384, 67)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 90}));
+        }
+        h.run_steps(2);
+        // Pressed on the first note's edge with Ctrl, Ctrl let go, then dragged over the second note.
+        let ctrl = Modifiers::COMMAND;
+        let path = [cell(&h, 88.0, 60), cell(&h, 200.0, 62), cell(&h, 300.0, 65)];
+        h.event_modifiers(egui::Event::PointerMoved(path[0]), ctrl);
+        h.event_modifiers(button(path[0], true, ctrl), ctrl);
+        h.run_steps(1);
+        drag_rest(&mut h, &path[1..]);
+        assert_eq!(notes(&h), [(0, 90, 60), (192, 90, 64), (384, 90, 67)], "a selection box, not a resize");
+        assert_eq!(h.state().piano.selected, [0, 1], "the box selects what it crossed");
+
+        // The same box, made in one frame with the release of a resize of the third note.
+        let resize = [cell(&h, 471.0, 67), cell(&h, 528.0, 67)];
+        hold_through(&mut h, &resize, Modifiers::NONE);
+        assert!(matches!(h.state().piano.drag, Some(Drag::Resize { .. })), "the resize is under way");
+        h.input_mut().events.extend([
+            button(resize[1], false, Modifiers::NONE),
+            egui::Event::ModifiersChanged(ctrl),
+            egui::Event::PointerMoved(path[0]),
+            button(path[0], true, ctrl),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            egui::Event::PointerMoved(path[2]),
+            button(path[2], false, Modifiers::NONE),
+        ]);
+        h.run_steps(3);
+        assert_eq!(notes(&h), [(0, 90, 60), (192, 90, 64), (384, 144, 67)], "the resize lands, the box resizes nothing");
+        assert_eq!(h.state().piano.selected, [0, 1], "and the box selects what it crossed");
+    }
+
+    #[test]
+    fn a_click_in_the_frame_a_ctrl_box_from_an_edge_is_let_go_draws_its_note() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        // A box from the first note's edge, Ctrl held throughout.
+        let ctrl = Modifiers::COMMAND;
+        let path = [cell(&h, 93.0, 60), cell(&h, 200.0, 62), cell(&h, 300.0, 65)];
+        h.event_modifiers(egui::Event::PointerMoved(path[0]), ctrl);
+        h.event_modifiers(button(path[0], true, ctrl), ctrl);
+        h.run_steps(1);
+        for &to in &path[1..] {
+            h.event_modifiers(egui::Event::PointerMoved(to), ctrl);
+            h.run_steps(1);
+        }
+        assert!(matches!(h.state().piano.drag, Some(Drag::Select { .. })), "the box is under way");
+        // Its release with Ctrl, and a click on empty grid without it, in one frame.
+        let empty = cell(&h, 600.0, 70);
+        h.input_mut().events.extend([
+            button(path[2], false, ctrl),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            egui::Event::PointerMoved(empty),
+            button(empty, true, Modifiers::NONE),
+            button(empty, false, Modifiers::NONE),
+        ]);
+        h.run_steps(3);
+        assert_eq!(notes(&h).len(), 3, "the click draws a note: {:?}", notes(&h));
+        assert_eq!(&notes(&h)[..2], [(0, 96, 60), (192, 96, 64)], "the box resized nothing");
+    }
+
+    #[test]
+    fn a_ctrl_box_from_an_edge_dragged_and_let_go_in_one_frame_selects_and_lets_the_next_click_draw() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        let ctrl = Modifiers::COMMAND;
+        let path = [cell(&h, 93.0, 60), cell(&h, 300.0, 65)];
+        let press = |h: &mut Harness<'_, LoopcraftApp>| {
+            h.event_modifiers(egui::Event::PointerMoved(path[0]), ctrl);
+            h.event_modifiers(button(path[0], true, ctrl), ctrl);
+            h.run_steps(1);
+        };
+        // Pressed on the first note's edge with Ctrl; the first move past the drag threshold and
+        // the release come in one frame, so egui starts no drag.
+        press(&mut h);
+        h.input_mut().events.extend([egui::Event::PointerMoved(path[1]), button(path[1], false, ctrl)]);
+        h.run_steps(3);
+        assert_eq!(notes(&h), [(0, 96, 60), (192, 96, 64)], "nothing resized");
+        assert_eq!(h.state().piano.selected, [0, 1], "the box selects what it crossed");
+
+        // The same, with a click on empty grid without Ctrl after it in that frame.
+        h.state_mut().piano.selected.clear();
+        press(&mut h);
+        let empty = cell(&h, 600.0, 70);
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(path[1]),
+            button(path[1], false, ctrl),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            egui::Event::PointerMoved(empty),
+            button(empty, true, Modifiers::NONE),
+            button(empty, false, Modifiers::NONE),
+        ]);
+        h.run_steps(3);
+        let drawn = notes(&h);
+        assert_eq!(drawn.len(), 3, "the click draws one note: {drawn:?}");
+        assert_eq!(&drawn[..2], [(0, 96, 60), (192, 96, 64)], "the box resized nothing");
+        assert_eq!((drawn[2].0, drawn[2].2), (600, 70), "the note is drawn at the clicked cell");
+    }
+
+    #[test]
+    fn a_click_in_the_frame_an_edge_click_is_let_go_draws_its_note() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        // Pressed on the note's edge in one frame; let go on the line it began on, and a click on
+        // empty grid, in the next.
+        let edge = cell(&h, 93.0, 60);
+        h.event(egui::Event::PointerMoved(edge));
+        h.event(button(edge, true, Modifiers::NONE));
+        h.run_steps(1);
+        let empty = cell(&h, 600.0, 70);
+        h.input_mut().events.extend([
+            button(edge, false, Modifiers::NONE),
+            egui::Event::PointerMoved(empty),
+            button(empty, true, Modifiers::NONE),
+            button(empty, false, Modifiers::NONE),
+        ]);
+        h.run_steps(3);
+        let drawn = notes(&h);
+        assert_eq!(drawn.len(), 2, "the click draws one note: {drawn:?}");
+        assert_eq!(drawn[0], (0, 96, 60), "the edge click resized nothing");
+        assert_eq!((drawn[1].0, drawn[1].2), (600, 70), "the note is drawn at the clicked cell");
+    }
+
+    #[test]
+    fn an_alt_click_on_an_edge_keeps_its_properties_on_its_note_after_a_click_in_its_frame() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        // Pressed on the first note's edge in one frame; let go with Alt on the line it began on,
+        // and a click on empty grid without Alt, in the next.
+        let edge = cell(&h, 93.0, 60);
+        h.event(egui::Event::PointerMoved(edge));
+        h.event(button(edge, true, Modifiers::NONE));
+        h.run_steps(1);
+        let empty = cell(&h, 600.0, 70);
+        h.input_mut().events.extend([
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            button(edge, false, Modifiers::ALT),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            egui::Event::PointerMoved(empty),
+            button(empty, true, Modifiers::NONE),
+            button(empty, false, Modifiers::NONE),
+        ]);
+        h.run_steps(3);
+        assert_eq!(notes(&h).len(), 3, "the click draws its note: {:?}", notes(&h));
+        assert_eq!(props_dialog(&h).map(|d| d.0).as_deref(), Some(PROPS), "the Alt-clicked note's properties");
+        assert_eq!(h.state().piano.selected, [0], "on the Alt-clicked note");
+        // Apply, with the velocity changed: only that note changes.
+        let mut params = h.state().session.view.piano.dialog.as_ref().map(|d| d.params.clone()).unwrap_or_default();
+        params.insert("velocity".to_string(), json!(0.25));
+        assert!(h.state_mut().note_tool("note.props", Value::Object(params)), "{}", h.state().status);
+        let session = &h.state().session;
+        let id = session.project.channels[session.channel].id;
+        let vels: Vec<f32> = session.project.patterns[0].notes[&id].iter().map(|n| n.vel).collect();
+        assert_eq!(vels[0], 0.25, "the Alt-clicked note: {vels:?}");
+        assert!(vels[1..].iter().all(|&v| v != 0.25), "no other note changes: {vels:?}");
+    }
+
+    #[test]
+    fn a_ctrl_shift_box_from_an_edge_dragged_and_let_go_in_one_frame_adds_to_the_selection() {
+        let mut h = harness();
+        for (start, key) in [(0, 60), (192, 64), (384, 67)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 96}));
+        }
+        h.run_steps(2);
+        // The third note selected, outside the box.
+        h.state_mut().piano.selected = vec![2];
+        h.run_steps(1);
+        // A Ctrl+Shift press on the first note's edge, then its first move past the drag threshold
+        // and its release in one frame, so egui starts no drag.
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        let path = [cell(&h, 93.0, 60), cell(&h, 300.0, 65)];
+        h.event_modifiers(egui::Event::PointerMoved(path[0]), both);
+        h.event_modifiers(button(path[0], true, both), both);
+        h.run_steps(1);
+        h.input_mut().events.extend([egui::Event::PointerMoved(path[1]), button(path[1], false, both)]);
+        h.run_steps(3);
+        assert_eq!(notes(&h), [(0, 96, 60), (192, 96, 64), (384, 96, 67)], "nothing resized");
+        assert_eq!(h.state().piano.selected, [0, 1, 2], "the box adds what it crossed to the selection");
+    }
+
+    /// The velocities of channel `channel`'s notes in pattern 0, in stored order.
+    fn vels_of(h: &Harness<'_, LoopcraftApp>, channel: usize) -> Vec<f32> {
+        let session = &h.state().session;
+        let id = session.project.channels[channel].id;
+        session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| n.vel).collect()
+    }
+
+    /// Applies the open Properties dialog with the velocity set to `vel`, by its Apply button.
+    fn apply_velocity(h: &mut Harness<'_, LoopcraftApp>, vel: f32) {
+        if let Some(dialog) = &mut h.state_mut().session.view.piano.dialog {
+            dialog.params.insert("velocity".to_string(), json!(vel));
+        }
+        h.run_steps(1);
+        click(h, "piano.dialog.go");
+        assert!(h.state().session.view.piano.dialog.is_none(), "applied: {}", h.state().status);
+    }
+
+    #[test]
+    fn an_alt_click_on_an_edge_opens_its_properties_when_a_drag_begins_after_it_in_its_frame() {
+        // The drag that follows stays in the grid, or leaves it. egui starts no drag in a frame
+        // with a press, so this holds without the press's own crossing rule too: it guards the
+        // Alt-click against a drag start that is not its own.
+        for leave in [false, true] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+            h.run_steps(2);
+            let (first, second) = (cell(&h, 93.0, 60), cell(&h, 285.0, 64));
+            let to = if leave { pos2(cell(&h, 330.0, 64).x, rect_of(&h, "piano.grid").top() - 40.0) } else { cell(&h, 330.0, 64) };
+            // Pressed on the first note's edge; then, in one frame, let go with Alt where it was
+            // pressed, and a press on the second note's edge moved past the drag threshold.
+            h.event(egui::Event::PointerMoved(first));
+            h.event(button(first, true, Modifiers::NONE));
+            h.run_steps(1);
+            h.input_mut().events.extend([
+                egui::Event::ModifiersChanged(Modifiers::ALT),
+                button(first, false, Modifiers::ALT),
+                egui::Event::ModifiersChanged(Modifiers::NONE),
+                egui::Event::PointerMoved(second),
+                button(second, true, Modifiers::NONE),
+                egui::Event::PointerMoved(to),
+            ]);
+            h.run_steps(1);
+            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "the first note's properties (leaving the grid: {leave})");
+            release(&mut h, to, Modifiers::NONE);
+            h.run_steps(2);
+            assert_eq!(notes(&h)[0], (0, 96, 60), "the first note is not resized (leaving the grid: {leave})");
+            apply_velocity(&mut h, 0.25);
+            let vels = vels_of(&h, 0);
+            assert!(vels[0] == 0.25 && vels[1] != 0.25, "Apply edits the first note alone (leaving the grid: {leave}): {vels:?}");
+        }
+    }
+
+    #[test]
+    fn an_alt_click_on_an_edge_keeps_its_properties_on_its_channel_after_a_ghost_click_in_its_frame() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().exec("note.add", json!({"channel": 2, "start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        click(&mut h, "piano.ghosts.lock");
+        assert!(!h.state().session.view.piano.ghost_lock, "ghosts unlocked");
+        // Pressed on channel 0's note's edge; then, in one frame, let go with Alt where it was
+        // pressed, and a click on channel 2's ghost.
+        let (edge, ghost) = (cell(&h, 93.0, 60), cell(&h, 240.0, 64));
+        h.event(egui::Event::PointerMoved(edge));
+        h.event(button(edge, true, Modifiers::NONE));
+        h.run_steps(1);
+        h.input_mut().events.extend([
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            button(edge, false, Modifiers::ALT),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            egui::Event::PointerMoved(ghost),
+            button(ghost, true, Modifiers::NONE),
+            button(ghost, false, Modifiers::NONE),
+        ]);
+        h.run_steps(3);
+        assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "the Alt-clicked note's properties");
+        apply_velocity(&mut h, 0.25);
+        let (asked, other) = (vels_of(&h, 0), vels_of(&h, 2));
+        assert!(asked == [0.25] && other.iter().all(|&v| v != 0.25), "Apply edits the Alt-clicked note alone: {asked:?} {other:?}");
+    }
+
+    #[test]
+    fn an_alt_click_on_an_edge_asks_about_nothing_when_its_note_is_deleted_in_its_frame() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+        h.run_steps(2);
+        // Pressed on the first note's edge; then, in one frame, let go with Alt where it was
+        // pressed, and Delete, which takes the selection the Alt-click made.
+        let edge = cell(&h, 93.0, 60);
+        h.event(egui::Event::PointerMoved(edge));
+        h.event(button(edge, true, Modifiers::NONE));
+        h.run_steps(1);
+        let key = |pressed| egui::Event::Key { key: Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            button(edge, false, Modifiers::ALT),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            key(true),
+        ]);
+        h.run_steps(1);
+        h.event(key(false));
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(192, 96, 64)], "the Alt-clicked note is deleted");
+        assert_eq!(props_dialog(&h), None, "no Properties for notes that are gone (its Apply would edit every note)");
+    }
+
+    #[test]
+    fn a_paint_press_after_an_edge_click_in_its_frame_paints_when_dragged() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().session.view.piano.tool = Tool::Paint;
+        h.run_steps(2);
+        // Pressed on the note's edge; then, in one frame, let go where it was pressed, and a press
+        // on empty grid that stays down.
+        let (edge, from) = (cell(&h, 93.0, 60), cell(&h, 600.0, 70));
+        h.event(egui::Event::PointerMoved(edge));
+        h.event(button(edge, true, Modifiers::NONE));
+        h.run_steps(1);
+        h.input_mut().events.extend([button(edge, false, Modifiers::NONE), egui::Event::PointerMoved(from), button(from, true, Modifiers::NONE)]);
+        h.run_steps(1);
+        assert_eq!(notes(&h).len(), 1, "the press is not a click while it is held: {:?}", notes(&h));
+        // Dragged along the row, it paints.
+        let path = [cell(&h, 700.0, 70), cell(&h, 800.0, 70), cell(&h, 900.0, 70)];
+        drag_rest(&mut h, &path);
+        let painted: Vec<_> = notes(&h).into_iter().filter(|n| n.2 == 70).collect();
+        assert!(painted.len() > 2, "a painted run: {painted:?}");
+    }
+
+    #[test]
+    fn a_double_click_on_a_note_edge_asks_about_the_note_in_one_frame_as_over_frames() {
+        for batched in [false, true] {
+            let mut h = harness();
+            // The harness steps a quarter second a frame; egui's double-click window is 0.3 s.
+            h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 5.0);
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+            h.run_steps(2);
+            // Pressed on the first note's edge; let go, and pressed and let go there again: over
+            // frames, or with the second click in the frame of the first's release.
+            let edge = cell(&h, 93.0, 60);
+            h.event(egui::Event::PointerMoved(edge));
+            h.event(button(edge, true, Modifiers::NONE));
+            h.run_steps(1);
+            if batched {
+                h.input_mut().events.extend([button(edge, false, Modifiers::NONE), button(edge, true, Modifiers::NONE), button(edge, false, Modifiers::NONE)]);
+            } else {
+                h.event(button(edge, false, Modifiers::NONE));
+                h.run_steps(1);
+                h.input_mut().events.extend([button(edge, true, Modifiers::NONE), button(edge, false, Modifiers::NONE)]);
+            }
+            h.run_steps(3);
+            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "the double-click asks about the note (batched: {batched})");
+            assert_eq!(notes(&h), [(0, 96, 60), (192, 96, 64)], "nothing resized (batched: {batched})");
+        }
+    }
+
+    #[test]
+    fn an_alt_click_deleted_in_its_frame_does_not_pass_to_an_identical_note() {
+        let mut h = harness();
+        // Two identical notes stacked at indexes 0 and 1, and another at 2.
+        for (start, key) in [(0, 60), (0, 60), (192, 64)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 96}));
+        }
+        h.run_steps(2);
+        h.state_mut().piano.selected = vec![0, 2];
+        h.run_steps(1);
+        // Pressed on the third note's edge; then, in one frame, let go with Alt where it was
+        // pressed (asking about the selection, 0 and 2), and Delete, which takes both.
+        let edge = cell(&h, 285.0, 64);
+        h.event(egui::Event::PointerMoved(edge));
+        h.event(button(edge, true, Modifiers::NONE));
+        h.run_steps(1);
+        let key = |pressed| egui::Event::Key { key: Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            button(edge, false, Modifiers::ALT),
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+            key(true),
+        ]);
+        h.run_steps(1);
+        h.event(key(false));
+        h.run_steps(2);
+        assert_eq!(notes(&h), [(0, 96, 60)], "both asked-about notes are deleted; the other stacked note is left");
+        assert_eq!(props_dialog(&h), None, "Properties does not pass to the note left in a deleted one's place");
+    }
+
+    #[test]
+    fn a_press_held_after_an_alt_click_in_its_frame_does_not_move_its_properties() {
+        // The later press is on the second note's edge (a resize once it crosses a line) or on its
+        // body (a move once it drags).
+        for at in [285.0, 230.0] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            h.state_mut().exec("note.add", json!({"start": 192, "key": 64, "len": 96}));
+            h.run_steps(2);
+            let (first, second) = (cell(&h, 93.0, 60), cell(&h, at, 64));
+            // Pressed on the first note's edge; then, in one frame, let go with Alt where it was
+            // pressed, and a press on the second note that stays down.
+            h.event(egui::Event::PointerMoved(first));
+            h.event(button(first, true, Modifiers::NONE));
+            h.run_steps(1);
+            h.input_mut().events.extend([
+                egui::Event::ModifiersChanged(Modifiers::ALT),
+                button(first, false, Modifiers::ALT),
+                egui::Event::ModifiersChanged(Modifiers::NONE),
+                egui::Event::PointerMoved(second),
+                button(second, true, Modifiers::NONE),
+            ]);
+            h.run_steps(1);
+            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "the first note's properties (pressed at {at})");
+            // Dragged across grid lines in the frames after, and let go.
+            let path = [cell(&h, at + 100.0, 64), cell(&h, at + 150.0, 64)];
+            drag_rest(&mut h, &path);
+            h.run_steps(2);
+            assert_eq!(notes(&h), [(0, 96, 60), (192, 96, 64)], "the held press is given up: nothing resized or moved (pressed at {at})");
+            apply_velocity(&mut h, 0.25);
+            let vels = vels_of(&h, 0);
+            assert!(vels[0] == 0.25 && vels[1] != 0.25, "Apply edits the Alt-clicked note alone (pressed at {at}): {vels:?}");
+        }
     }
 }

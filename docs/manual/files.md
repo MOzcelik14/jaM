@@ -17,7 +17,7 @@ uses, which it refers to by path.
 | Recent ▸ | | The ten projects last opened or saved, newest first. One whose file is gone is dimmed: choosing it takes it off the list. **Clear list** empties it |
 | Save | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Asks for a place the first time |
 | Save as… | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | |
-| Save new version | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | Saves beside the project under the next number: `song.loopproj`, then `song_2.loopproj` |
+| Save new version | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | Saves beside the project under the next free number: `song.loopproj`, then `song_2.loopproj`; a version that is already there is never replaced |
 | Revert to saved | | Throws away the changes since the last save |
 | Demo songs ▸ | | One of the four built-in [demo songs](#demo-songs) |
 | Save as template… | | Keeps the project as a named template |
@@ -42,9 +42,12 @@ goes into the user data folder instead, so save early.
   disk, a lost drive or a crash in the middle of a save leaves the previous file as it was. The
   same goes for packages, channel and mixer states, presets and the preferences.
 - **Backups.** Each save keeps the version it replaces, in the backup folder, named with the
-  project's name and the time. **Options ▸ File settings** shows the folder, sets how many are kept
-  for each project (ten unless you change it) and lists them, newest first; click one to open it as
-  a new, unsaved project.
+  project's name and the time. Once a project has been saved, each recovery copy of a change since
+  is kept there too, so an earlier unsaved state can still be opened after later edits.
+  **Options ▸ File settings** shows the folder, sets how many are kept for each project (ten unless
+  you change it) and lists them, newest first; click one to open it as a new, unsaved project.
+  Projects of the same name in different folders each keep their own, and only backups LoopCraft
+  made are ever removed: other files in the folder are left alone.
 - **Recovery copy.** While a project has unsaved changes, a copy is written to the user data folder
   every fifteen seconds (the interval is in the same window). A save, a clean exit or a new project
   removes it. If it is still there at the next start, LoopCraft offers to recover it.
@@ -105,6 +108,10 @@ which a long path or several files can cut short. `file.exportZip` run by a scri
 lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it.
 
+The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
+stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,
+including folders. An export over the size limit leaves any existing destination file intact.
+
 **File ▸ Export ▸ Project data files…** copies the project's samples into a folder without zipping.
 
 ## File formats
@@ -124,7 +131,7 @@ after it, ending `_unpacked`) and opens the project unsaved: save it where you w
   MIDI file opened from the [browser](browser.md) or dropped on the window. Nothing is imported
   until **Import** (or <kbd>Enter</kbd>).
 
-![The MIDI import dialog on a file of nine tracks, set to add them to the project in patterns of four bars](images/midi-import-dialog.png)
+![The MIDI import dialog on a file of nine tracks, set to add them to the project in patterns of four bars, played by a SoundFont](images/midi-import-dialog.png)
 
 The line at the top says what the file holds: tracks, notes, length, tempo and time signature. (A
 click on a MIDI file in the browser shows the same line in the hint bar, and plays the file through
@@ -134,17 +141,20 @@ a preview tone.)
 |---|---|---|
 | Import as | New project, Add to project, Into pattern | A new project replaces the open one (it asks first when there is unsaved work) and opens in song mode. Add to project keeps everything and adds channels, patterns and clips. Into pattern adds only notes: to the selected channel, in the selected pattern. The dialog opens on New project when the open project has no notes and no clips |
 | Channels | Auto, By track, By channel, Merged | What becomes a channel: each track of the file, each MIDI channel, or all of it as one. Auto goes by track, and by channel for a file that is a single track (format 0) |
-| Patterns | One, 4 bars, 8 bars, 16 bars, Markers | One pattern for the whole file; or one every so many bars, where stretches that hold the same notes share a pattern; or one from each marker of the file to the next. Either way clips are laid on a free playlist track so that the song plays as the file does |
+| Patterns | One, 4 bars, 8 bars, 16 bars, Markers | One pattern for the whole file; or one every so many bars, where stretches that hold the same notes share a pattern; or one from each marker of the file to the next. Either way the clips are laid out so that the song plays as the file does, on one playlist track picked as for a recorded audio take: the first unlocked track that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no clips, else the first unlocked track that plays, else the first unlocked track with no clips, else the first unlocked track |
 | Tempo | on, off | On takes the file's tempo. A file that changes tempo also gets a tempo automation clip that steps as the file does. A file with no tempo at all leaves a project it is added to at its own tempo; a new project for it is at 120 BPM, as the file plays on its own |
 | Quantize | Off, 1/64, 1/32, 1/16, 1/8 | Moves the start of every note to the nearest line of that grid |
+| SoundFont | Built-in synths, or an `.sf2` file | Click for the file dialog: every channel then plays the SoundFont's preset for its track's bank and program (drums on the percussion bank) instead of a built-in synth. **Built-in** goes back to the synths. Not for Into pattern, and not in the web app |
 | Take | All parts, or one of them | Into pattern only, for a file of more than one import part (tracks or channels, as Channels splits it): click to go round them |
+| MIDI channels | 1 to 16, each on or off | Into pattern only: only the notes on the lit MIDI channels of the file are taken, whichever track they are on and whatever Take is set to. All are lit when the dialog opens; with none lit, or none of the taken part's channels, Import brings in nothing and says so |
 
 From the browser a MIDI file can also be dragged: onto the **channel rack** or the **playlist** it
 is added to the project at once (on the playlist its clips start on the track and at the bar under
 the pointer), and the project keeps its tempo; onto the **piano roll** its notes go into the pattern
 shown, for the channel shown, the file's start on the snap line at or before the pointer. A file
 that splits into more than one import part (by default one part per MIDI channel for a format 0
-file, one per track for the other formats) opens the dialog set to Into pattern and to that place,
+file, one per track for the other formats), or into one part that plays on more than one MIDI
+channel, opens the dialog set to Into pattern and to that place,
 to choose one or all. While it is open it keeps to the pattern and the channel it was dropped on,
 wherever they are moved in their lists; deleting either of them, an undo or a redo closes the dialog.
 
@@ -162,7 +172,8 @@ What becomes of what is in a MIDI file:
 | Tempo changes | The project's tempo (the first) and, when there are more, a tempo automation clip of steps. With none, a new project is at 120 BPM and a project the file is added to keeps its tempo |
 | Time signature | The project's, in a new project; added to an existing project, the file does not change the signature it starts in. Each later change becomes a [signature change](playlist.md#tempo-and-time-signature) of the song. One that is not on a bar line counts from the next bar line; one a project cannot keep (more than 32 beats, or a 64th-note beat) is dropped and counted |
 | Markers and cue points | Playlist markers |
-| Pitch bend, other controllers, channel pressure, later program changes | Dropped, and counted in the report |
+| Pitch bend | A "*channel* pitch" automation clip of steps, in semitones: the wheel all the way up or down bends by the channel's bend range, which the file sets with registered parameter 0 (controllers 101 and 100 at 0, then data entry, controllers 6 and 38), or two semitones when it sets none. It starts at rest. A channel that merges several MIDI channels follows the bend of the one that plays most of its notes; the others' bends are dropped and counted unless they are the same. Notes for a pattern have no place for it, so there it is dropped and counted. Instruments that take their pitch when a note starts (the Pluck, for one) bend the notes that start during a bend, not the notes already ringing |
+| Other controllers, channel pressure, later program changes | Dropped, and counted in the report |
 | Lyrics, polyphonic aftertouch, system exclusive data, key signatures | Left out |
 
 A file that is cut short, has wrong lengths in it or garbage after its end gives what could be read
@@ -170,9 +181,9 @@ of it, with warnings; one that is no MIDI file at all is an error. The hint bar 
 wrong, and the command's answer lists every warning and everything dropped. Very large files are
 held to bounds: 64 MB, 500,000 notes, 256 channels.
 
-By command (`file.importMidi`, see [Agents](agents.md)) there is one more option: `soundfont`, the
-path of an `.sf2` file. Every channel then gets a SoundFont Player on the font's preset for the
-track's bank and program (drums on the percussion bank) instead of a built-in synth.
+By command (`file.importMidi`, see [Agents](agents.md)) the dialog's SoundFont is `soundfont`, the
+path of an `.sf2` file. A file that cannot be read as a SoundFont is refused: the hint bar says why,
+and the dialog stays open.
 
 ## Export
 
@@ -192,6 +203,7 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 | Include master | on, off | With Mixer tracks, also write the full mix (normally `00 Master.wav`). Master effects applies to that file alone in this mode |
 | Sample rate | 44.1, 48, 88.2, 96 kHz | MP3: 44.1 or 48 kHz |
 | Bit depth | 16 bit, 24 bit, 32 bit float | FLAC: 16 or 24. MP3 and OGG show **Bitrate** instead: 128, 160, 192, 256 or 320 kbit/s |
+| Channels | Stereo, Mono, Left only, Right only | WAV only. Mono mixes both sides into one channel; Left only and Right only keep one side. A one-channel file is half the size. Applies to each file of a split export, before Normalise and Dither. A split export writes the same files as in stereo, so a track whose sound is all on the other side gets a silent file |
 | Dither | on, off | A trace of noise that hides the rounding to 16 bits |
 | Tail | Cut at the end, Ring out, Wrap to the start | What happens to sound past the last bar. Wrap mixes it into the start for a seamless loop |
 | Longest tail | 1, 2, 4, 8, 16 s | A ringing tail ends at silence, or after this long |
@@ -260,6 +272,9 @@ folder is never half filled.
 
 New, Open and the other items that replace the project, and Exit, ask first while a render runs:
 **Wait** (go ahead when it is done), **Cancel job** (stop it and go ahead) or **Keep working**. A
+MIDI import that waits stays in its dialog until then: **Cancel** there drops it, and so does
+opening a MIDI file again (the same one or another), which also takes back a question the
+import left open. A
 pattern render or a consolidation that is still running when its project is closed is stopped: its
 audio has nowhere to go. An export has what it needs and carries on.
 
@@ -287,7 +302,8 @@ longer have any.
 - A MIDI export uses only the range (full song or pattern) and its own two choices; the audio
   options do not apply to it.
 - MIDI import and export were tested on files LoopCraft's tests build by hand and on its own
-  exports, not on files from other programs. Pitch bend is not imported.
+  exports, not on files from other programs. A MIDI export writes no pitch bend or controller
+  curves: only each channel's volume and pan at the start.
 - Controllers belong to a MIDI channel: every channel of the project that plays a MIDI channel's
   notes follows its controllers, wherever they are in the file (on a mixing track, say, or on
   another track that plays it too). What a track sets up to the MIDI channel's first note (on any
@@ -315,9 +331,8 @@ longer have any.
 - After an import that left something of the file out or has warnings, the hint bar says so (each
   count of what was dropped, then the warnings) until the next command; the command's answer has
   the same.
-- A SoundFont for a MIDI import is an option of the command, not of the dialog. A MIDI file dropped
-  on the window from the file manager opens the dialog wherever it is dropped; only a drag out of
-  the browser lands on the panel under the pointer.
+- A MIDI file dropped on the window from the file manager opens the dialog wherever it is dropped;
+  only a drag out of the browser lands on the panel under the pointer.
 - A tempo that ramps is written to a MIDI file as small steps, and comes back as steps.
 - A project refers to samples by path: move the files and the Sampler shows "not found — click to
   replace".

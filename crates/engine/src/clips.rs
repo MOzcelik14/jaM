@@ -11,8 +11,8 @@ use loopcraft_dsp::AudioBuffer;
 use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, CurveMode, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
 use serde_json::{Value, json};
 
-use crate::arrange::{clip_at, clip_list, cut, piece, playhead};
-use crate::commands::{Command, cmd, fits_track, missing, num, tick};
+use crate::arrange::{clip_at, clip_list, cut, named_clips, piece, playhead};
+use crate::commands::{Command, cmd, fits_track, flag, missing, num, tick};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -24,8 +24,8 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes: those of them that overlap or meet) | clip (with its neighbours); curve? (linear|equalPower|sCurve; equalPower), len? (ticks two clips that only meet are made to overlap by, as far as their samples go on; a step)",
         crossfade,
     ),
-    cmd("playlist.split", "Split at playhead", "", "", "clips (indexes), tick? (the playhead)", split),
-    cmd("playlist.chop", "Chop at transients", "", "", "clip (an audio clip), sensitivity? (0â€“1: how faint a transient still cuts; 0.5)", chop),
+    cmd("playlist.split", "Split at playhead", "", "", "clips (indexes), tick? (the playhead), alone? (only these, not the rest of their clip groups)", split),
+    cmd("playlist.chop", "Chop at transients", "", "", "clip (an audio clip), sensitivity? (0–1: how faint a transient still cuts; 0.5)", chop),
     cmd(
         "playlist.chopMarkers",
         "Chop at markers",
@@ -242,14 +242,13 @@ fn crossfade(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Cuts every one of the clips that lies across the playhead in two there.
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, at) = (clip_list(s, p)?, tick(p, "tick").unwrap_or_else(|| playhead(s)));
-    let across: Vec<usize> = list.iter().copied().filter(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())).collect();
-    if across.is_empty() {
+    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
+    let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
+    if !list.iter().any(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())) {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));
     }
-    let project = s.edit();
-    let made: Vec<usize> = across.iter().flat_map(|i| cut(project, *i, &[at])).collect();
-    Ok(json!({"tick": at, "clips": list.into_iter().chain(made).collect::<Vec<_>>()}))
+    let clips = cut(s.edit(), &list, &[at]);
+    Ok(json!({"tick": at, "clips": clips}))
 }
 
 /// Cuts clip `i` at the song ticks `cuts` and answers with the clips it is now.
@@ -259,8 +258,7 @@ fn parts(s: &mut Session, i: usize, mut cuts: Vec<Tick>) -> Result<Value> {
     if cuts.len() >= MAX_PARTS {
         return Err(Error::BadParam(format!("that would cut the clip into {} parts: {MAX_PARTS} is the most", cuts.len() + 1)));
     }
-    let made = cut(s.edit(), i, &cuts);
-    Ok(json!({"clips": std::iter::once(i).chain(made).collect::<Vec<_>>()}))
+    Ok(json!({"clips": cut(s.edit(), &[i], &cuts)}))
 }
 
 /// Cuts an audio clip at the transients of its sample: each part starts on a hit.
@@ -298,6 +296,8 @@ fn chop_markers(s: &mut Session, p: &Value) -> Result<Value> {
             part.audio.marker_slice = Some(loopcraft_project::MarkerSlice {
                 before: original.before.saturating_add(part.start - clip.start),
                 after: original.after.saturating_add(clip.end() - part.end()),
+                fade_in: part.audio.fade_in,
+                fade_out: part.audio.fade_out,
                 ..original
             });
         }
@@ -389,10 +389,24 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
                 "clip {i} starts or ends inside a curved or stepped stretch of its curve, which merging would reshape: move that edge onto a point first"
             )));
         }
-        chosen.push((i, clip, curve));
+        chosen.push((i, clip.clone(), curve));
     }
     chosen.sort_by_key(|(_, clip, _)| clip.start);
-    let (Some(&(at, first, head)), Some(&(_, last, _)), true) = (chosen.first(), chosen.last(), chosen.len() > 1) else {
+    // Discard only the automatically added time that the following clip
+    // already plays over. A real overlap or a tail that resumes still matters.
+    for i in 1..chosen.len() {
+        let (left, right) = chosen.split_at_mut(i);
+        let (Some((_, clip, _)), Some((_, next, _))) = (left.last_mut(), right.first()) else { continue };
+        if clip.start < next.start
+            && next.start < clip.end()
+            && next.end() >= clip.end()
+            && clip.automation_tail_start(project).is_some_and(|tail| tail <= next.start)
+            && next.automation_tail_start(project).is_none_or(|tail| tail >= clip.end())
+        {
+            clip.len = next.start - clip.start;
+        }
+    }
+    let (Some(&(at, ref first, head)), Some((_, last, _)), true) = (chosen.first(), chosen.last(), chosen.len() > 1) else {
         return Err(Error::BadParam("merging takes two or more automation clips".into()));
     };
     for pair in chosen.windows(2) {
@@ -440,11 +454,23 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
             && matches!(c.source, ClipSource::Automation { index } if project.automation.get(index).is_some_and(|a| a.target == head.target))
     };
     for (u, other) in project.clips.iter().enumerate().filter(|(u, c)| list.binary_search(u).is_err() && of_target(c)) {
-        for (k, ..) in chosen.iter().filter(|(_, clip, _)| other.start < clip.end() && clip.start < other.end()) {
-            if u > *k {
-                hi = hi.min(u);
-            } else {
-                lo = lo.max(u + 1);
+        let other_tail = other.automation_tail_start(project).unwrap_or(other.end());
+        for (k, clip, _) in chosen.iter().filter(|(_, clip, _)| other.start < clip.end() && clip.start < other.end()) {
+            let (from, to) = (other.start.max(clip.start), other.end().min(clip.end()));
+            let tail = clip.automation_tail_start(project).unwrap_or(clip.end());
+            // The merged clip plays in ordinary list order throughout. Where both
+            // were ordinary, keep that order. Where only our tail played, it yielded.
+            if from < other_tail {
+                if u > *k || tail < to.min(other_tail) {
+                    hi = hi.min(u);
+                }
+                if u < *k && from < tail {
+                    lo = lo.max(u + 1);
+                }
+            }
+            // An outside tail cannot win over the interior of the merged clip.
+            if u > *k && tail.max(other_tail) < to {
+                return Err(Error::BadParam("merging would change which overlapping final jump plays".into()));
             }
         }
     }
@@ -643,7 +669,7 @@ mod tests {
     fn clips_chop_at_the_cue_points_of_their_wav_file() {
         let dir = std::env::temp_dir().join(format!("loopcraft-chop-markers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Two seconds at 8 kHz (384 ticks at 120 BPM: a tick is 41â…” frames), one file marked and one not.
+        // Two seconds at 8 kHz (384 ticks at 120 BPM: a tick is 41 2/3 frames), one file marked and one not.
         let tone = AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] };
         let wav = loopcraft_audiofile::encode_wav(&tone, loopcraft_audiofile::WavFormat::Float32);
         let (marked, plain) = (dir.join("marked.wav"), dir.join("plain.wav"));
@@ -717,7 +743,9 @@ mod tests {
 
     #[test]
     fn marker_parts_resume_at_a_wrapped_or_delayed_cue_and_inside_fades() {
-        for (cue, offset, delay, looped, cut, seek) in [(6000, 216, 0.0, true, 24, 144), (2000, 0, 0.25, false, 96, 48), (2000, 24, 0.0, false, 24, 48)] {
+        // The last: a cue at tick 25.99 rounds up, so the part before must not play the frame the part after starts on.
+        let cases = [(6000, 216, 0.0, true, 24, 144), (2000, 0, 0.25, false, 96, 48), (2000, 24, 0.0, false, 24, 48), (1083, 0, 0.0, false, 26, 26)];
+        for (cue, offset, delay, looped, cut, seek) in cases {
             let mut s = Session::default();
             let faded = !looped && delay == 0.0;
             let audio = (0..16_000).map(|i| if faded || i >= cue { 0.5 } else { 0.0 }).collect();
@@ -748,11 +776,85 @@ mod tests {
         }
     }
 
+    /// A steady marked sample cut at frame 2000 (tick 48), on a sampler channel set up by `set`.
+    fn steady_marked(set: impl FnOnce(&mut loopcraft_project::Plugin)) -> Session {
+        let mut s = Session::default();
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] }, vec![2000]);
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        let ch = run(&mut s, "channel.add", json!({"kind": "sampler", "sample": "cue.wav"}))["channel"].as_u64().unwrap() as usize;
+        run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 0, "len": 240}));
+        set(&mut s.edit().channels[ch].plugin);
+        s
+    }
+
+    #[test]
+    fn a_marker_part_carries_on_the_sampler_envelope() {
+        // A half-second attack is halfway up at the cue, in both of the sampler's envelope curves.
+        for curve in [0.0, 1.0] {
+            let mut s = steady_marked(|p| {
+                p.set(sampler::ATTACK, 0.5);
+                p.set(sampler::CURVE, curve);
+            });
+            let before = marker_render(&s, 192);
+            run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+            assert_eq!(shapes(&s)[1].0, 48);
+            let after = marker_render(&s, 192);
+            assert!(before[2000] > 0.1 && before[2000] < 0.4, "curve {curve}: {}", before[2000]);
+            for i in 1800..4000 {
+                assert!((after[i] - before[i]).abs() < 0.012, "curve {curve}, frame {i}: {} vs {}", after[i], before[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fade_set_on_a_marker_part_starts_at_its_edge() {
+        let mut s = steady_marked(|_| {});
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 1, "fade_in": 48}));
+        let after = marker_render(&s, 192);
+        // From silence at the cut, frame 2000, up to full level two steps on.
+        assert!(after[2000].abs() < 0.02 && after[1990] > 0.35 && after[4100] > 0.35, "{} {} {}", after[1990], after[2000], after[4100]);
+    }
+
+    #[test]
+    fn a_tempo_warped_marker_part_slipped_back_plays_from_its_new_offset() {
+        use loopcraft_project::TEMPO_RANGE;
+        let mut s = Session::default();
+        // A ramp, so where in the sample a frame comes from shows.
+        let ramp = (0..16_000).map(|frame| frame as f32 / 16_000.0).collect();
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![ramp] }, vec![6000]);
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        let ch = run(&mut s, "channel.add", json!({"kind": "sampler", "sample": "cue.wav"}))["channel"].as_u64().unwrap() as usize;
+        s.edit().channels[ch].plugin.set(sampler::STRETCH, 1.0);
+        s.edit().channels[ch].plugin.set(sampler::TEMPO, 120.0);
+        let sixty = (60.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+        s.edit().automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, sixty)], ..AutomationClip::default() });
+        let auto =
+            Clip { track: 1, start: 0, len: 384, offset: 0, source: ClipSource::Automation { index: 0 }, muted: false, group: 0, audio: Default::default() };
+        s.edit().clips.push(auto);
+        run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 0, "len": 240}));
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 24}));
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 1}));
+        let len = s.project.clips[1].len;
+        assert!(len < 240 && s.project.clips[1].offset == 24);
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 0}));
+        let slipped = marker_render(&s, len);
+        // The same clip uncut, slipped back as far and as long as the part.
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        (s.edit().clips[1].offset, s.edit().clips[1].len) = (0, len);
+        let reference = marker_render(&s, len);
+        // At 60 BPM a tick is 83 1/3 frames.
+        for i in 200..(len as usize * 250 / 3 - 200) {
+            assert!((slipped[i] - reference[i]).abs() < 0.012, "frame {i}: {} vs {}", slipped[i], reference[i]);
+        }
+    }
+
     #[test]
     fn marker_cuts_follow_how_the_sampler_plays_the_clip() {
         use loopcraft_audio::{PlayMode, render_span};
         use loopcraft_project::{TEMPO_RANGE, sampler::*};
-        // Two seconds at 8 kHz, silent up to the first cue; 120 BPM, so a tick is 41â…” frames.
+        // Two seconds at 8 kHz, silent up to the first cue; 120 BPM, so a tick is 41 2/3 frames.
         let mut s = Session::default();
         let audio: Vec<f32> = (0..16_000).map(|frame| if frame < 2000 { 0.0 } else { 0.5 }).collect();
         s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![audio] }, vec![2000, 12_000]);
@@ -994,6 +1096,27 @@ mod tests {
         let before = (s.project.clone(), s.history().0.len());
         assert!(s.execute("playlist.mergeAutomation", &json!({"clips": [4, 5]})).unwrap_err().to_string().contains("points"));
         assert_eq!((s.project.clone(), s.history().0.len()), before);
+    }
+
+    #[test]
+    fn merging_cannot_turn_a_final_jump_into_a_winning_overlap() {
+        let mut s = Session::default();
+        for (start, end) in [(0.5, 0.5), (0.2, 0.8), (0.4, 0.4)] {
+            run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, start], [768, end]]}));
+        }
+        run(&mut s, "automation.shape", json!({"automation": 1, "index": 0, "mode": "hold"}));
+        for (index, start) in [(0, 768), (1, 0), (2, 792)] {
+            run(&mut s, "playlist.addClip", json!({"automation": index, "start": start}));
+        }
+        let before = s.project.clone();
+        // Clip 0 wins over the jump but loses to clip 2. No one list position can do both.
+        assert!(s.execute("playlist.mergeAutomation", &json!({"clips": [1, 2]})).unwrap_err().to_string().contains("overlap"));
+        assert_eq!(s.project, before);
+        // If it covers only the jump, the merged clip can go before it.
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 24}));
+        let tempo = loopcraft_audio::tempo_at(&s.project, 780.0);
+        run(&mut s, "playlist.mergeAutomation", json!({"clips": [1, 2]}));
+        assert_eq!(loopcraft_audio::tempo_at(&s.project, 780.0), tempo);
     }
 
     #[test]

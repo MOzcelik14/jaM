@@ -10,8 +10,8 @@ use std::sync::Arc;
 use loopcraft_midi::sync::{Cue, SyncMessage};
 use loopcraft_project::PITCH_BEND;
 
-/// A key going down or up on a MIDI keyboard, and the MIDI channel it came on (which only the
-/// performance pads go by: a keyboard plays on any channel).
+/// A key going down or up on a MIDI keyboard, and the MIDI channel it came on (which the
+/// performance pads and the rack preview go by: a keyboard plays on any other channel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MidiNote {
     /// 0..=15.

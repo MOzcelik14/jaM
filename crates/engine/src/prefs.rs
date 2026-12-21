@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use loopcraft_audio::ClickSound;
 use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,13 +25,13 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
+        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, metronome_sound (beep|wood|cowbell|tick: the click of the metronome and the count-in), typing_keyboard, record_audio, precount, precount_bars (1–4), start_on_input, blend_notes, loop_record, record_steps, step_edit, \
          auto_scroll, smooth_scroll, record_automation, punch, remember_start, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
     no_history(cmd(
@@ -61,7 +62,9 @@ pub const COMMANDS: &[Command] = &[
         "MIDI input velocity curve",
         "",
         "",
-        "port (a MIDI input port's name), curve? (linear|soft|hard|fixed), amount? (0–1: how far soft or hard bends; the velocity fixed plays at)",
+        "port (a MIDI input port's name), curve? (linear|soft|hard|fixed|custom), amount? (0–1: how far soft or hard bends; the velocity fixed plays at), \
+         points? ([[struck, played], …] MIDI velocities 0–127 that custom runs through in straight lines, from [0, 0] to [127, 127]; at most 16, one per struck velocity; \
+         given alone, they make the curve custom)",
         velocity,
     ),
     cmd("options.midi", "MIDI settings", "Options/MIDI settings", "", "", |s, _| open(s, Tab::Midi)),
@@ -134,6 +137,8 @@ pub struct Prefs {
     /// How the workspace windows are laid out (`view.layout`).
     pub layout: views::Layout,
     pub metronome: bool,
+    /// What the metronome and the count-in click with.
+    pub metronome_sound: ClickSound,
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input.
     pub record_audio: bool,
@@ -170,6 +175,9 @@ pub struct Prefs {
     pub midi_velocity: BTreeMap<String, Velocity>,
     /// The MIDI output port notes and clock are sent to, by name; empty is none.
     pub midi_output_port: String,
+    /// The MIDI channel, 1–16, whose keys play the channel rack's rows in turn from
+    /// [`RACK_PREVIEW_KEY`] up, each at its own pitch; 0 is none.
+    pub midi_rack_preview: u8,
     /// MIDI remote control, output, master sync, external clock and time code (the Options menu's switches).
     #[serde(flatten)]
     pub controllers: Switches,
@@ -206,6 +214,7 @@ impl Default for Prefs {
             theme: Theme::default(),
             layout: views::Layout::default(),
             metronome: false,
+            metronome_sound: ClickSound::default(),
             typing_keyboard: true,
             record_audio: false,
             record: RecordOptions::default(),
@@ -224,6 +233,7 @@ impl Default for Prefs {
             midi_inputs: BTreeSet::new(),
             midi_velocity: BTreeMap::new(),
             midi_output_port: String::new(),
+            midi_rack_preview: 0,
             controllers: Switches::default(),
             shortcuts: BTreeMap::new(),
             script_shortcuts: BTreeMap::new(),
@@ -253,13 +263,21 @@ const MODIFIERS: [&str; 3] = ["Ctrl", "Shift", "Alt"];
 
 /// How hard the notes of a MIDI input port play, from how hard its keys are struck: what
 /// [`Velocity::apply`] makes of a velocity, before the channel's own response to it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Velocity {
     pub curve: VelocityCurve,
     /// 0–1: how far a soft or hard curve bends, or the velocity a fixed one plays at.
     pub amount: f64,
+    /// The `[struck, played]` MIDI velocities (0–127) a custom curve runs through in straight
+    /// lines, by struck velocity, one point to a struck velocity; from 0 to the first and from the
+    /// last to 127 it runs to `[0, 0]` and `[127, 127]`. Kept when another curve is chosen.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[u8; 2]>,
 }
+
+/// Most points a custom velocity curve keeps.
+pub const MAX_VELOCITY_POINTS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -273,47 +291,84 @@ pub enum VelocityCurve {
     Hard,
     /// Every note at `amount`.
     Fixed,
+    /// Through `points`.
+    Custom,
 }
 
 impl Default for Velocity {
     fn default() -> Self {
-        Velocity { curve: VelocityCurve::Linear, amount: 0.5 }
+        Velocity { curve: VelocityCurve::Linear, amount: 0.5, points: Vec::new() }
     }
 }
 
 impl Velocity {
-    fn clamped(self) -> Self {
-        Velocity { amount: if self.amount.is_finite() { self.amount.clamp(0.0, 1.0) } else { 0.5 }, ..self }
+    fn clamped(mut self) -> Self {
+        self.amount = self.amount();
+        // In order of struck velocity, the last given for one kept.
+        let mut points = BTreeMap::new();
+        for [x, y] in self.points {
+            points.insert(x.min(127), y.min(127));
+        }
+        self.points = points.into_iter().take(MAX_VELOCITY_POINTS).map(|(x, y)| [x, y]).collect();
+        self
+    }
+
+    fn amount(&self) -> f64 {
+        if self.amount.is_finite() { self.amount.clamp(0.0, 1.0) } else { 0.5 }
     }
 
     /// The MIDI velocity (1–127) a key struck at `vel` plays at; 0, a key let go, stays 0.
-    pub fn apply(self, vel: u8) -> u8 {
+    pub fn apply(&self, vel: u8) -> u8 {
         if vel == 0 {
             return 0;
         }
-        let (x, amount) = (f64::from(vel.min(127)) / 127.0, self.clamped().amount);
+        let (x, amount) = (f64::from(vel.min(127)) / 127.0, self.amount());
         // Up to x^4 hard and x^(1/4) soft: at amount 0 both are linear.
         let y = match self.curve {
             VelocityCurve::Linear => x,
             VelocityCurve::Soft => x.powf(1.0 / (1.0 + 3.0 * amount)),
             VelocityCurve::Hard => x.powf(1.0 + 3.0 * amount),
             VelocityCurve::Fixed => amount,
+            VelocityCurve::Custom => self.through(vel.min(127)) / 127.0,
         };
         (y * 127.0).round().clamp(1.0, 127.0) as u8
     }
+
+    /// Where the custom curve is at the struck velocity `vel`, 0–127, between the points either side.
+    fn through(&self, vel: u8) -> f64 {
+        let below = self.points.iter().rev().find(|[x, _]| *x <= vel).unwrap_or(&[0, 0]);
+        let above = self.points.iter().find(|[x, _]| *x >= vel).unwrap_or(&[127, 127]);
+        let ([x0, y0], [x1, y1]) = (below.map(f64::from), above.map(f64::from));
+        if x1 <= x0 { y0 } else { y0 + (y1 - y0) * (f64::from(vel) - x0) / (x1 - x0) }
+    }
+}
+
+/// The key of the rack preview's MIDI channel that plays the first row: C4.
+pub const RACK_PREVIEW_KEY: u8 = 48;
+
+/// The MIDI channel (0..=15) whose keys play the channel rack's rows in turn, if one is set.
+pub fn rack_preview_channel() -> Option<u8> {
+    with(|prefs| prefs.midi_rack_preview.checked_sub(1))
 }
 
 /// The velocity curve of the MIDI input port `port`.
 pub fn velocity_of(port: &str) -> Velocity {
-    with(|prefs| prefs.midi_velocity.get(port).copied().unwrap_or_default())
+    with(|prefs| prefs.midi_velocity.get(port).cloned().unwrap_or_default())
 }
 
 fn velocity(s: &mut Session, p: &Value) -> Result<Value> {
     let port = text(p, "port").ok_or_else(|| Error::BadParam("'port' (a MIDI input port's name) is required".into()))?;
     let mut prefs = s.prefs();
-    let mut velocity = prefs.midi_velocity.get(port).copied().unwrap_or_default();
+    let mut velocity = prefs.midi_velocity.get(port).cloned().unwrap_or_default();
+    // Points given make the curve custom, unless a curve is named too.
+    if let Some(points) = p.get("points") {
+        velocity.points = serde_json::from_value(points.clone())
+            .map_err(|_| Error::BadParam(format!("'points' is a list of [struck, played] velocities (0–127), not {points}")))?;
+        velocity.curve = VelocityCurve::Custom;
+    }
     if let Some(curve) = p.get("curve") {
-        velocity.curve = serde_json::from_value(curve.clone()).map_err(|_| Error::BadParam(format!("{curve} is not a curve: linear, soft, hard or fixed")))?;
+        velocity.curve =
+            serde_json::from_value(curve.clone()).map_err(|_| Error::BadParam(format!("{curve} is not a curve: linear, soft, hard, fixed or custom")))?;
     }
     if let Some(amount) = p.get("amount") {
         velocity.amount = amount.as_f64().ok_or_else(|| Error::BadParam(format!("'amount' is 0–1, not {amount}")))?;
@@ -579,9 +634,11 @@ impl Prefs {
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
         self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
         self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
+        self.record.precount_bars = self.record.precount_bars.clamp(1, crate::recopts::MAX_PRECOUNT_BARS);
         self.ui_scale = self.ui_scale.filter(|scale| scale.is_finite()).map(|scale| scale.clamp(0.5, 2.5));
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
+        self.midi_rack_preview = self.midi_rack_preview.min(16);
         self.controllers.timecode_fps = loopcraft_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
         for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
@@ -596,10 +653,16 @@ impl Prefs {
             .filter(|(_, velocity)| *velocity != Velocity::default())
             .take(MAX_PORTS)
             .collect();
-        // Only real commands and well-formed shortcuts survive a hand-edited file.
+        // Only real commands and well-formed shortcuts survive a hand-edited file. One of the keys
+        // that move the keyboard among the controls leaves its command with none: its own could
+        // have been given to another since.
+        let usable = |keys: &str| spelled(keys).filter(|keys| navigation(keys).is_none());
         self.shortcuts = std::mem::take(&mut self.shortcuts)
             .into_iter()
-            .filter_map(|(id, keys)| Some((own_shortcut(&id).map(|_| id)?, if keys.is_empty() { keys } else { spelled(&keys)? })))
+            .filter_map(|(id, keys)| {
+                let keys = if keys.is_empty() { keys } else { spelled(&keys)? };
+                Some((own_shortcut(&id).map(|_| id)?, usable(&keys).unwrap_or_default()))
+            })
             .collect();
         // And of the scripts, all but the ones known to be gone (a folder that cannot be read just
         // now loses nothing), each bound to a well-formed shortcut that nothing else has: a command
@@ -616,7 +679,7 @@ impl Prefs {
             self.script_shortcuts = std::mem::take(&mut self.script_shortcuts)
                 .into_iter()
                 .filter_map(|(name, keys)| {
-                    Some(((!crate::scripts::gone(&name, all.as_ref())).then_some(name)?, spelled(&keys).filter(|keys| !clipboard(keys))?))
+                    Some(((!crate::scripts::gone(&name, all.as_ref())).then_some(name)?, usable(&keys).filter(|keys| !clipboard(keys))?))
                 })
                 .filter(|(_, keys)| taken.insert(keys.clone()))
                 .collect();
@@ -830,6 +893,18 @@ pub fn scoped_keys(shortcut: &str) -> String {
     parts.join("+")
 }
 
+/// Why a combination can run no command or script at all: it is one of the keys that move the
+/// keyboard among the controls, which the app's shortcuts would otherwise take first.
+fn navigation(shortcut: &str) -> Option<&'static str> {
+    match shortcut {
+        "Tab" | "Shift+Tab" => Some("Tab and Shift+Tab move the keyboard among the controls"),
+        "F10" | "Shift+F10" => Some("F10 puts the keyboard on the menu bar and Shift+F10 opens a control's menu"),
+        "Escape" => Some("Escape lets go of the control or menu that has the keyboard"),
+        "Up" | "Down" | "Left" | "Right" => Some("the arrows move the keyboard within the controls"),
+        _ => None,
+    }
+}
+
 /// Binds a combination to a command or one of the user's scripts, taking it from whichever
 /// command or script had it.
 fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
@@ -861,6 +936,9 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
     let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
     if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || scope == crate::PLAYLIST_GRID) {
         return Err(Error::BadParam(format!("{wanted} cannot run a grid command: {why}")));
+    }
+    if let Some(why) = navigation(&wanted) {
+        return Err(Error::BadParam(format!("{wanted} cannot run a command or script: {why}")));
     }
     let mut prefs = s.prefs();
     let taken = |keys: &str| !wanted.is_empty() && if scope.is_empty() { keys == wanted } else { scoped_keys(keys) == scoped_keys(&wanted) };
@@ -1010,6 +1088,18 @@ pub(crate) mod tests {
                 assert_eq!(shortcut_of(id), "Delete");
             }
         }
+        // The keys that move the keyboard among the controls run no command or script anywhere,
+        // not even from a file or options.set; Ctrl+Tab and Shift+Left still can.
+        for keys in ["Tab", "Shift+Tab", "Esc", "F10", "Shift+F10", "Left", "ArrowUp"] {
+            let Err(Error::BadParam(why)) = bind(s, json!({"command": "options.metronome", "shortcut": keys})) else { panic!("accepted {keys}") };
+            assert!(why.contains("cannot run a command or script"), "{why}");
+            assert_eq!(shortcut_of("options.metronome"), "Ctrl+M");
+        }
+        let saved = Prefs { shortcuts: [("options.metronome".to_string(), "F10".to_string())].into(), ..Prefs::default() }.clamped();
+        assert_eq!(saved.shortcut_of("options.metronome"), "");
+        bind(s, json!({"command": "options.metronome", "shortcut": "Ctrl+Tab"})).unwrap();
+        bind(s, json!({"command": "options.metronome", "shortcut": "Shift+Left"})).unwrap();
+        bind(s, json!({"command": "options.metronome"})).unwrap();
         assert_eq!((shortcut_of("pianoRoll.moveLeft"), shortcut_of("marker.prev")), ("Alt+Left".into(), "Alt+Left".into()));
 
         // '' unbinds; leaving the shortcut out gives the command its own back, taking it from its holder.
@@ -1243,13 +1333,32 @@ pub(crate) mod tests {
         assert_eq!(out["midi_velocity"], json!({"Keys": {"curve": "hard", "amount": 0.5}}));
         set(s, json!({"port": "Keys", "amount": 7})).unwrap();
         store(None);
-        assert_eq!(velocity_of("Keys"), Velocity { curve: VelocityCurve::Hard, amount: 1.0 }, "held to 0–1, and on disk");
+        assert_eq!(velocity_of("Keys"), Velocity { curve: VelocityCurve::Hard, amount: 1.0, ..Velocity::default() }, "held to 0–1, and on disk");
+        // Points make the curve custom: in order, one per struck velocity, held to 0–127, and on disk.
+        let out = set(s, json!({"port": "Drums", "points": [[96, 88], [32, 40], [200, 255], [32, 48]]})).unwrap();
+        assert_eq!(out["midi_velocity"]["Drums"], json!({"curve": "custom", "amount": 0.5, "points": [[32, 48], [96, 88], [127, 127]]}));
+        set(s, json!({"port": "Drums", "points": (0..40).map(|x| [x, x]).collect::<Vec<_>>()})).unwrap();
+        assert_eq!(velocity_of("Drums").points.len(), MAX_VELOCITY_POINTS);
+        set(s, json!({"port": "Drums", "points": [[32, 48], [96, 88]]})).unwrap();
+        // Another curve keeps them for when custom is chosen again.
+        set(s, json!({"port": "Drums", "curve": "soft"})).unwrap();
+        set(s, json!({"port": "Drums", "curve": "custom"})).unwrap();
+        store(None);
+        assert_eq!([32, 96, 0].map(|vel| velocity_of("Drums").apply(vel)), [48, 88, 0], "the same response after a restart");
+        s.execute("options.set", &json!({"midi_velocity": {}})).unwrap();
+        set(s, json!({"port": "Keys", "curve": "hard", "amount": 1.0})).unwrap();
         // Back to linear it is not kept; a bad curve or amount is an error that changes nothing.
         set(s, json!({"port": "Pads", "curve": "fixed", "amount": 0.25})).unwrap();
         let out = set(s, json!({"port": "Keys", "curve": "linear", "amount": 0.5})).unwrap();
         assert_eq!(out["midi_velocity"], json!({"Pads": {"curve": "fixed", "amount": 0.25}}));
         let kept = s.prefs();
-        for bad in [json!({"port": "Pads", "curve": "steep"}), json!({"port": "Pads", "amount": "loud"}), json!({"curve": "soft"})] {
+        for bad in [
+            json!({"port": "Pads", "curve": "steep"}),
+            json!({"port": "Pads", "amount": "loud"}),
+            json!({"curve": "soft"}),
+            json!({"port": "Pads", "points": [[32, -1]]}),
+            json!({"port": "Pads", "points": [32, 48]}),
+        ] {
             assert!(matches!(set(s, bad.clone()), Err(Error::BadParam(_))), "{bad} was accepted");
         }
         assert_eq!(s.prefs(), kept);
@@ -1257,7 +1366,7 @@ pub(crate) mod tests {
 
     #[test]
     fn velocity_curves_bend_how_hard_a_key_plays() {
-        let curve = |curve, amount| Velocity { curve, amount };
+        let curve = |curve, amount| Velocity { curve, amount, ..Velocity::default() };
         use VelocityCurve::*;
         for vel in [1, 40, 64, 100, 127] {
             assert_eq!(curve(Linear, 0.9).apply(vel), vel, "as struck");
@@ -1270,6 +1379,19 @@ pub(crate) mod tests {
         assert_eq!((curve(Hard, 1.0).apply(1), curve(Fixed, 0.0).apply(100)), (1, 1), "a key that is struck sounds");
         assert_eq!((curve(Fixed, 1.0).apply(0), curve(Soft, f64::NAN).apply(0)), (0, 0), "a key let go stays let go");
         assert_eq!(curve(Soft, f64::NAN).apply(16), curve(Soft, 0.5).apply(16), "a damaged amount is the middle");
+    }
+
+    #[test]
+    fn a_custom_velocity_curve_runs_through_its_points() {
+        let custom = |points: &[[u8; 2]]| Velocity { curve: VelocityCurve::Custom, points: points.to_vec(), ..Velocity::default() };
+        let shaped = custom(&[[32, 48], [96, 88]]);
+        assert_eq!([0, 1, 16, 32, 64, 96, 127, 200].map(|vel| shaped.apply(vel)), [0, 2, 24, 48, 68, 88, 127, 127]);
+        for vel in [1, 64, 127] {
+            assert_eq!(custom(&[]).apply(vel), vel, "no points is linear");
+        }
+        // Points at the ends take the place of [0, 0] and [127, 127]; a struck key still sounds.
+        let flat = custom(&[[0, 0], [64, 0], [127, 100]]);
+        assert_eq!([1, 64, 127].map(|vel| flat.apply(vel)), [1, 1, 100]);
     }
 
     /// Part of the one test below.
@@ -1363,20 +1485,29 @@ pub(crate) mod tests {
             "midi_inputs": ["Keys", "Pads"], "midi_velocity": {"Keys": {"curve": "soft", "amount": 0.25}}, "shortcuts": {"file.save": "Ctrl+K"}, "script_shortcuts": {}, "hidden_toolbars": ["snap"],
             "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
             "background": "grid", "background_tone": "mint", "groups": true,
-            "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
             "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true, "show_welcome": false,
             "high_contrast": true, "reduce_motion": true, "version": PREFS_VERSION,
         });
         // (More than one `json!` takes at once.)
-        let recording = json!({"punch": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
-        let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
+        let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
+        let midi = json!({
+            "midi_output_port": "Synth", "midi_rack_preview": 10, "midi_remote": true, "midi_output": true, "midi_sync": false,
+            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
+        });
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, sync, installed, json!({"always_piano_roll": true})] {
+        for more in [recording, midi, installed, json!({"always_piano_roll": true, "metronome_sound": "cowbell"})] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
-        assert!(s.metronome && !s.typing_keyboard && s.record_audio && s.view.theme == Theme::Light && s.with_renderer(|r| r.metronome));
+        assert!(
+            s.metronome
+                && !s.typing_keyboard
+                && s.record_audio
+                && s.view.theme == Theme::Light
+                && s.with_renderer(|r| r.metronome && r.click_sound == ClickSound::Cowbell)
+        );
+        assert_eq!(s.record.precount_bars, 2);
         assert!(s.record.precount && s.record.step_edit && !s.record.blend_notes && !s.record.auto_scroll && s.record.smooth_scroll && s.record.remember_start);
         assert!(!s.can_undo() && !s.dirty, "preferences are not project edits");
         store(None);
@@ -1392,6 +1523,11 @@ pub(crate) mod tests {
         // The existing option commands and the preferences are one state.
         next.execute("options.metronome", &json!({"on": false})).unwrap();
         assert_eq!(next.execute("options.get", &json!({})).unwrap()["metronome"], false);
+        // Choosing its sound leaves it on or off; the renderer clicks with it.
+        assert_eq!(next.execute("options.metronome", &json!({"sound": "wood"})).unwrap(), json!({"on": false, "sound": "wood"}));
+        assert_eq!(next.execute("options.metronome", &json!({"on": true, "sound": "tick"})).unwrap(), json!({"on": true, "sound": "tick"}));
+        assert!(next.with_renderer(|r| r.metronome && r.click_sound == ClickSound::Tick) && stored().metronome_sound == ClickSound::Tick);
+        assert!(next.execute("options.metronome", &json!({"sound": "gong"})).is_err() && next.metronome);
 
         // Clamping; 0 stays "device default".
         let before = revision();
@@ -1402,8 +1538,17 @@ pub(crate) mod tests {
             (&json!(16), &json!(192_000), &json!(2.5), &json!(5), &json!(522.0))
         );
         assert!(revision() > before);
-        let out = next.execute("options.set", &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999})).unwrap();
-        assert_eq!((&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"]), (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126)));
+        let out = next
+            .execute(
+                "options.set",
+                &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999, "midi_rack_preview": 200, "precount_bars": 9}),
+            )
+            .unwrap();
+        assert_eq!(
+            (&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"], &out["midi_rack_preview"], &out["precount_bars"]),
+            (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126), &json!(16), &json!(4))
+        );
+        assert_eq!(next.execute("options.set", &json!({"precount_bars": 0})).unwrap()["precount_bars"], 1);
         let out = next.execute("options.set", &json!({"buffer_size": 0, "sample_rate": 0, "output_device": "x".repeat(1000)})).unwrap();
         assert_eq!((&out["buffer_size"], &out["sample_rate"], out["output_device"].as_str().unwrap().len()), (&json!(0), &json!(0), MAX_NAME));
 
@@ -1506,6 +1651,14 @@ pub(crate) mod tests {
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
         assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Charcoal, Prefs::default()));
         std::fs::remove_file(&path).unwrap();
+
+        // A directory at the file destination makes the save fail on every platform.
+        std::fs::create_dir(&path).unwrap();
+        let out = next.execute("options.metronome", &json!({"sound": "wood"})).unwrap();
+        assert!(out["warning"].as_str().unwrap().contains("not saved"));
+        assert_eq!(out["sound"], "wood");
+        assert_eq!(next.with_renderer(|r| r.click_sound), ClickSound::Wood);
+        std::fs::remove_dir(&path).unwrap();
         store(None);
     }
 }

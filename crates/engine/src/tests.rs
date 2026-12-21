@@ -129,6 +129,89 @@ fn a_command_that_changes_nothing_is_no_undo_step() {
 }
 
 #[test]
+fn mixer_tracks_selected_together_move_as_one_until_they_are_renumbered() {
+    let mut s = Session::default();
+    for insert in 1..=3 {
+        run(&mut s, "mixer.set", json!({"insert": insert, "volume": 0.5}));
+    }
+    let levels = |s: &Session| s.project.mixer[1..=3].iter().map(|ins| ins.volume).collect::<Vec<_>>();
+    run(&mut s, "mixer.select", json!({"insert": 3, "inserts": [1, 3]}));
+    assert_eq!(s.inserts(), [1, 3]);
+    let steps = s.history().0.len();
+    for volume in [0.4, 0.3] {
+        run(&mut s, "mixer.set", json!({"insert": 3, "inserts": [1, 3], "volume": volume, "drag": "fader"}));
+        // Playback takes each move whole: never one track moved and the other not yet.
+        let heard = s.with_renderer(|r| r.project());
+        assert_eq!(heard.mixer[1..=3].iter().map(|ins| ins.volume).collect::<Vec<_>>(), [volume, 0.5, volume]);
+    }
+    assert_eq!(s.history().0.len(), steps + 1, "the drag is one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(levels(&s), [0.5, 0.5, 0.5]);
+    assert!(s.execute("mixer.set", &json!({"inserts": [1, 99], "volume": 0.1})).is_err());
+    assert_eq!(levels(&s), [0.5, 0.5, 0.5], "a track that is not there sets none");
+
+    // Selecting one track alone ends it, whatever selects it.
+    run(&mut s, "mixer.select", json!({"insert": 1}));
+    assert_eq!(s.inserts(), [1]);
+    // The group is positions: a move ends it, and so does any undo or redo (it may hold a move).
+    run(&mut s, "mixer.moveInsert", json!({"insert": 3, "to": 1}));
+    run(&mut s, "mixer.select", json!({"insert": 1, "inserts": [1, 3]}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.inserts(), [s.insert]);
+    // A script's move is undone and redone as one step with the rest of the script: either way ends it.
+    run(&mut s, "script.run", json!({"text": "mixer.moveInsert {\"insert\": 3, \"to\": 1}"}));
+    for step in ["edit.undo", "edit.redo"] {
+        run(&mut s, "mixer.select", json!({"insert": 1, "inserts": [1, 3]}));
+        run(&mut s, step, json!({}));
+        assert_eq!(s.inserts(), [s.insert], "{step}");
+    }
+    run(&mut s, "mixer.select", json!({"insert": 1, "inserts": [1, 3]}));
+    run(&mut s, "mixer.addInsert", json!({}));
+    assert_eq!(s.inserts(), [s.insert]);
+    // Another edit leaves it be.
+    run(&mut s, "mixer.select", json!({"insert": 1, "inserts": [1, 3]}));
+    run(&mut s, "mixer.set", json!({"insert": 2, "name": "Bus"}));
+    assert_eq!(s.inserts(), [1, 3]);
+}
+
+#[test]
+fn mixer_tracks_moved_together_are_heard_together() {
+    // The same tone on tracks 1, 2 and 3, held through the pattern.
+    let mut s = Session::default();
+    for insert in 1..=3 {
+        let added = run(&mut s, "channel.add", json!({"kind": "fm"}));
+        let channel = added["channel"].clone();
+        run(&mut s, "channel.set", json!({"channel": channel, "insert": insert}));
+        run(&mut s, "channel.select", json!({"channel": channel}));
+        run(&mut s, "note.add", json!({"start": 0, "key": 60, "len": 16 * STEP}));
+        run(&mut s, "mixer.set", json!({"insert": insert, "volume": 0.5}));
+    }
+    run(&mut s, "transport.play", json!({}));
+    let mut block = vec![0.0f32; 2 * 960];
+    // Each track's peak over a block, against the middle track's.
+    let mut heard = |s: &Session| {
+        s.with_renderer(|r| r.render(&mut block));
+        let peaks = s.with_renderer(|r| r.peaks.clone());
+        let middle = peaks[2][0];
+        assert!(middle > 0.01, "{peaks:?}");
+        [peaks[1][0] / middle, peaks[3][0] / middle]
+    };
+    let near = |[a, b]: [f32; 2], to: f32| (a - to).abs() < 0.02 && (b - to).abs() < 0.02;
+    assert!(near(heard(&s), 1.0));
+    let steps = s.history().0.len();
+    for volume in [0.25, 0.125] {
+        run(&mut s, "mixer.set", json!({"insert": 3, "inserts": [1, 3], "volume": volume, "drag": "fader"}));
+        // The next block is the first at the new level: both moved tracks, the middle one as it was.
+        let ratios = heard(&s);
+        assert!(near(ratios, volume / 0.5), "{volume}: {ratios:?}");
+        assert_eq!(s.project.mixer[2].volume, 0.5);
+    }
+    assert_eq!(s.history().0.len(), steps + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(near(heard(&s), 1.0));
+}
+
+#[test]
 fn undo_and_redo_keep_the_rack_selection_on_its_channels() {
     let mut s = Session::default();
     let added = run(&mut s, "channel.add", json!({"kind": "pluck"}));
@@ -350,6 +433,11 @@ fn versions_revert_metronome_and_view() {
     run(&mut s, "file.save", json!({"path": dir.join("beat").to_str().unwrap()}));
     assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_2.loopproj"));
     assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_3.loopproj"));
+    // From the reopened original, a new version skips the numbers taken and leaves them as they are.
+    let beat_2 = std::fs::read(dir.join("beat_2.loopproj")).unwrap();
+    run(&mut s, "file.open", json!({"path": dir.join("beat.loopproj").to_str().unwrap()}));
+    assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_4.loopproj"));
+    assert_eq!(std::fs::read(dir.join("beat_2.loopproj")).unwrap(), beat_2);
     run(&mut s, "transport.tempo", json!({"bpm": 77}));
     run(&mut s, "file.revert", json!({}));
     assert_eq!(s.project.tempo, 130.0);
@@ -364,6 +452,98 @@ fn versions_revert_metronome_and_view() {
     assert_eq!(run(&mut s, "options.typingKeyboard", json!({}))["on"], false);
     run(&mut s, "transport.panic", json!({}));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn half_speed_plays_slower_but_never_while_audio_is_captured() {
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "transport.halfSpeed", json!({}))["on"], true);
+    let renderer = |s: &Session| s.with_renderer(|r| r.half_speed());
+    assert!(renderer(&s) && s.checked("transport.halfSpeed") == Some(true) && s.inspect()["transport"]["half_speed"] == true);
+    // Audio takes are cut at the real tempo: armed to record audio in song mode, it plays at full speed.
+    run(&mut s, "tools.recordAudio", json!({}));
+    run(&mut s, "transport.stop", json!({}));
+    let state = run(&mut s, "transport.halfSpeed", json!({"on": true}));
+    assert_eq!(state, json!({"on": true, "active": false, "suspended": "Audio recording is armed in Song mode"}));
+    let transport = &s.inspect()["transport"];
+    assert_eq!(transport["half_speed"], state["on"]);
+    assert_eq!(transport["half_speed_active"], renderer(&s));
+    assert_eq!(transport["half_speed_suspended"], state["suspended"]);
+    assert!(!renderer(&s));
+    run(&mut s, "transport.record", json!({"on": false}));
+    let transport = &s.inspect()["transport"];
+    assert!(renderer(&s) && transport["half_speed_active"] == true && transport["half_speed_suspended"].is_null());
+}
+
+#[test]
+fn a_note_index_that_is_not_a_whole_number_picks_no_note() {
+    let mut s = Session::default();
+    run(&mut s, "pattern.clear", json!({}));
+    for key in [60, 62, 64] {
+        run(&mut s, "note.add", json!({"start": 0, "key": key}));
+    }
+    let keys = |s: &Session| s.project.patterns[0].notes[&1].iter().map(|n| n.key).collect::<Vec<_>>();
+    for bad in [json!(-1), json!(-0.5), json!(0.9), json!(1.5), json!("1")] {
+        assert!(s.execute("note.set", &json!({"index": bad, "key": 72})).is_err(), "note.set index {bad}");
+        assert!(s.execute("note.remove", &json!({"index": bad})).is_err(), "note.remove index {bad}");
+    }
+    assert_eq!(keys(&s), [60, 62, 64], "no note was changed or deleted");
+    // A whole number written with a fraction part is still that note.
+    run(&mut s, "note.set", json!({"index": 1.0, "key": 72}));
+    run(&mut s, "note.remove", json!({"index": 2}));
+    assert_eq!(keys(&s), [60, 72]);
+}
+
+#[test]
+fn new_versions_stay_beside_an_extensionless_project_in_a_dotted_folder() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-version-folder-{}", std::process::id()));
+    let songs = dir.join("my.songs");
+    let other = dir.join("my_2.songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.save", json!({"path": songs.join("beat.loopproj")}));
+    std::fs::rename(songs.join("beat.loopproj"), songs.join("beat")).unwrap();
+    std::fs::write(songs.join("beat_2.loopproj"), b"keep").unwrap();
+    run(&mut s, "file.open", json!({"path": songs.join("beat")}));
+    let saved = run(&mut s, "file.saveNewVersion", json!({}));
+    assert_eq!(saved["path"], json!(songs.join("beat_3.loopproj")));
+    assert_eq!(json!(s.path), saved["path"]);
+    assert!(songs.join("beat_3.loopproj").is_file());
+    assert_eq!(std::fs::read(songs.join("beat_2.loopproj")).unwrap(), b"keep");
+    assert!(!other.join("beat").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn concurrent_version_saves_keep_both_projects() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-concurrent-versions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("beat.loopproj");
+    run(&mut Session::default(), "file.save", json!({"path": original}));
+    let ready = std::sync::Barrier::new(2);
+    let save = |bpm| {
+        let mut s = Session::default();
+        run(&mut s, "file.open", json!({"path": original}));
+        run(&mut s, "transport.tempo", json!({"bpm": bpm}));
+        ready.wait();
+        let result = run(&mut s, "file.saveNewVersion", json!({}));
+        assert_eq!(json!(s.path), result["path"]);
+        std::path::PathBuf::from(s.path.unwrap())
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| save(90));
+        let second = save(110);
+        (first.join().unwrap(), second)
+    });
+    let mut paths = [first.clone(), second.clone()];
+    paths.sort();
+    assert_eq!(paths, [dir.join("beat_2.loopproj"), dir.join("beat_3.loopproj")]);
+    for (path, bpm) in [(first, 90.0), (second, 110.0)] {
+        let saved: Project = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.tempo, bpm);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -481,6 +661,32 @@ fn automation_commands() {
         assert!(s.execute("automation.add", &bad).is_err(), "{bad}");
     }
     assert!(s.execute("playlist.addClip", &json!({"automation": 7, "start": 0})).is_err());
+}
+
+#[test]
+fn a_negative_or_fractional_automation_index_names_nothing() {
+    let mut s = Session::default();
+    for insert in [1, 2] {
+        run(&mut s, "automation.add", json!({"target": {"type": "insert-volume", "insert": insert}, "points": [[0, 0.2], [96, 0.8], [192, 0.4]]}));
+    }
+    let before = s.project.clone();
+    for (id, p) in [
+        ("automation.removePoint", json!({"automation": 0, "index": -1})),
+        ("automation.removePoint", json!({"automation": 0, "index": 0.9})),
+        ("automation.removePoint", json!({"automation": -1, "index": 0})),
+        ("automation.point", json!({"automation": -1, "tick": 48, "value": 0.5})),
+        ("automation.point", json!({"automation": 0.5, "tick": 48, "value": 0.5})),
+        ("automation.points", json!({"automation": -1, "points": [[0, 0.1]]})),
+        ("automation.remove", json!({"automation": -1})),
+        ("automation.remove", json!({"automation": 1.5})),
+    ] {
+        assert!(s.execute(id, &p).is_err(), "{id} {p}");
+        assert_eq!(s.project, before, "{id} {p} changed the project");
+    }
+    // A whole number written with a fraction part is still the point or clip it names.
+    run(&mut s, "automation.removePoint", json!({"automation": 1.0, "index": 2.0}));
+    run(&mut s, "automation.remove", json!({"automation": 0.0}));
+    assert_eq!((s.project.automation.len(), s.project.automation[0].points.len()), (1, 2));
 }
 
 #[test]
@@ -680,4 +886,23 @@ fn note_commands_that_change_nothing_leave_no_undo_step_and_no_unsaved_work() {
     assert!(Session::new(old.clone()).project.patterns[0].notes.is_empty());
     s.replace_project(old, None);
     assert!(s.project.patterns[0].notes.is_empty());
+}
+
+#[test]
+fn note_set_and_remove_refuse_a_negative_or_fractional_index() {
+    let mut s = Session::default();
+    for start in [0, 24, 48] {
+        run(&mut s, "note.add", json!({"start": start, "key": 60}));
+    }
+    let before = s.project.clone();
+    for bad in [json!(-1), json!(-0.5), json!(0.9), json!(1.5), json!(null)] {
+        assert!(s.execute("note.remove", &json!({"index": bad})).is_err(), "note.remove {bad}");
+        assert!(s.execute("note.set", &json!({"index": bad, "key": 72})).is_err(), "note.set {bad}");
+    }
+    assert!(Arc::ptr_eq(&s.project, &before));
+    // A whole index works however it is written.
+    run(&mut s, "note.set", json!({"index": 1.0, "key": 72}));
+    run(&mut s, "note.remove", json!({"index": 0}));
+    let id = s.project.channels[0].id;
+    assert_eq!(s.project.patterns[0].notes[&id].iter().map(|n| n.key).collect::<Vec<_>>(), [72, 60]);
 }

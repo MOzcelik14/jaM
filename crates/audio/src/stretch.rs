@@ -124,9 +124,10 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
     (time != 1.0 || pitch != 1.0).then_some(Recipe { time, pitch, quality, bend: None })
 }
 
-/// Parts of a marker-cut placement share the original tempo-warped copy.
+/// Parts of a marker-cut placement share the original tempo-warped copy; one slipped to before
+/// where that copy begins in the sample is warped on its own.
 fn warp_window(clip: &Clip) -> (Tick, Tick, Tick) {
-    clip.audio.marker_slice.map_or((clip.start, clip.len, clip.offset), |part| {
+    clip.audio.marker_slice.filter(|part| clip.offset >= part.original_offset).map_or((clip.start, clip.len, clip.offset), |part| {
         (clip.start.saturating_sub(part.before), clip.len.saturating_add(part.before).saturating_add(part.after), part.original_offset)
     })
 }
