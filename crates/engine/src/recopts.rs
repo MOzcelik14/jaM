@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, flag, free_track, index, no_history, notes_mut, num, pattern_mut, tick};
+use crate::pianoroll::{InputKeys, InputSource};
 use crate::recording::core;
 use crate::steps::is_step;
 use crate::{Error, Result, Session};
@@ -24,7 +25,14 @@ use crate::{Error, Result, Session};
 const ON: &str = "on? (toggles when omitted)";
 
 pub const COMMANDS: &[Command] = &[
-    cmd("options.precount", "Recording precount", "Options/Recording precount", "", ON, |s, p| option(s, p, |o| &mut o.precount)),
+    cmd(
+        "options.precount",
+        "Recording precount",
+        "Options/Recording precount",
+        "",
+        "on? (toggles when omitted), bars? (1–4: how many bars are counted in; turns it on unless on is false)",
+        precount,
+    ),
     cmd("options.startOnInput", "Start on input", "Options/Start on input", "", ON, |s, p| option(s, p, |o| &mut o.start_on_input)),
     cmd("options.blendNotes", "Blend recorded notes", "Options/Blend recorded notes", "", ON, |s, p| option(s, p, |o| &mut o.blend_notes)),
     cmd(
@@ -64,7 +72,7 @@ pub const COMMANDS: &[Command] = &[
         "Play a note",
         "",
         "",
-        "key? (60), on? (true; false lets it go), channel?, vel? (0–1), seconds? (the clock, for the score log), grid? (step-edit note length in ticks)",
+        "key? (60), on? (true; false lets it go), channel?, vel? (0–1), seconds? (the clock, for the score log), grid? (step-edit note length in ticks), source? (midi|typing), port?, midiChannel? (0–15)",
         key,
     ),
     cmd("record.rest", "Step edit: rest", "", "Period", "grid? (ticks; a step when omitted)", |s, p| {
@@ -87,8 +95,10 @@ pub const COMMANDS: &[Command] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecordOptions {
-    /// Record and Play count one bar of clicks before the song moves.
+    /// Record and Play count [`RecordOptions::precount_bars`] bars of clicks before the song moves.
     pub precount: bool,
+    /// How many bars the count-in lasts (1 to [`MAX_PRECOUNT_BARS`]).
+    pub precount_bars: u32,
     /// Record and Play wait for the first note or sound (and then count nothing).
     pub start_on_input: bool,
     /// Recorded notes join what the pattern holds; off, a pass replaces what it passes over.
@@ -122,6 +132,7 @@ impl Default for RecordOptions {
     fn default() -> Self {
         RecordOptions {
             precount: false,
+            precount_bars: 1,
             start_on_input: false,
             blend_notes: true,
             loop_record: true,
@@ -152,6 +163,7 @@ pub struct Live {
     pub start: f64,
     /// The keys that are down.
     held: u32,
+    input_keys: BTreeMap<u32, InputKeys>,
     sounding_channels: BTreeMap<u32, Arc<u32>>,
     /// The grid of the chord written at the step cursor: the cursor moves on when its keys are up.
     stepped: Option<Tick>,
@@ -308,12 +320,31 @@ impl HeldChannel {
     }
 }
 
+/// The same sounding channel, even once it is removed.
+impl PartialEq for HeldChannel {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl Live {
     pub fn hold_channel(&mut self, id: u32) -> HeldChannel {
         HeldChannel(Arc::downgrade(self.sounding_channels.entry(id).or_insert_with(|| Arc::new(id))))
     }
 
     pub(crate) fn retain_channels(&mut self, ids: &[u32]) {
+        let mut released = 0;
+        self.input_keys.retain(|id, keys| {
+            if ids.contains(id) {
+                true
+            } else {
+                released += keys.sounding_count();
+                false
+            }
+        });
+        for _ in 0..released {
+            self.release_key();
+        }
         self.sounding_channels.retain(|id, _| ids.contains(id));
         if let Some(pass) = &mut self.pass {
             pass.channel = pass.channel.filter(|id| ids.contains(id));
@@ -381,6 +412,22 @@ fn option(s: &mut Session, p: &Value, pick: fn(&mut RecordOptions) -> &mut bool)
     Ok(json!({"on": *on}))
 }
 
+/// The longest count-in, in bars.
+pub const MAX_PRECOUNT_BARS: u32 = 4;
+
+/// The count-in switch, and how many bars it counts: choosing a number of bars turns it on.
+fn precount(s: &mut Session, p: &Value) -> Result<Value> {
+    match p.get("bars") {
+        None => drop(option(s, p, |o| &mut o.precount)?),
+        Some(bars) => {
+            let bars = bars.as_u64().filter(|bars| (1..=u64::from(MAX_PRECOUNT_BARS)).contains(bars));
+            let bars = bars.ok_or_else(|| Error::BadParam(format!("bars is a whole number from 1 to {MAX_PRECOUNT_BARS}")))?;
+            (s.record.precount_bars, s.record.precount) = (bars as u32, flag(p, "on").unwrap_or(true));
+        }
+    }
+    Ok(json!({"on": s.record.precount, "bars": s.record.precount_bars}))
+}
+
 /// The length of a step-edit step: the frontend's snap grid, or a step when snap is off.
 fn step_grid(p: &Value) -> Tick {
     tick(p, "grid").filter(|grid| *grid > 1).unwrap_or(STEP)
@@ -400,9 +447,28 @@ fn step_edit(s: &mut Session, p: &Value) -> Result<Value> {
 /// edit, the song stopped) it is written at the step cursor. Keys held together share a step.
 fn key(s: &mut Session, p: &Value) -> Result<Value> {
     let on = flag(p, "on").unwrap_or(true);
-    core(s, if on { "channel.noteOn" } else { "channel.noteOff" }, p)?;
     let channel = index(p, "channel", s.channel)?;
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
+    let mut mapped;
+    let (key, channel, p) = if let Some(source) = InputSource::from_params(p)? {
+        // A rack move or a different selection cannot redirect a key already held.
+        let held = s.live.input_keys.iter().find(|(_, keys)| keys.sounding(&source, key).is_some());
+        let channel = held.and_then(|(id, _)| s.project.channels.iter().position(|ch| ch.id == *id)).unwrap_or(channel);
+        let id = s.project.channels.get(channel).ok_or_else(|| Error::NotFound(format!("channel {channel}")))?.id;
+        let keys = s.live.input_keys.entry(id).or_default();
+        let note = keys.event(&s.view.piano, source, key, on);
+        if keys.is_empty() {
+            s.live.input_keys.remove(&id);
+        }
+        let Some(note) = note else { return Ok(json!({"step": s.live.step})) };
+        mapped = p.clone();
+        mapped["key"] = json!(note);
+        mapped["channel"] = json!(channel);
+        (note, channel, &mapped)
+    } else {
+        (key, channel, p)
+    };
+    core(s, if on { "channel.noteOn" } else { "channel.noteOff" }, p)?;
     if let (Some(id), Some(at)) = (s.project.channels.get(channel).map(|c| c.id), num(p, "seconds").filter(|at| at.is_finite())) {
         s.live.log(Played { channel: id, key, vel: num(p, "vel").map(|v| (v as f32).clamp(0.0, 1.0)), at, secs: None }, on);
     }
@@ -610,7 +676,7 @@ fn cancel(s: &mut Session, _: &Value) -> Result<Value> {
     s.with_renderer(Renderer::stop);
     s.live.cancelled = true;
     // Only a take whose step is still in the history can be undone.
-    let before = s.live.pass.take().and_then(|pass| pass.before).filter(|before| s.undo.iter().any(|(old, _)| Arc::ptr_eq(old, before)));
+    let before = s.live.pass.take().and_then(|pass| pass.before).filter(|before| s.undo.iter().any(|(old, ..)| Arc::ptr_eq(old, before)));
     if let Some(before) = &before {
         while !Arc::ptr_eq(&s.project, before) && s.step_history(true) {}
     }
@@ -631,25 +697,22 @@ fn one_click(s: &mut Session, p: &Value) -> Result<Value> {
 /// Writes the score log into a pattern: the first note at its start, the rest as far behind it as
 /// they were played, in ticks at the project tempo.
 fn dump(s: &mut Session, p: &Value) -> Result<Value> {
-    let (first, grid) = (s.live.log.front().map_or(0.0, |n| n.at), tick(p, "grid").filter(|grid| *grid > 1));
+    let mut remaining = s.live.log.iter().filter(|n| s.project.channels.iter().any(|c| c.id == n.channel)).peekable();
+    let Some(first) = remaining.peek().map(|n| n.at) else {
+        return Err(Error::BadParam("the score log is empty: play some notes first".into()));
+    };
+    let grid = tick(p, "grid").filter(|grid| *grid > 1);
     let ticks = |secs: f64| {
         let ticks = (secs / ticks_to_secs(&s.project, 1)).clamp(0.0, f64::from(MAX_TICK));
         grid.map_or(ticks.round(), |grid| (ticks / f64::from(grid)).round() * f64::from(grid)) as Tick
     };
-    let played: Vec<(u32, Note)> = s
-        .live
-        .log
-        .iter()
-        .filter(|n| s.project.channels.iter().any(|c| c.id == n.channel))
+    let played: Vec<(u32, Note)> = remaining
         .map(|n| {
             // A key that is still down is a step long.
             let len = n.secs.map_or(STEP, |secs| ticks(secs).max(grid.unwrap_or(1)));
             (n.channel, Note { start: ticks(n.at - first), len, key: n.key, vel: n.vel.unwrap_or(Note::default().vel), ..Note::default() })
         })
         .collect();
-    if played.is_empty() {
-        return Err(Error::BadParam("the score log is empty: play some notes first".into()));
-    }
     let pattern = pattern_mut(s, p)?;
     for (channel, note) in &played {
         pattern.notes.entry(*channel).or_default().push(note.clone());
@@ -688,6 +751,7 @@ impl Session {
             "options.disarmOnStop" => o.disarm_on_stop,
             "options.monitorInput" => self.monitor_input,
             "options.metronome" => self.metronome,
+            "transport.halfSpeed" => self.half_speed,
             "options.typingKeyboard" => self.typing_keyboard,
             "options.playCutNotes" => self.project.play_cut_notes,
             "options.recordAudio" => self.record_audio,
@@ -838,6 +902,23 @@ mod tests {
         run(&mut s, "transport.seek", json!({"tick": 96}));
         run(&mut s, "options.rememberStart", json!({"on": false}));
         assert_eq!(stops(takes(&mut s)), [0.0; 2]);
+    }
+
+    #[test]
+    fn the_count_in_counts_the_bars_chosen() {
+        let mut s = armed(&[]);
+        assert_eq!(run(&mut s, "options.precount", json!({"bars": 2})), json!({"on": true, "bars": 2}), "choosing bars turns it on");
+        assert_eq!((s.inspect()["options"]["precount_bars"].clone(), json!(s.prefs())["precount_bars"].clone()), (json!(2), json!(2)));
+        run(&mut s, "transport.play", json!({}));
+        assert_eq!(s.with_renderer(|r| (r.leading(), r.count_bars)), (LeadIn::Count, 2));
+        run(&mut s, "transport.stop", json!({}));
+        // Toggling keeps the bars; bars with on false only choose them.
+        assert_eq!(run(&mut s, "options.precount", json!({})), json!({"on": false, "bars": 2}));
+        assert_eq!(run(&mut s, "options.precount", json!({"bars": 4, "on": false})), json!({"on": false, "bars": 4}));
+        for bad in [json!(0), json!(5), json!(1.5), json!("2")] {
+            assert!(s.execute("options.precount", &json!({"bars": bad})).is_err(), "{bad}");
+        }
+        assert_eq!((s.record.precount, s.record.precount_bars), (false, 4));
     }
 
     #[test]
@@ -1315,6 +1396,43 @@ mod tests {
     }
 
     #[test]
+    fn input_scale_commands_sound_log_and_release_the_mapped_pitch() {
+        let mut s = armed(&[]);
+        run(&mut s, "options.stepEdit", json!({}));
+        run(&mut s, "piano.scale", json!({"scale": "major", "midi": true}));
+        for (on, at) in [(true, 0), (false, 1)] {
+            for source in ["midi", "typing"] {
+                run(&mut s, "record.key", json!({"source": source, "key": 66, "on": on, "seconds": at}));
+            }
+            if on {
+                run(&mut s, "piano.scale", json!({"root": 2}));
+                run(&mut s, "channel.select", json!({"channel": 1}));
+            }
+        }
+        run(&mut s, "channel.select", json!({"channel": 0}));
+        assert_eq!(notes(&s), [(0, 65, STEP), (0, 66, STEP)]);
+        assert_eq!(s.live.log.iter().map(|n| (n.key, n.secs)).collect::<Vec<_>>(), [(65, Some(1.0)), (66, Some(1.0))]);
+        assert_eq!(s.live.step, STEP);
+        // F and F-sharp share F in C major until the last key comes up.
+        run(&mut s, "piano.scale", json!({"root": 0}));
+        for (key, on, step) in [(65, true, STEP), (66, true, STEP), (65, false, STEP), (66, false, 2 * STEP)] {
+            assert_eq!(run(&mut s, "record.key", json!({"source": "midi", "key": key, "on": on}))["step"], step);
+        }
+        run(&mut s, "piano.scale", json!({"midi": false, "typing": true}));
+        for on in [true, false] {
+            for source in ["midi", "typing"] {
+                run(&mut s, "record.key", json!({"source": source, "key": 66, "on": on, "seconds": 2}));
+            }
+        }
+        assert_eq!(s.live.log.iter().rev().take(2).map(|n| n.key).collect::<Vec<_>>(), [65, 66]);
+        let before = s.view.piano.clone();
+        for bad in [json!({"scale": "unknown"}), json!({"root": 12}), json!({"root": 5, "typing": "yes"})] {
+            assert!(s.execute("piano.scale", &bad).is_err());
+            assert_eq!(s.view.piano, before);
+        }
+    }
+
+    #[test]
     fn step_edit_writes_chords_at_the_cursor_and_moves_on() {
         let mut s = armed(&[]);
         let key = |s: &mut Session, key: u8, on: bool| run(s, "record.key", json!({"key": key, "on": on, "vel": 0.5, "grid": 48}))["step"].clone();
@@ -1351,6 +1469,22 @@ mod tests {
         key(&mut s, 76, true);
         key(&mut s, 76, false);
         assert_eq!((notes(&s).len(), run(&mut s, "record.rest", json!({}))["step"].clone()), (4, json!(432)));
+    }
+
+    #[test]
+    fn dumping_starts_at_the_first_note_whose_channel_survives() {
+        let mut s = Session::default();
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        for (channel, key, seconds) in [(1, 60, 10.0), (0, 64, 11.0), (0, 67, 11.4)] {
+            run(&mut s, "record.key", json!({"channel": channel, "key": key, "seconds": seconds}));
+        }
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        // At 192 ticks per second the two remaining notes are 77 ticks apart, or 72 snapped.
+        for (params, second) in [(json!({}), 77), (json!({"grid": 24}), 72)] {
+            assert_eq!(run(&mut s, "tools.dumpScoreLog", params)["notes"], 2);
+            assert_eq!(notes(&s), [(0, 64, STEP), (second, 67, STEP)]);
+            run(&mut s, "edit.undo", json!({}));
+        }
     }
 
     #[test]
