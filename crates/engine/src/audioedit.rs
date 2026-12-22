@@ -2,7 +2,7 @@
 //!
 //! The editor works on the sample of a sampler channel (or of one pad of a Drum Pads channel) and
 //! never on the user's file. Its edits (`loopcraft_dsp::edit`, `audio.op`) make a chain of their
-//! own, kept in memory with its own undo and redo ([`crate::audiochain`]): nothing is written
+//! own, kept in memory with its own undo and redo (`crate::audiochain`): nothing is written
 //! while the sample is being worked on. Applying the chain (`audio.commit`, or closing the editor
 //! with edits in it) writes one new WAV into the recordings folder, `<name> edit <n>.wav`, with
 //! the gain envelope drawn over it, and points the channel at it, as one undo step of the
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::audiochain::{BatchJob, EffectJob, MAX_BATCH, Marks, Op, Work};
-use crate::commands::{Command, cmd, flag, index, missing, need, no_history, num, set_f32, text, tick, whole};
+use crate::commands::{Command, cmd, flag, index, missing, need, need_index, no_history, num, set_f32, text, tick, whole};
 use crate::{Error, Result, Session, jobs};
 
 pub const COMMANDS: &[Command] = &[
@@ -108,6 +108,14 @@ pub const COMMANDS: &[Command] = &[
         "a new Slicer channel, in Markers mode, on a new file of the sample as the editor plays it (its edits, under its gain envelope) with the editor's markers written in: a slice starts at each marker; the edits stay in the editor",
         markers_to_slicer,
     ),
+    cmd(
+        "audio.toPlaylist",
+        "Send to playlist",
+        "",
+        "",
+        "channel?, pad?, from?, to? (frames: the selection, else the whole sample), tick? (the song position), track? (as record.import picks one: the first unlocked track that plays (neither it nor its track group muted; a soloed track plays even when its group is muted) with no clips first): a new sampler channel and an audio clip of it, on a new file of that audio as the editor plays it (its edits, under its gain envelope); the edits stay in the editor",
+        to_playlist,
+    ),
     no_history(cmd(
         "audio.measure",
         "Measure audio",
@@ -137,7 +145,7 @@ pub const COMMANDS: &[Command] = &[
         "Audio clip properties",
         "",
         "",
-        "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), keep_length? (repitch at the clip's length at a stretch of 1), stretch? (0.25–4 times as long at the same pitch; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars)",
+        "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), keep_length? (repitch at the clip's length at a stretch of 1), resample? (true changes speed and pitch together when stretched; false preserves pitch), stretch? (0.25–4 times as long; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars) | reset_stretch? (reset the stretch while preserving the source span), anchor_end? (true keeps the clip's end fixed when stretching, moving start instead)",
         clip_props,
     ),
 ];
@@ -389,6 +397,12 @@ fn audio(s: &Session, i: usize, pad: usize) -> Result<Arc<AudioBuffer>> {
     s.sample(file).cloned().ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))
 }
 
+/// [`audio`] as it is heard: under the editor's gain envelope, when it is open on it. What applying would write.
+fn heard(s: &Session, i: usize, pad: usize, buf: Arc<AudioBuffer>) -> Arc<AudioBuffer> {
+    let points = &s.view.audio_editor.envelope;
+    if shown(s, i, pad) && !points.is_empty() { Arc::new(edit::envelope(&buf, points)) } else { buf }
+}
+
 /// A chain of edits for pad `pad` of channel `i`, starting from its file.
 fn new_work(s: &Session, i: usize, pad: usize) -> Result<Work> {
     let channel = s.project.channels.get(i).ok_or_else(|| missing("channel", i))?;
@@ -454,12 +468,12 @@ impl Session {
 
     /// Whether the editor has edits or a gain envelope not yet applied.
     pub fn editor_pending(&self) -> bool {
-        self.editing.work.as_ref().is_some_and(|w| !w.steps.is_empty()) || !self.view.audio_editor.envelope.is_empty()
+        self.editing.work.as_ref().is_some_and(Work::has_edits) || !self.view.audio_editor.envelope.is_empty()
     }
 }
 
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "open") == Some(false) {
+    if flag(p, "open")? == Some(false) {
         let applied = commit(s)?;
         s.view.audio_editor.channel = None;
         s.editing.work = None;
@@ -500,7 +514,8 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let buf = audio(s, i, pad)?;
     let frames = buf.frames();
     let reach = (buf.sample_rate / 100) as usize;
-    let snap = |frame: usize| if flag(p, "snap") == Some(true) { edit::zero_crossing(&buf, frame, reach) } else { frame };
+    let snap = flag(p, "snap")?.unwrap_or(false);
+    let snap = |frame: usize| if snap { edit::zero_crossing(&buf, frame, reach) } else { frame };
     let (from, to) = range(s, p, i, pad, frames);
     let chosen = (p.get("from").is_some() || p.get("to").is_some()) && from < to;
     let put = num(p, "cursor").map(|_| cursor(s, p, i, pad, frames));
@@ -511,17 +526,12 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "stop") == Some(true) {
+    if flag(p, "stop")? == Some(true) {
         s.with_renderer(|r| r.preview(None));
         return Ok(json!({"playing": false}));
     }
     let (i, pad) = target(s, p)?;
-    let mut buf = audio(s, i, pad)?;
-    // What is heard is what applying would write: under the gain envelope.
-    let points = &s.view.audio_editor.envelope;
-    if shown(s, i, pad) && !points.is_empty() {
-        buf = Arc::new(edit::envelope(&buf, points));
-    }
+    let buf = heard(s, i, pad, audio(s, i, pad)?);
     let frames = buf.frames();
     let (from, to) = range(s, p, i, pad, frames);
     let to = if to == from { frames } else { to };
@@ -685,8 +695,8 @@ fn effect(
     let tail = num(p, "tail").map_or(0.0, |t| if t.is_finite() { t.clamp(0.0, 30.0) as f32 } else { 0.0 });
     let tempo = s.project.tempo;
     let (input, bank) = (edit::cut(buf, from, to), s.bank());
-    let out = jobs::run(s, &asked, format!("Effect: {name}"), Some("audio.op"), |_| Ok(EffectJob(Some(FxRender::new(slots, input, tail, tempo, &bank)))))?;
-    let Some(rendered) = out.audio else { return Ok(Err(out.value)) };
+    let mut out = jobs::run(s, &asked, format!("Effect: {name}"), Some("audio.op"), |_| Ok(EffectJob(Some(FxRender::new(slots, input, tail, tempo, &bank)))))?;
+    let Some(rendered) = out.audio.pop() else { return Ok(Err(out.value)) };
     // What follows the selection, under the tail.
     let under = edit::cut(buf, to, (from + rendered.frames()).min(buf.frames()));
     let audio = edit::mix(&rendered, to - from, &under);
@@ -725,6 +735,9 @@ fn follow(state: &mut State, op: &Op, before: &AudioBuffer, after: usize) {
 }
 
 fn op(s: &mut Session, p: &Value) -> Result<Value> {
+    if text(p, "op") == Some("effect") {
+        flag(p, "background")?;
+    }
     let (i, pad) = target(s, p)?;
     if !shown(s, i, pad) {
         if s.editor_pending() {
@@ -778,9 +791,8 @@ fn revert(s: &mut Session, _: &Value) -> Result<Value> {
     let editor = &mut s.view.audio_editor;
     let dropped = s.editing.work.take().map_or(0, |w| {
         let count = w.steps.len();
-        // The markers go back to where they were on the sample as it was opened.
-        if let Some(first) = w.steps.into_iter().next() {
-            editor.markers = first.marks.0;
+        if let Some(markers) = w.revert_markers() {
+            editor.markers = markers;
         }
         count
     });
@@ -796,27 +808,17 @@ fn commit(s: &mut Session) -> Result<Option<Value>> {
     let editor = &s.view.audio_editor;
     let Some(i) = s.project.channels.iter().position(|c| Some(c.id) == editor.channel) else { return Ok(None) };
     let pad = editor.pad;
-    let work = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad) && !w.steps.is_empty());
+    let work = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad) && w.has_edits());
     if work.is_none() && editor.envelope.is_empty() {
         return Ok(None);
     }
     let out = edit::envelope(&*audio(s, i, pad)?, &editor.envelope);
-    let (steps, loops) = work.map_or((Vec::new(), None), |w| (w.steps.iter().map(|step| step.moved).collect(), regions(w)));
-    let written = write(s, i, pad, out, steps.contains(&true), loops)?;
+    let regions = work.map(Work::regions).unwrap_or_default();
+    let written = write(s, i, pad, out, regions.moved, regions.looped)?;
     s.editing.work = None;
     s.view.audio_editor.envelope.clear();
     mirror(s);
     Ok(Some(written))
-}
-
-/// The loop the chain's last loop edit made, in frames of the audio as the chain leaves it;
-/// `None` when it made none or an edit since moved it.
-fn regions(w: &Work) -> Option<(usize, usize)> {
-    w.steps.iter().fold(None, |made, step| match step.op {
-        _ if step.moved => None,
-        Op::Edit(Edit::CrossfadeLoop(want), from, to) => Some((from + edit::loop_fade(from, to, want), to)),
-        _ => made,
-    })
 }
 
 /// Writes `out` as the next edit file of pad `pad` of channel `i` and points it there. `moved`:
@@ -889,9 +891,8 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         Err(answer) => return Ok(answer),
     };
     work.push(label, made, Marks::default())?;
-    let looped = regions(&work);
-    let moved = work.steps.iter().any(|step| step.moved);
-    let mut out = write(s, i, pad, (*work.current()).clone(), moved, looped)?;
+    let regions = work.regions();
+    let mut out = write(s, i, pad, (*work.current()).clone(), regions.moved, regions.looped)?;
     (out["from"], out["to"]) = (json!(from), json!(to));
     Ok(out)
 }
@@ -911,7 +912,7 @@ fn envelope(s: &mut Session, p: &Value) -> Result<Value> {
 fn marker(s: &mut Session, p: &Value) -> Result<Value> {
     let frames = s.editor_audio().ok_or_else(|| Error::BadParam("the audio editor is not open".into()))?.frames();
     let editor = &mut s.view.audio_editor;
-    if flag(p, "clear") == Some(true) {
+    if flag(p, "clear")? == Some(true) {
         editor.markers.clear();
     } else if let Some(n) = p.get("remove") {
         let n = whole(n).filter(|n| *n < editor.markers.len()).ok_or_else(|| Error::BadParam(format!("there is no marker {n}")))?;
@@ -967,17 +968,17 @@ pub(crate) fn float_wav_bytes(frames: usize, channels: usize, cues: usize) -> u6
 /// Why a float WAV of `frames` frames of `channels` channels with `cues` cue points could not be
 /// loaded again, if it could not: more frames than the decoder takes, or more bytes than a sample
 /// file may have.
-pub(crate) fn slices_file_unfit(frames: usize, channels: usize, cues: usize) -> Option<String> {
+pub(crate) fn float_wav_unfit(frames: usize, channels: usize, cues: usize) -> Option<String> {
     let advice = "make the sample shorter, mono or of a lower rate first";
     if frames > loopcraft_audiofile::MAX_FRAMES {
         return Some(format!(
-            "the slices file would hold {frames} frames, more than the {} a sample can have to load again: {advice}",
+            "the WAV file would hold {frames} frames, more than the {} a sample can have to load again: {advice}",
             loopcraft_audiofile::MAX_FRAMES
         ));
     }
     let (bytes, mb) = (float_wav_bytes(frames, channels, cues), |n: u64| n.div_ceil(1 << 20));
     (bytes > crate::MAX_FILE_BYTES)
-        .then(|| format!("the slices file would be {} MB, more than the {} MB a sample can be to load again: {advice}", mb(bytes), mb(crate::MAX_FILE_BYTES)))
+        .then(|| format!("the WAV file would be {} MB, more than the {} MB a sample can be to load again: {advice}", mb(bytes), mb(crate::MAX_FILE_BYTES)))
 }
 
 /// A Slicer on the editor's sample, cut at its markers. The sample as it is heard in the editor
@@ -1000,7 +1001,7 @@ fn markers_to_slicer(s: &mut Session, _: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("a Slicer plays {} slices at most: keep {most} markers inside the sample, not {}", most + 1, markers.len())));
     }
     // A file that cannot be loaded again would leave the saved Slicer silent: nothing is made.
-    if let Some(why) = slices_file_unfit(frames, heard.channels.len(), markers.len()) {
+    if let Some(why) = float_wav_unfit(frames, heard.channels.len(), markers.len()) {
         return Err(Error::BadParam(why));
     }
     let audio = edit::envelope(&heard, &editor.envelope);
@@ -1019,6 +1020,41 @@ fn markers_to_slicer(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"channel": channel, "slices": slices, "path": path}))
 }
 
+/// The selection (else the whole sample) as the editor plays it, written as a new file and placed
+/// as a take (`record.import`): a sampler channel of its own and an audio clip
+/// at the song position. The edits stay in the editor, and the channel it is open on keeps its file.
+fn to_playlist(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, pad) = target(s, p)?;
+    let buf = audio(s, i, pad)?;
+    let frames = buf.frames();
+    let (from, to) = range(s, p, i, pad, frames);
+    if from == to {
+        return Err(Error::BadParam("there is no audio in that range".into()));
+    }
+    if let Some(why) = float_wav_unfit(to - from, buf.channels.len(), 0) {
+        return Err(Error::BadParam(why));
+    }
+    // Refused before anything is written: a full rack leaves no file behind.
+    crate::commands::room_in_rack(s, 1)?;
+    let stem = edit_stem(file_at(s, i, pad).unwrap_or("")).to_string();
+    let heard = heard(s, i, pad, buf);
+    let out = if (from, to) == (0, frames) { Arc::unwrap_or_clone(heard) } else { edit::cut(&heard, from, to) };
+    let path = s.keep_marked_wav(&out, &[], WavFormat::Float32, |n| format!("{stem} clip {n}.wav"))?;
+    let bank = s.bank();
+    s.add_sample(&path, out);
+    let mut take = json!({"path": path, "tick": tick(p, "tick").unwrap_or_else(|| crate::arrange::playhead(s))});
+    if let Some(track) = p.get("track") {
+        take["track"] = track.clone();
+    }
+    // A take turned away (a track locked to patterns) leaves no file behind either.
+    let mut placed = crate::bounce::sub(s, "record.import", &take).inspect_err(|_| {
+        s.bank = bank;
+        let _ = std::fs::remove_file(&path);
+    })?;
+    (placed["from"], placed["to"], placed["frames"]) = (json!(from), json!(to), json!(to - from));
+    Ok(placed)
+}
+
 fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, pad) = target(s, p)?;
     let buf = audio(s, i, pad)?;
@@ -1029,6 +1065,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn detect_tempo(s: &mut Session, p: &Value) -> Result<Value> {
+    let set = flag(p, "set")?.unwrap_or(false);
     let (i, pad) = target(s, p)?;
     let buf = audio(s, i, pad)?;
     let (from, to) = range(s, p, i, pad, buf.frames());
@@ -1036,7 +1073,7 @@ fn detect_tempo(s: &mut Session, p: &Value) -> Result<Value> {
     if shown(s, i, pad) {
         s.view.audio_editor.tempo = Some(bpm);
     }
-    if flag(p, "set") == Some(true) {
+    if set {
         let plugin = &mut s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.plugin;
         if plugin.kind != PluginKind::Sampler {
             return Err(Error::BadParam("only a sampler has a stretch tempo".into()));
@@ -1106,24 +1143,74 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "clip")? as usize;
+    let i = need_index(p, "clip")?;
     let clip = s.project.clips.get(i).ok_or_else(|| missing("clip", i))?;
     if !matches!(clip.source, ClipSource::Audio { .. }) {
         return Err(Error::BadParam(format!("clip {i} is not an audio clip")));
     }
-    let (mut audio, mut len, mut offset) = (clip.audio, clip.len, clip.offset);
+    let (mut audio, mut start, mut len, mut offset) = (clip.audio, clip.start, clip.len, clip.offset);
     set_f32(p, "gain", &mut audio.gain, CLIP_GAIN_DB.0, CLIP_GAIN_DB.1);
     set_f32(p, "transpose", &mut audio.transpose, -CLIP_TRANSPOSE, CLIP_TRANSPOSE);
     set_f32(p, "fine", &mut audio.fine, -CLIP_FINE, CLIP_FINE);
+    audio.resample = flag(p, "resample")?.unwrap_or(audio.resample);
+    let anchor_end = flag(p, "anchor_end")?.unwrap_or(false);
     // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
     let bars = num(p, "bars").or_else(|| text(p, "name").and_then(|bars| bars.trim().parse().ok())).filter(|bars| *bars > 0.0);
     let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
-    if let Some(stretch) = num(p, "stretch").or(fit.map(|fit| f64::from(audio.stretch) * fit / f64::from(len.max(1)))).filter(|stretch| stretch.is_finite()) {
-        let was = f64::from(audio.stretch);
-        audio.stretch = (stretch as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-        // The clip plays what it played, that much slower or faster: its length, where it starts in the sample and its fades go along.
-        let by = |ticks: Tick| (f64::from(ticks) * f64::from(audio.stretch) / was).round().min(f64::from(MAX_TICK)) as Tick;
-        (len, offset, audio.fade_in, audio.fade_out) = (by(len).max(1), by(offset), by(audio.fade_in), by(audio.fade_out));
+    // At unity, Keep length itself supplies the stretch. Otherwise reset only the factor.
+    let reset = flag(p, "reset_stretch")? == Some(true);
+    let factor = if reset { Some(1.0) } else { num(p, "stretch") };
+    let keep = flag(p, "keep_length")?;
+    let keep = if reset { Some(audio.stretch != 1.0 && audio.keep_length) } else { keep };
+    if factor.is_some() || fit.is_some() {
+        // Measure the source span once per gesture. At a stretch of one, an octave
+        // up can run through twice the sample in the same number of ticks.
+        let original = crate::commands::drag_start(s, "playlist.clipProps", p).and_then(|start| start.clips.get(i)).unwrap_or(clip);
+        let before = original.audio;
+        let end = original.end();
+        let speed = before.speed();
+        let span = f64::from(original.len.max(1)) * speed;
+        let mut target = audio;
+        target.keep_length = keep.unwrap_or(before.keep_length);
+        if let Some(value) = factor {
+            // Repeating the current factor in a pitch edit doesn't resize the clip.
+            target.stretch = (value as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            if target.stretch == before.stretch && !reset {
+                target = before;
+            }
+        } else if let Some(ticks) = fit.filter(|t| t.is_finite())
+            && (ticks != f64::from(original.len) || audio.pitch() != before.pitch() || keep.is_some_and(|k| k != before.keep_length))
+        {
+            let ticks = if anchor_end { ticks.min(f64::from(end)) } else { ticks };
+            target.stretch = ((ticks / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            // At unity, only Keep length can play a repitched copy at the fitted speed.
+            if target.stretch == 1.0 && target.pitch() != 1.0 {
+                if keep == Some(false) {
+                    return Err(Error::BadParam("Fitting this transposed clip needs Keep length".into()));
+                }
+                target.keep_length = true;
+            }
+        } else {
+            target = before;
+        }
+        if anchor_end && span / target.speed() > f64::from(end) {
+            target.stretch = ((f64::from(end) / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            if target.stretch == 1.0 && target.pitch() != 1.0 {
+                if keep == Some(false) {
+                    return Err(Error::BadParam("Fitting this transposed clip needs Keep length".into()));
+                }
+                target.keep_length = true;
+            }
+        }
+        let ratio = speed / target.speed();
+        let by = |ticks: Tick| (f64::from(ticks) * ratio).round().min(f64::from(MAX_TICK)) as Tick;
+        (len, offset) = (by(original.len).max(1), by(original.offset));
+        (audio.fade_in, audio.fade_out) = (by(before.fade_in), by(before.fade_out));
+        (audio.stretch, audio.keep_length) = (target.stretch, target.keep_length);
+        if anchor_end {
+            len = len.min(end);
+            start = end - len;
+        }
     }
     // (A fade that is not asked about stays: the part of a clip cut inside its fade keeps one longer than itself.)
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {
@@ -1132,15 +1219,15 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     for (key, shape) in [("curve_in", &mut audio.curve_in), ("curve_out", &mut audio.curve_out)] {
         *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
     }
-    audio.reversed = flag(p, "reversed").unwrap_or(audio.reversed);
-    audio.keep_length = flag(p, "keep_length").unwrap_or(audio.keep_length);
+    audio.reversed = flag(p, "reversed")?.unwrap_or(audio.reversed);
+    audio.keep_length = keep.unwrap_or(audio.keep_length);
     // Nothing new is no step to undo.
-    if (audio, len, offset) != (clip.audio, clip.len, clip.offset)
+    if (audio, start, len, offset) != (clip.audio, clip.start, clip.len, clip.offset)
         && let Some(clip) = s.edit().clips.get_mut(i)
     {
-        (clip.audio, clip.len, clip.offset) = (audio, len, offset);
+        (clip.audio, clip.start, clip.len, clip.offset) = (audio, start, len, offset);
     }
-    Ok(json!({"clip": i, "audio": audio, "len": len}))
+    Ok(json!({"clip": i, "audio": audio, "start": start, "len": len}))
 }
 
 #[cfg(test)]
@@ -1165,6 +1252,21 @@ mod tests {
 
     fn sample(s: &Session, i: usize) -> &str {
         &s.project.channels[i].plugin.sample
+    }
+
+    #[test]
+    fn invalid_effect_background_preserves_the_open_editor() {
+        let (mut s, _, i) = session("invalid-background");
+        s.add_sample("other.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 1000]] });
+        let plugin = Plugin { sample: "other.wav".into(), ..Plugin::new(PluginKind::Sampler) };
+        let other = s.edit().add_channel(Channel { plugin, ..Channel::default() }).unwrap();
+        s.execute("audio.edit", &json!({"channel": i})).unwrap();
+        s.execute("audio.marker", &json!({"at": 300})).unwrap();
+        s.execute("audio.select", &json!({"from": 100, "to": 200})).unwrap();
+        let before = s.view.audio_editor.clone();
+        let result = s.execute("audio.op", &json!({"channel": other, "op": "effect", "kind": "reverb", "background": "yes"}));
+        assert!(matches!(result, Err(Error::BadParam(_))));
+        assert_eq!(s.view.audio_editor, before);
     }
 
     #[test]
@@ -1300,11 +1402,146 @@ mod tests {
         let (_, len, _, audio) = set(json!({"name": " 2 "}));
         assert_eq!((len, audio.stretch), (400, 4.0), "four times is the most");
         let (_, len, offset, audio) = set(json!({"stretch": 1, "transpose": 99, "fine": -7, "curve_in": "equalPower", "curve_out": "sCurve"}));
-        // (Each change rounds where the clip starts in its sample to a tick: here 10 has become 11.)
-        assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (100, 11, 1.0, 24.0, -7.0));
+        // At almost four times the speed, the same 100 source ticks now take 25.
+        assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (25, 3, 1.0, 24.0, -7.0));
         assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
+        // Left-edge stretch (`anchor_end`) keeps the end fixed while moving start, and `resample` toggles cleanly.
+        let end = start + len;
+        let (anchored_start, anchored_len, _, audio) = set(json!({"len": 60, "anchor_end": true, "resample": true}));
+        assert_eq!((anchored_start + anchored_len, anchored_len, audio.resample), (end, 60, true));
+        let (reset_start, reset_len, _, audio) = set(json!({"stretch": 1, "anchor_end": true, "resample": false}));
+        assert_eq!((reset_start + reset_len, audio.resample), (end, false));
         assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
         assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
+        // Left-edge stretch clamps at tick 0 and scales stretch, offset, and fades to the clamped length.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 0, "fine": 0, "stretch": 1, "fade_in": 10})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "len": 100, "offset": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "len": 150, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.len, clip.offset, clip.audio.fade_in), (0, 120, 12, 12));
+        assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
+        assert!((clip.audio.stretch - 1.2).abs() < 1e-4, "stretch should match clamped length: {}", clip.audio.stretch);
+        // Anchored explicit stretch factor clamps against `end / span` when already stretched.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "len": 100, "offset": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 3, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset), (0, 120, 120, 12));
+        assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
+        assert!((clip.audio.stretch - 2.4).abs() < 1e-4, "expected stretch 2.4, got {}", clip.audio.stretch);
+        // Anchored unity stretch on a transposed clip with Keep length off preserves both source boundaries.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1.25, "transpose": -12, "keep_length": false})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "len": 100, "offset": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset), (0, 120, 120, 12));
+        assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
+        assert!((clip.audio.stretch - 1.5).abs() < 1e-4, "expected stretch 1.5, got {}", clip.audio.stretch);
+        assert!((f64::from(clip.len) * clip.audio.speed() - 80.0).abs() < 1e-4);
+        assert!((f64::from(clip.offset) * clip.audio.speed() - 8.0).abs() < 1e-4);
+        // Anchored unity stretch on an upward-transposed clip fits without clamping when unity speed matches.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 0.5, "transpose": 12, "keep_length": false})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "len": 100, "offset": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset), (20, 120, 100, 10));
+        assert_eq!((&out["start"], &out["len"]), (&json!(20), &json!(100)));
+        assert!((clip.audio.stretch - 1.0).abs() < 1e-4, "expected stretch 1.0, got {}", clip.audio.stretch);
+    }
+
+    #[test]
+    fn fitting_a_transposed_clip_keeps_the_same_part_of_the_sample() {
+        let (mut s, _, i) = session("fit-transposed");
+        // At 60 BPM the octave-up clip plays a second of tone and a second
+        // of silence in one beat. Fitting it to two beats must keep both halves.
+        let wave = (0..16_000).map(|n| if n < 8000 { (n as f32 * 0.2).sin() * 0.5 } else { 0.0 }).collect();
+        s.add_sample("vocal.wav", AudioBuffer { sample_rate: 8000, channels: vec![wave] });
+        s.execute("transport.tempo", &json!({"bpm": 60})).unwrap();
+        s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": 0, "len": 96})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 12})).unwrap();
+        let before = s.project.clone();
+        let check = |s: &Session, frames: usize| {
+            let out = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0);
+            let wave = &out.channels[0][..frames];
+            let peak = |x: &[f32]| x.iter().map(|v| v.abs()).fold(0.0, f32::max);
+            assert!(peak(&wave[frames / 8..frames * 3 / 8]) > 0.05);
+            assert!(peak(&wave[frames * 5 / 8..frames * 7 / 8]) < 0.01);
+        };
+        check(&s, 8000);
+        for fit in [json!({"clip": 0, "len": 192}), json!({"clip": 0, "bars": 0.5})] {
+            s.execute("playlist.clipProps", &fit).unwrap();
+            let clip = &s.project.clips[0];
+            assert_eq!((clip.len, clip.audio.stretch, clip.audio.transpose), (192, 1.0, 12.0));
+            assert!(clip.audio.keep_length);
+            check(&s, 16_000);
+            let fitted = s.project.clone();
+            assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "len": 192, "keep_length": false})).is_err());
+            assert_eq!(s.project, fitted);
+            s.execute("playlist.clipProps", &json!({"clip": 0, "reset_stretch": true})).unwrap();
+            assert_eq!(s.project, before);
+            check(&s, 8000);
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert!(s.project.clips[0].audio.stretched());
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.project, before);
+        }
+        let conflict = json!({"clip": 0, "len": 192, "keep_length": false});
+        assert!(s.execute("playlist.clipProps", &conflict).is_err());
+        assert_eq!(s.project, before);
+        s.execute("playlist.clipProps", &json!({"clip": 0, "keep_length": true})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "len": 96, "transpose": 0, "keep_length": false})).unwrap();
+        assert_eq!(s.project.clips[0].len, 96);
+        assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "len": 96, "transpose": 12, "keep_length": false})).is_err());
+    }
+
+    #[test]
+    fn transposed_stretch_and_reset_scale_the_offset_and_fades_from_the_original_speed() {
+        let (mut s, _, i) = session("stretch-reset");
+        s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": 0, "len": 96})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "offset": 5})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 12, "fade_in": 3, "fade_out": 7})).unwrap();
+        let original = s.project.clone();
+        let history = s.history();
+        let span = |s: &Session| {
+            let c = &s.project.clips[0];
+            (c.len, c.offset, c.audio.fade_in, c.audio.fade_out)
+        };
+        for len in [53, 192, 144] {
+            s.execute("playlist.clipProps", &json!({"clip": 0, "len": len, "drag": "edge"})).unwrap();
+        }
+        assert_eq!(span(&s), (144, 8, 5, 11));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "len": 96, "drag": "edge"})).unwrap();
+        assert_eq!(s.project, original);
+        assert_eq!(s.history(), history);
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2})).unwrap();
+        assert_eq!(span(&s), (384, 20, 12, 28));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
+        assert_eq!(s.project, original);
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "keep_length": true})).unwrap();
+        assert!(s.project.clips[0].audio.keep_length);
+        assert_eq!(span(&s), (96, 5, 3, 7));
+        // The pitch dialog applies both values in one edit. Use the final playback speed.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2, "transpose": 12})).unwrap();
+        assert_eq!(span(&s), (192, 10, 6, 14));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "reset_stretch": true})).unwrap();
+        assert!(s.project.clips[0].audio.keep_length);
+        assert_eq!(span(&s), (96, 5, 3, 7));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2, "keep_length": false})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "transpose": 0})).unwrap();
+        assert_eq!(span(&s), (96, 5, 3, 7));
+        // Down an octave, the clip starts out reading only half a beat.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": -12, "stretch": 1})).unwrap();
+        assert_eq!(span(&s), (96, 5, 3, 7));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "name": " 1 "})).unwrap();
+        assert_eq!(span(&s), (192, 10, 6, 14), "clamped to four times the original half beat");
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "keep_length": true})).unwrap();
+        let held = span(&s);
+        for change in [json!({"clip": 0, "keep_length": false}), json!({"clip": 0, "transpose": -12, "fine": 0, "stretch": 1, "keep_length": false})] {
+            s.execute("playlist.clipProps", &change).unwrap();
+            assert_eq!(span(&s), held);
+            assert!(!s.project.clips[0].audio.keep_length);
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
     }
 
     #[test]
@@ -1365,9 +1602,12 @@ mod tests {
         assert_eq!(s.project.clips[0].audio, AudioProps { gain: CLIP_GAIN_DB.1, ..set });
         s.execute("playlist.clipProps", &json!({"clip": 0, "reversed": true})).unwrap();
         assert_eq!(s.history().0.len(), steps + 2);
-        for bad in [json!({}), json!({"clip": 1, "gain": 1}), json!({"clip": 9, "gain": 1})] {
+        // A negative or fractional index names no clip, not the first or a nearby one.
+        let before = s.project.clips.clone();
+        for bad in [json!({}), json!({"clip": 1, "gain": 1}), json!({"clip": 9, "gain": 1}), json!({"clip": -1, "gain": 1}), json!({"clip": 0.5, "gain": 1})] {
             assert!(s.execute("playlist.clipProps", &bad).is_err(), "{bad}");
         }
+        assert_eq!(s.project.clips, before);
 
         // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the cut is inside.
         s.execute("playlist.sliceClip", &json!({"clip": 0, "tick": 96})).unwrap();

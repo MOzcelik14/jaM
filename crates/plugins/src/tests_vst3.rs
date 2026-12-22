@@ -23,7 +23,7 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
-use crate::vst3::{Module, byte, hex, load, remember};
+use crate::vst3::{Binary, Module, byte, hex, load, remember};
 
 const SYNTH: TUID = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const HALF: TUID = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
@@ -45,7 +45,7 @@ thread_local! {
 
 struct Stand {
     instrument: bool,
-    held: std::cell::RefCell<Vec<(i16, f32)>>,
+    held: std::cell::RefCell<Vec<(i32, f32)>>,
     gain: Cell<f32>,
     /// It notes in [`RELEASED`] when it goes: the split stand-in's processor.
     noted: bool,
@@ -223,10 +223,9 @@ impl IAudioProcessorTrait for Stand {
                     let mut held = self.held.borrow_mut();
                     #[allow(clippy::unnecessary_cast)] // C enum is u32 on Unix, i32 on Windows MSVC.
                     if u32::from(e.r#type) == Event_::EventTypes_::kNoteOnEvent as u32 {
-                        held.retain(|(k, _)| *k != e.__field0.noteOn.pitch);
-                        held.push((e.__field0.noteOn.pitch, e.__field0.noteOn.velocity));
+                        held.push((e.__field0.noteOn.noteId, e.__field0.noteOn.velocity));
                     } else {
-                        held.retain(|(k, _)| *k != e.__field0.noteOff.pitch);
+                        held.retain(|(id, _)| *id != e.__field0.noteOff.noteId);
                     }
                     next += 1;
                 }
@@ -372,8 +371,10 @@ unsafe fn report(changes: *mut IParameterChanges, level: f64, at: int32) -> bool
     }
 }
 
-/// What the split stand-in let go, in the order it went.
+/// What the split stand-in and a noting factory let go, in the order it went.
 static RELEASED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// Held by a test that reads [`RELEASED`], so that no other notes in it meanwhile.
+static NOTING: Mutex<()> = Mutex::new(());
 
 /// The split stand-in's component, written out by hand so that, asked for its processor, it hands
 /// out an object of its own (the half effect, noted when it goes), and notes when it goes itself.
@@ -472,10 +473,28 @@ unsafe extern "system" fn get_state(this: *mut IComponent, state: *mut IBStream)
     unsafe { stand(this).getState(state) }
 }
 
-struct Factory;
+struct Factory {
+    /// It notes in [`RELEASED`] when it goes.
+    noted: bool,
+    /// It crashes as it goes, before noting anything.
+    crashes: bool,
+}
 
 impl Class for Factory {
     type Interfaces = (IPluginFactory,);
+}
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        if self.crashes {
+            // SAFETY: none, on purpose: an access violation, as a plugin with a bug makes one, for
+            // the guard to catch. Only the test that runs where calls are guarded asks for it.
+            unsafe { (16 as *mut u8).write_volatile(1) };
+        }
+        if self.noted {
+            RELEASED.lock().unwrap().push("factory");
+        }
+    }
 }
 
 fn name(text: &str, into: &mut [std::ffi::c_char]) {
@@ -549,7 +568,7 @@ impl IPluginFactoryTrait for Factory {
 
 /// The stand-ins as the bundle `stand.vst3`, kept loaded by the returned handle.
 fn module() -> Arc<Module> {
-    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory).to_com_ptr().unwrap();
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: false, crashes: false }).to_com_ptr().unwrap();
     let module = Module::with_factory(factory, Path::new("stand.vst3"), None).unwrap();
     remember(&module);
     module
@@ -566,9 +585,51 @@ fn the_audio_classes_are_listed_by_their_ids() {
     assert_eq!(ids, ["0102030405060708090A0B0C0D0E0F10", "100F0E0D0C0B0A090807060504030201", "09090909090909090909090909090909"]);
 }
 
+/// A bundle's binary, as a stand-in: notes in [`RELEASED`] when it is told it goes and when it is
+/// closed.
+struct Closing;
+
+impl Binary for Closing {
+    fn exit(&self) {
+        RELEASED.lock().unwrap().push("exit");
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        RELEASED.lock().unwrap().push("closed");
+    }
+}
+
+#[test]
+fn a_bundle_is_told_it_goes_and_closed_only_once_its_factory_is_released() {
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    RELEASED.lock().unwrap().clear();
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: true, crashes: false }).to_com_ptr().unwrap();
+    let module = Module::with_factory(factory, Path::new("closing.vst3"), Some(Box::new(Closing))).unwrap();
+    assert!(RELEASED.lock().unwrap().is_empty());
+    assert_eq!(Module::close(module), Ok(()));
+    assert_eq!(*RELEASED.lock().unwrap(), ["factory", "exit", "closed"]);
+}
+
+#[test]
+#[cfg(guarded)]
+fn a_bundle_that_crashes_as_its_factory_is_released_says_so_and_stays_loaded() {
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    RELEASED.lock().unwrap().clear();
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: true, crashes: true }).to_com_ptr().unwrap();
+    let module = Module::with_factory(factory, Path::new("brittle.vst3"), Some(Box::new(Closing))).unwrap();
+    // What a scan is told, so it leaves the bundle out.
+    let error = Module::close(module).unwrap_err();
+    assert!(error.contains("crashed"), "{error}");
+    // Its code is not called again: it is neither told it goes nor closed.
+    assert!(RELEASED.lock().unwrap().is_empty(), "{:?}", RELEASED.lock().unwrap());
+}
+
 #[test]
 fn a_copy_that_goes_lets_its_processor_go_before_its_component() {
     let _module = module();
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     RELEASED.lock().unwrap().clear();
     let mut split = copy(&SPLIT, &[]);
     let (mut l, mut r) = (vec![0.5f32; 32], vec![0.5f32; 32]);
@@ -592,11 +653,7 @@ fn an_instrument_plays_its_notes_at_their_frames_and_keeps_its_state() {
     let mut gain = vec![b'L', b'C', b'V', b'3', 4, 0, 0, 0];
     gain.extend(0.25f32.to_le_bytes());
     let mut synth = copy(&SYNTH, &gain);
-    let (mut l, mut r) = (vec![1.0; 64], vec![1.0; 64]);
-    let notes = [Note { at: 10, key: 60, vel: 1.0, touch: Touch::Key }, Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key }];
-    synth.process(&notes, &Transport::default(), &mut l, &mut r);
-    assert_eq!((l[9], l[10], l[29], l[30]), (0.0, 0.25, 0.25, 0.0));
-    assert_eq!(l, r);
+    super::tests::check_staggered_releases(&mut *synth);
     assert_eq!(synth.save(), Some(gain));
     assert!(synth.handle() >= 1 << 62);
 }
@@ -674,7 +731,7 @@ fn a_plugin_lists_the_parameters_its_controller_tells() {
 fn a_parameter_change_reaches_the_processor_at_its_frame_and_only_in_its_block() {
     let _module = module();
     let mut synth = copy(&SYNTH, &[]);
-    let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
+    let note = [Note { at: 0, key: 60, vel: 1.0, note_id: 0, touch: Touch::Key }];
     // The gain to its top at frame 10; the mode one past the block's end lands on its last frame;
     // the hidden, read-only and unknown parameters are not sent. Each change is a jump: the value
     // it comes from (0.25 as the controller said) holds to the frame before.
@@ -697,7 +754,7 @@ fn a_parameter_change_reaches_the_processor_at_its_frame_and_only_in_its_block()
 fn a_parameter_changed_more_often_than_its_queue_holds_ends_at_its_last_value() {
     let _module = module();
     let mut synth = copy(&SYNTH, &[]);
-    let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
+    let note = [Note { at: 0, key: 60, vel: 1.0, note_id: 0, touch: Touch::Key }];
     let changes: Vec<Change> = (0..32).map(|at| Change { id: GAIN, at, value: (at + 1) as f32 / 32.0 }).collect();
     synth.automate(&changes);
     let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);

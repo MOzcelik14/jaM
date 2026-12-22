@@ -1,6 +1,6 @@
 # Instruments
 
-What you can do here: add any of the sixteen built-in instruments to the channel rack, shape its
+What you can do here: add any of the seventeen built-in instruments to the channel rack, shape its
 sound with its knobs, load a factory preset, and automate any knob.
 
 Add one with **+** in the [channel rack](channel-rack.md), from the **Add** menu, from the plugin
@@ -128,9 +128,13 @@ formant, a stretch of the harmonic series and an envelope on the brightness.
 
 ## SoundFont Player
 
-Plays a preset of a SoundFont 2 (`.sf2`) file. Click the bar under the presets to load one; the
-**Preset** knob picks the preset inside it, and **Envelope** chooses between the file's envelope and
-your own. [Parameters](_generated/instruments.md#soundfont-player).
+Click the bar under **Presets** to load a SoundFont 2 (`.sf2`) file. Open **SoundFont preset** to
+choose an instrument by name. The numbers in parentheses give the bank and program. Use the arrow
+keys to move through the menu, Enter to choose or Escape to cancel. Click the file name to load
+another SoundFont.
+
+The **Preset** knob selects the same instruments in file order. **Envelope** chooses between the
+file's envelope and your own. [Parameters](_generated/instruments.md#soundfont-player).
 
 ## Slicer
 
@@ -246,6 +250,20 @@ to check speakers, a room or a chain of effects (put a
 [Spectrum Analyser](effects.md#stereo-and-metering) after it), or as the noise in a sound: the demo
 song Rainy Window holds a note of pink noise under its beat for the hiss of a record.
 [Parameters](_generated/instruments.md#noise--tone).
+
+## Piano
+
+An acoustic-style piano for sketching chords and melodies, ready to play as it is added: no
+samples, SoundFonts or downloads. Each note is a struck string: a hammer's knock, then a ring that
+falls fast and lingers on, growing darker as it fades, the way a held piano note does. Low notes
+ring longer than high ones, and a held note ends by itself once it has died away. Play softly and
+the notes are quieter and mellower; strike hard and they are louder and brighter.
+
+**Tone** sets how bright a hard note is, **Velocity tone** how much darker a soft note is (at 0
+velocity changes only the level), **Hammer** how loud the knock is, **Decay** how long a held
+middle C rings (in seconds) and **Release** how long a note takes to fall silent once it is let go,
+as the dampers come down. The presets range from a soft felt piano to a bright pop one and a
+held-pedal wash. [Parameters](_generated/instruments.md#piano).
 
 ## Your own presets
 

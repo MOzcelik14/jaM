@@ -42,11 +42,10 @@ const FADE: usize = 64;
 const SPINS: usize = 2000;
 
 /// (pattern, local range start and end, local→song shift, performance lane from 1, or 0 for the
-/// song's, whether to resume cut notes, arrangement clip index): a stretch of a pattern a
-/// block plays.
-pub(crate) type Span = (usize, f64, f64, f64, usize, bool, Option<usize>);
-/// (channel, block frame, key to reach, frames it takes): a slide note a block starts.
-pub(crate) type Slide = (usize, usize, f32, f64);
+/// song's, arrangement clip index, local bounds of the whole placement or launched pass).
+pub(crate) type Span = (usize, f64, f64, f64, usize, Option<usize>, std::ops::Range<f64>);
+/// (channel, block frame, key to reach, frames it takes, source lane): a slide note a block starts.
+pub(crate) type Slide = (usize, usize, f32, f64, usize);
 
 /// The block scratch whose size follows the project: made when a project is staged.
 #[derive(Default)]
@@ -538,7 +537,7 @@ impl Renderer {
             // A key held on a channel that is gone can never come up: what it played elsewhere
             // (a layer's children) is let go now.
             let project = self.project.clone();
-            self.let_go(|held| held.is_some_and(|(id, _)| !project.channels.iter().any(|ch| ch.id == id)));
+            self.let_go(|held| held.is_some_and(|key| !project.channels.iter().any(|ch| ch.id == key.channel)));
         }
         // The plugins' new copies, with the project (and rate) they were loaded for: the ones
         // played from now on, and the live ones.
@@ -617,6 +616,11 @@ impl Renderer {
         scratch + notes + self.fx.capacity() + self.peaks.capacity() + self.scope.capacity()
     }
 
+    /// Forgets the meters' peaks: they are kept by mixer track place, and the tracks were renumbered.
+    pub fn forget_peaks(&mut self) {
+        self.peaks.iter_mut().chain(self.held.iter_mut()).for_each(|peak| *peak = [0.0; 2]);
+    }
+
     /// Copies what the interface shows into `into`, which allocates nothing once its meters, its
     /// scope and the spectra it asks for have their size: keep one and pass it every frame.
     pub fn snapshot(&mut self, into: &mut Snapshot) {
@@ -647,7 +651,7 @@ pub struct Callback {
 }
 
 impl Callback {
-    /// Fills interleaved stereo `out` and never waits longer than [`SPINS`] tries. `clock` reads the host's clock in seconds
+    /// Fills interleaved stereo `out` and never waits longer than `SPINS` tries. `clock` reads the host's clock in seconds
     /// (the engine has none), for the load the renderer reports.
     pub fn fill(&mut self, renderer: &Mutex<Renderer>, out: &mut [f32], mut clock: impl FnMut() -> f64) {
         let started = clock();
