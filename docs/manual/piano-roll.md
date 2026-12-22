@@ -14,14 +14,20 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
 | **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
-| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none or Half beat) that leaves the toolbar and the playlist as they are |
+| Color swatch | The current note color (see [Note colors](#note-colors)): the notes drawn, painted and stamped take it. Click for the next of the 16, right-click for the one before |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none, Half beat, 1/6 step, 1/4 step, 1/3 step, 1/2 step, 1/6 beat, 1/4 beat or 1/3 beat) that leaves the toolbar and the playlist as they are. The grid draws its lines, and **Line** follows the zoom (quarter steps zoomed right in, steps as the piano roll opens, then beats, bars and runs of bars zoomed out). A new grid, picked or Line's at a new zoom, is the length of the next notes drawn, until you draw or resize a note to another length |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
-| **Snap** | Notes drawn and moved land on the tinted scale |
+| **Snap** | Notes drawn and moved land on the tinted scale. Right-click for notes played on a MIDI keyboard or the typing keyboard |
 | **Ghosts** and the padlock | Show the pattern's other channels faintly behind the grid. With the padlock off, a click on a ghost note switches to its channel |
 | **Stamp** | A chord, or a run up the scale, that the draw tool lays down |
-| **View** | Zoom to the pattern or the selection, taller or shorter keys, velocity shading, clear the time selection |
+| **View** | Zoom to the pattern or the selection, keyboard range, taller or shorter keys, velocity shading, clear the time selection |
 | **Tools** | The note tools |
+
+Choose **View ▸ Keyboard range** to fit 25, 49, 61, 76 or 88 keys to the height of the grid.
+The menu shows the lowest and highest notes for each size. Notes outside the range still play.
+Choose **Free scrolling** to restore your previous view. Scrolling vertically, changing key height
+or moving the keyboard cursor beyond the range also leaves the preset.
 
 ## Tools
 
@@ -71,9 +77,15 @@ With notes selected:
   become the selection), or else every note. Rotating the other way puts them back. The same keys
   rotate with the keyboard on the grid.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and
-  paste. Paste puts the notes back where they were copied from, so move them afterwards.
-- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
-  duplicates the whole pattern's notes, doubling its length.
+  paste. Paste places the notes, selected, at the start of the first bar visible in the grid, so
+  scroll to where the copy should go before pasting. With the piano roll out of sight
+  (minimised, behind another tab or covered by another window), they go back where they were
+  copied from.
+- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates the selected notes, or all notes in the current channel
+  and pattern if none are selected. Drag along the ruler to set the repeat interval. Each copy moves
+  forward by the width of that range, even when its source note is outside it. Choose **View ▸ Clear
+  the time selection** to use the span of the copied phrase again, rounded up to the next step if needed.
+  With the piano roll out of sight, the copies also use that span.
 - <kbd>Delete</kbd> removes them.
 - <kbd>Ctrl</kbd>+<kbd>A</kbd> selects all, <kbd>Ctrl</kbd>+<kbd>I</kbd> inverts the selection.
 
@@ -106,6 +118,13 @@ the tinted scale.
 Pick a root and a scale and its notes are tinted on the keys and across the grid. With **Snap** on,
 notes you draw or move land on the scale.
 
+Right-click **Snap** to turn on **MIDI input**, **Typing keyboard**, or both. A key off the scale
+played on that input sounds and records as the nearest note of the scale. Each input has its own
+setting, independent of **Snap**. Letting a key go ends the note it started, even after you change
+the scale. To set this up through automation, run `piano.scale {"scale":"major","root":0,"midi":true,"typing":false}`.
+Send `record.key` with `source` set to `midi` or `typing`. For MIDI, use the same `port`,
+`midiChannel` (0–15), and original `key` for the press and release.
+
 ![A C major scale tinted on the grid, a time selection on the ruler, and the outline of a major chord stamp under the pointer](images/piano-roll-scale.png)
 
 Scales: major, minor, dorian, phrygian, lydian, mixolydian, harmonic minor, major and minor
@@ -130,9 +149,11 @@ With neither selection active, they edit every note.
 | Limit to scale | Moves notes onto the tinted scale |
 | Quantize…, Staccato…, Arpeggiate…, Strum…, Chop…, Thin out…, Randomize… (<kbd>Alt</kbd>+<kbd>R</kbd>), Humanize…, Scale levels…, LFO… | The same kind of tool with a dialog for its settings. Quantize's Lengths choice says what happens to each note's length as its start moves: Keep length, Keep end (the note still ends where it did), Snap length (to whole grid steps) or Snap end (onto the grid). Its Tolerance moves only notes that start at most that many ticks from their grid line, and Strength says how far they go. Chop's Align to choice says where the cuts fall: Note restarts the grid at each note's start, Score cuts on the score's grid lines (so a short note that crosses one is cut too) |
 | Mute or unmute, Slide on or off, Portamento on or off | Per-note switches. A slide note glides the note it overlaps to its pitch; a portamento note glides in from the note before it |
+| Change color (<kbd>Alt</kbd>+<kbd>C</kbd>) | Gives the notes the current note color (see [Note colors](#note-colors)) |
 | Transpose, Length…, Fine pitch… | Semitones, a fixed length in ticks, cents |
 | Properties… | The note properties dialog |
 | Select all, Invert selection | |
+| Select by color (<kbd>Shift</kbd>+<kbd>C</kbd>) | Selects the notes in the current note color |
 | Select stacked duplicates | Selects the extra notes of exact stacks (same key, start and length), leaving one of each stack unselected, so <kbd>Delete</kbd> removes the extras |
 
 A dialog shows the tool's settings with small buttons to step each value, says what it will act on,
@@ -150,6 +171,13 @@ their timing and do not change the direction.
 Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
 cents, filter cutoff and resonance, release, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
 dialog changes them all by the amounts you set.
+
+The dialog keeps to the notes it was opened on: **Apply** changes those, on their channel, even if you
+select other notes or another channel while it is open. Any edit to the project while it is open
+closes it without changing anything: a note moved, resized, added or deleted (any of them), the rack
+steps filled, a mixer or channel setting changed, **Undo** or **Redo**. Open it again for the new
+values. Notes that look the same can't be told apart, so after an edit the note in its place could be
+another one, even when everything looks as it was.
 
 A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
 cutoff and resonance knobs as the note starts: -0.5 closes the filter half the knob's travel for that
@@ -178,6 +206,27 @@ note is still gliding takes over from where the glide has got to.
 Flag notes with **Porta** on the bar above the grid as you draw them, with **Tools ▸ Portamento on
 or off**, or in the note properties dialog. A portamento note carries a tab in the corner it starts
 at. The flag goes with the note through copy, paste, the note tools and undo.
+
+## Note colors
+
+Every note belongs to one of 16 color groups. Groups keep notes apart that overlap or share a
+range, a bass line and a chord part, say, so you can select and edit one of them alone. Color 1,
+the one every note starts in, shows the channel's own color; colors 2 to 16 have colors of their
+own. Colors only group notes: they don't change the sound.
+
+- Pick the current color with the swatch on the bar above the grid. The notes you draw, paint,
+  stamp or write from the keyboard take it.
+- **Tools ▸ Change color** (<kbd>Alt</kbd>+<kbd>C</kbd>) gives the selected notes the current
+  color, as one undo step. With no notes selected it changes the notes in the time selection, and
+  with neither, every note.
+- **Tools ▸ Select by color** (<kbd>Shift</kbd>+<kbd>C</kbd>) selects the notes in the current
+  color.
+
+Both shortcuts work with the pointer over the piano roll, and you can bind them to other keys in
+**Options ▸ Keyboard shortcuts**. A note keeps its color through copy, paste, duplicate, the note tools, undo,
+and saving and opening the project; projects saved before note colors open with every note in
+color 1. Scripts give colors as 0 to 15 (`note.color`, `note.selectColor`, and `color` on
+`note.add`).
 
 ## The event lane
 
@@ -216,7 +265,7 @@ started last):
 
 | Key | Command | What it does |
 |---|---|---|
-| <kbd>Insert</kbd> | Add note at cursor (`pianoRoll.addNote`) | Writes a note at the cursor, as long as the last one drawn (a slide or portamento note while Slide or Porta is on), and selects it until the cursor moves |
+| <kbd>Insert</kbd> | Add note at cursor (`pianoRoll.addNote`) | Writes a note at the cursor, as long as the last one drawn and in the current note color (a slide or portamento note while Slide or Porta is on), and selects it until the cursor moves |
 | <kbd>Enter</kbd> | Select note at cursor (`pianoRoll.selectNote`) | Selects the note under the cursor; where there is none, writes one |
 | <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> | Move notes left, right (`pianoRoll.moveLeft`, `pianoRoll.moveRight`) | A snap step earlier or later, the cursor going along; with <kbd>Ctrl</kbd> as well, a bar |
 | <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> | Move notes up, down (`pianoRoll.moveUp`, `pianoRoll.moveDown`) | A semitone; with <kbd>Ctrl</kbd> as well, an octave |

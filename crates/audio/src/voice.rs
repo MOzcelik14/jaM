@@ -234,13 +234,19 @@ impl Playhead {
     /// Turns the read head around for a clip that is `age` output frames in and has `left` to go:
     /// it plays what the clip would have played of the region, from where that would have ended
     /// (the clip's end or the region's, whichever comes first) back to where it began, and no
-    /// further. A clip that begins outside the region stays as silent as it was.
-    fn flip(&mut self, age: f64, left: f64) {
-        let begun = self.pos - age * self.step;
+    /// further. A clip that begins outside the region stays as silent as it was. `ratio` is the
+    /// speed the voice plays the head at (a repitched clip's, half speed's), which sets how far
+    /// through the region an output frame goes.
+    fn flip(&mut self, age: f64, left: f64, ratio: f64) {
+        let step = self.step * ratio;
+        let mut begun = self.pos - age * step;
+        if begun < self.span.0 && self.span.0 - begun < 1e-6 {
+            begun = self.span.0;
+        }
         if (self.span.0..self.span.1).contains(&begun) {
-            let end = (self.pos + left * self.step).clamp(self.span.0 - 1.0, self.span.1);
-            self.span = if self.step > 0.0 { (begun, end) } else { (end + 1.0, begun + 1.0) };
-            self.pos = end - self.step.signum() - age * self.step;
+            let end = (self.pos + left * step).clamp(self.span.0 - 1.0, self.span.1);
+            self.span = if step > 0.0 { (begun, end) } else { (end + 1.0, begun + 1.0) };
+            self.pos = end - step.signum() - age * step;
         }
         self.step = -self.step;
     }
@@ -559,7 +565,7 @@ pub(crate) struct Voice {
     /// Frames until note-off; infinite for held notes.
     pub gate: f64,
     /// The originating channel ID and key a player holds down for it; `None` for a note of the song.
-    pub played: Option<(u32, u8)>,
+    pub played: Option<crate::LiveKey>,
     /// The performance lane (playlist track) whose launched clip started it, counted from 1; 0
     /// for every other note ([`crate::perform`]).
     pub lane: usize,
@@ -957,7 +963,7 @@ impl Voice {
     /// clip played forwards.
     pub fn shape(&mut self, gain: f32, fades: (f64, f64), curves: (FadeCurve, FadeCurve), age: f64, left: f64, reversed: bool) {
         if reversed && let Source::Sample(head) = &mut self.src {
-            head.flip(age, left);
+            head.flip(age, left, f64::from(self.ratio));
         }
         self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1, curves });
     }
@@ -1057,7 +1063,7 @@ impl Voice {
     /// Mono legato: instead of a new note starting at block frame `at`, this one is held for the
     /// new note's `gate`. The glide to the new note's pitch and its filter wait in the renderer
     /// for its frame ([`Voice::glide`], [`Voice::hand_over`]).
-    pub fn legato(&mut self, at: usize, gate: f64, played: Option<(u32, u8)>) {
+    pub fn legato(&mut self, at: usize, gate: f64, played: Option<crate::LiveKey>) {
         self.gate = at.saturating_sub(self.counted) as f64 + gate;
         self.played = played;
     }
@@ -1148,6 +1154,11 @@ impl Voice {
         self.bend = (from - f32::from(self.key) - self.tuned).clamp(-MAX_GLIDE_IN, MAX_GLIDE_IN);
         self.ratio = key_ratio(self.bend);
         self.glide(self.delay, to, frames);
+    }
+
+    /// Whether the voice plays an audio clip.
+    pub fn recorded(&self) -> bool {
+        self.recorded
     }
 
     /// Sets the pitch `semis` semitones from the note's own key.
