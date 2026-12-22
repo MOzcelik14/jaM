@@ -2341,6 +2341,8 @@ mod tests {
         let mut rig = tall_rig();
         let grid = rig.rect("playlist.grid");
         // Near the bottom of the first track: it shrinks, and the track under the press stays the first.
+        // The tracks are low enough to be drawn at their own height, so the press lands on the first.
+        rig.run("playlist.trackHeight", json!({"height": 120}));
         let before = track_heights(&rig);
         middle_drag_by(&mut rig, grid.left_top() + vec2(300.0, before[0] - 10.0), vec2(0.0, 60.0), Modifiers::COMMAND);
         let after = track_heights(&rig);
