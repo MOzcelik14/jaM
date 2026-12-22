@@ -2284,8 +2284,6 @@ mod tests {
         assert!(rig.app().session.project.clips.len() == 2 && rig.app().playlist.selected.is_empty());
     }
 
-    /// A handle pinned to the top or bottom of a clip still starts its drag at the clip's actual
-    /// gain. Four points move one decibel, with the result rounded to a tenth after the drag.
     /// The playlist alone on the desk, its tracks tall enough to run past the bottom of the grid.
     fn tall_rig() -> Rig {
         let mut session = Session::default();
@@ -2392,6 +2390,8 @@ mod tests {
         rig.frames(2);
     }
 
+    /// A handle pinned to the top or bottom of a clip still starts its drag at the clip's actual
+    /// gain. Four points move one decibel, with the result rounded to a tenth after the drag.
     #[test]
     fn a_playlist_gain_drag_starts_at_the_actual_clip_gain() {
         let mut session = Session::default();
