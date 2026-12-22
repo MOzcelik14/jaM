@@ -240,11 +240,23 @@ pub struct MarkerSlice {
     pub before: Tick,
     pub after: Tick,
     pub original_offset: Tick,
+    /// Ticks trimmed from the current warp when a slip gave it different bounds from the fades.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warp_trims: Option<(Tick, Tick)>,
     /// Source offset assigned to this part when cut, before any slip edit.
     pub cut_offset: Option<Tick>,
     /// The fades the cut left the part: while they stand, they run on through the cut.
     pub fade_in: Tick,
     pub fade_out: Tick,
+}
+
+impl MarkerSlice {
+    /// The trims into the shared warp if it still covers the part's source offset.
+    pub fn shared_warp_trims(self, offset: Tick) -> Option<(Tick, Tick)> {
+        let (before, after) = self.warp_trims.unwrap_or((self.before, self.after));
+        (self.cut_offset == Some(offset) || offset.checked_sub(self.original_offset).is_some_and(|into| into <= before.saturating_add(after)))
+            .then_some((before, after))
+    }
 }
 
 /// How a clip plays its sample, plus placement properties for automation trims and frozen tracks.

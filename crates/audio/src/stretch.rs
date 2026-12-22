@@ -125,10 +125,9 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
 /// Parts of a marker-cut placement share its tempo-warped copy while it covers their source range.
 fn warp_window(clip: &Clip) -> (Tick, Tick, Tick) {
     if let Some(part) = clip.audio.marker_slice
-        && (part.cut_offset == Some(clip.offset)
-            || clip.offset.checked_sub(part.original_offset).is_some_and(|into| into <= part.before.saturating_add(part.after)))
+        && let Some((before, after)) = part.shared_warp_trims(clip.offset)
     {
-        return (clip.start.saturating_sub(part.before), clip.len.saturating_add(part.before).saturating_add(part.after), part.original_offset);
+        return (clip.start.saturating_sub(before), clip.len.saturating_add(before).saturating_add(after), part.original_offset);
     }
     (clip.start, clip.len, clip.offset)
 }
@@ -197,6 +196,8 @@ fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item 
 
 /// How an audio clip runs through the frames of its sample ([`Stretched::reading`]).
 pub struct Reading {
+    /// Loop crossfade in original sample frames, before clamping to half the loop.
+    pub loop_crossfade: f64,
     seek: f64,
     play: f64,
     bend: Option<Bend>,
@@ -254,7 +255,7 @@ impl Stretched {
         if let Some(bend) = bent(project, clip, ch.id, p, source).and_then(|recipe| recipe.bend) {
             let into = f64::from(clip.offset.saturating_sub(bend.clip.3));
             let pitch = if clip.audio.stretched() { 1.0 } else { clip.audio.pitch() };
-            return Reading { seek: 0.0, play: voice * pitch, bend: Some(bend), into };
+            return Reading { loop_crossfade: 0.0, seek: 0.0, play: voice * pitch, bend: Some(bend), into };
         }
         let tempo = sane_tempo(project.tempo);
         let recipe = own(p, &clip.audio, tempo).or_else(|| factors(p, tempo));
@@ -263,8 +264,10 @@ impl Stretched {
         // Direct resampling and pitch-only changes scale both the seek and the voice's speed.
         let speed = if clip.audio.resampled() || !clip.audio.stretched() { clip.audio.speed() } else { 1.0 };
         let seek = f64::from(source.sample_rate) * pitch / long * speed;
+        let copy_rate = (f64::from(source.sample_rate) * pitch).round();
+        let loop_crossfade = f64::from(p.get(sampler::CROSSFADE)) / 1000.0 * copy_rate / long;
         // The voice's own pitch speeds the reading up from the seek: the sampler's shift where its stretch is off, its tune, the channel's.
-        Reading { seek, play: seek * voice, bend: None, into: 0.0 }
+        Reading { loop_crossfade, seek, play: seek * voice, bend: None, into: 0.0 }
     }
 
     /// Whether these are exactly the copies `project` plays: nothing to make and nothing to drop.

@@ -128,7 +128,7 @@ impl Session {
         let sought = lo + f64::from(clip.offset) * reading.seek_per_tick(per_tick(clip.start));
         let loop_start = f64::from(a) * frames;
         let bounce = p.get(sampler::LOOP) as usize == 2;
-        let cross = (f64::from(p.get(sampler::CROSSFADE)) * f64::from(buf.sample_rate) / 1000.0).min((end - loop_start) / 2.0);
+        let cross = reading.loop_crossfade.min((end - loop_start) / 2.0);
         let restart = loop_start + if bounce { 0.0 } else { cross };
         // Playhead wraps or reflects once and clamps the initial seek before its first read.
         let backwards = looped && sought >= end && bounce;
@@ -290,16 +290,22 @@ fn chop_markers(s: &mut Session, p: &Value) -> Result<Value> {
     // Each part plays on from its marker, however fast the clip runs through its sample.
     let clips = &mut s.edit().clips;
     let original = clip.audio.marker_slice.unwrap_or(loopcraft_project::MarkerSlice { original_offset: clip.offset, ..Default::default() });
+    let shared = original.shared_warp_trims(clip.offset);
     for (index, offset) in std::iter::once((i, clip.offset)).chain((made..clips.len()).zip(cuts.iter().map(|cut| cut.1))) {
         if let Some(part) = clips.get_mut(index) {
             part.offset = offset;
+            let (left, right) = (part.start - clip.start, clip.end() - part.end());
+            let (before, after) = (original.before.saturating_add(left), original.after.saturating_add(right));
+            let (warp_left, warp_right) = shared.unwrap_or_default();
+            let warp = (warp_left.saturating_add(left), warp_right.saturating_add(right));
             part.audio.marker_slice = Some(loopcraft_project::MarkerSlice {
                 cut_offset: Some(offset),
-                before: original.before.saturating_add(part.start - clip.start),
-                after: original.after.saturating_add(clip.end() - part.end()),
+                before,
+                after,
+                original_offset: if shared.is_some() { original.original_offset } else { clip.offset },
+                warp_trims: (warp != (before, after)).then_some(warp),
                 fade_in: part.audio.fade_in,
                 fade_out: part.audio.fade_out,
-                ..original
             });
         }
     }
@@ -917,13 +923,12 @@ mod tests {
         assert!(after[2000].abs() < 0.02 && after[1990] > 0.35 && after[4100] > 0.35, "{} {} {}", after[1990], after[2000], after[4100]);
     }
 
-    #[test]
-    fn a_tempo_warped_marker_part_slipped_outside_its_copy_plays_from_its_new_offset() {
+    fn tempo_warped_ramp(cues: Vec<usize>) -> Session {
         use loopcraft_project::TEMPO_RANGE;
         let mut s = Session::default();
         // A ramp, so where in the sample a frame comes from shows.
         let ramp = (0..16_000).map(|frame| frame as f32 / 16_000.0).collect();
-        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![ramp] }, vec![6000]);
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![ramp] }, cues);
         run(&mut s, "transport.tempo", json!({"bpm": 120}));
         let ch = run(&mut s, "channel.add", json!({"kind": "sampler", "sample": "cue.wav"}))["channel"].as_u64().unwrap() as usize;
         s.edit().channels[ch].plugin.set(sampler::STRETCH, 1.0);
@@ -934,6 +939,12 @@ mod tests {
             Clip { track: 1, start: 0, len: 384, offset: 0, source: ClipSource::Automation { index: 0 }, muted: false, group: 0, audio: Default::default() };
         s.edit().clips.push(auto);
         run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 0, "len": 240}));
+        s
+    }
+
+    #[test]
+    fn a_tempo_warped_marker_part_slipped_outside_its_copy_plays_from_its_new_offset() {
+        let mut s = tempo_warped_ramp(vec![6000]);
         run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 24}));
         run(&mut s, "playlist.chopMarkers", json!({"clip": 1}));
         let len = s.project.clips[1].len;
@@ -950,6 +961,40 @@ mod tests {
                 assert!((slipped[i] - reference[i]).abs() < 0.012, "offset {offset}, frame {i}: {} vs {}", slipped[i], reference[i]);
             }
         }
+    }
+
+    #[test]
+    fn chopping_a_slipped_marker_part_keeps_its_playing_warp() {
+        let mut s = tempo_warped_ramp(vec![2000, 8000]);
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 96}));
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 1}));
+        assert_eq!(s.project.clips[1].len, 96);
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 0}));
+        let before = marker_render(&s, 96);
+        assert_eq!(s.marker_cuts(&s.project.clips[1]), [(48, 48)]);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 1}));
+        let after = marker_render(&s, 96);
+        assert!(before[6000] > before[2000]);
+        assert_eq!(before.len(), after.len());
+        for (i, (a, b)) in before.iter().zip(after).enumerate() {
+            assert!((a - b).abs() < 0.012, "frame {i}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn marker_after_a_stretched_loop_crossfade_is_reachable() {
+        let mut s = steady_marked(|p| {
+            p.set(sampler::LOOP, 1.0);
+            p.set(sampler::LOOP_START, 0.25);
+            p.set(sampler::LOOP_END, 0.5);
+            p.set(sampler::CROSSFADE, 100.0);
+        });
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] }, vec![4500]);
+        s.edit().clips[0].audio.stretch = 2.0;
+        s.edit().clips[0].offset = 288;
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [(101, 216)]);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        assert_eq!(shapes(&s), [(0, 101, 288), (101, 139, 216)]);
     }
 
     #[test]
