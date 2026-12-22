@@ -114,6 +114,7 @@ pub const CORE: &[Command] = &[
         "Ctrl+M",
         "on? (toggles when neither it nor sound is given), sound? (beep|wood|cowbell|tick: what it and the count-in click with)",
         |s, p| {
+            let on = flag(p, "on")?;
             let sound = p.get("sound");
             let mut result = json!({});
             if let Some(sound) = sound {
@@ -122,18 +123,18 @@ pub const CORE: &[Command] = &[
                     result["warning"] = warning.clone();
                 }
             }
-            s.metronome = flag(p, "on").unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
+            s.metronome = on.unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
             result["on"] = json!(s.metronome);
             result["sound"] = json!(prefs::with(|p| p.metronome_sound));
             Ok(result)
         },
     ),
     cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
-        s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
+        s.half_speed = flag(p, "on")?.unwrap_or(!s.half_speed);
         Ok(json!({"on": s.half_speed, "active": s.half_speed_active(), "suspended": s.half_speed_suspended()}))
     }),
     cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
-        s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);
+        s.typing_keyboard = flag(p, "on")?.unwrap_or(!s.typing_keyboard);
         Ok(json!({"on": s.typing_keyboard}))
     }),
     cmd(
@@ -143,7 +144,7 @@ pub const CORE: &[Command] = &[
         "",
         "on? (toggles when omitted): a pattern clip that starts inside a note plays what is left of it",
         |s, p| {
-            let on = flag(p, "on").unwrap_or(!s.project.play_cut_notes);
+            let on = flag(p, "on")?.unwrap_or(!s.project.play_cut_notes);
             s.edit().play_cut_notes = on;
             Ok(json!({"on": on}))
         },
@@ -334,7 +335,10 @@ pub const CORE: &[Command] = &[
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = s.view.arrange.kept();
         let (theme, floating, snap, layout, frames) = (s.view.theme, s.view.floating, s.view.snap, s.view.layout, s.view.frames);
+        // The pattern render dialog closes; the master effects choice it made is no window.
+        let composer = crate::composer::State { bypass_master: s.view.composer.bypass_master, ..Default::default() };
         s.view = View {
+            composer,
             browser: false,
             channel_rack: false,
             playlist: false,
@@ -366,8 +370,22 @@ pub(crate) fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
-pub(crate) fn flag(p: &Value, key: &str) -> Option<bool> {
-    p.get(key).and_then(Value::as_bool)
+/// A JSON boolean or its numeric (0/1) or textual ("false"/"true") equivalent.
+pub(crate) fn as_flag(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => match n.as_f64() {
+            Some(1.0) => Some(true),
+            Some(0.0) => Some(false),
+            _ => None,
+        },
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn flag(p: &Value, key: &str) -> Result<Option<bool>> {
+    p.get(key).map(|value| as_flag(value).ok_or_else(|| Error::BadParam(format!("'{key}' must be true, false, 1 or 0")))).transpose()
 }
 
 /// A JSON value as an index or a count: a whole number of zero or more that fits one here (on
@@ -434,7 +452,7 @@ pub(crate) fn set_common(p: &Value, name: &mut String, rgb: &mut Rgb, muted: &mu
     if let Some(c) = color(p)? {
         *rgb = c;
     }
-    if let Some(m) = flag(p, "muted") {
+    if let Some(m) = flag(p, "muted")? {
         *muted = m;
     }
     Ok(())
@@ -734,7 +752,7 @@ fn channel_set(s: &mut Session, p: &Value) -> Result<Value> {
     set_f32(p, "volume", &mut ch.volume, 0.0, 1.0);
     set_f32(p, "pan", &mut ch.pan, -1.0, 1.0);
     set_f32(p, "pitch", &mut ch.pitch, -48.0, 48.0);
-    if let Some(solo) = flag(p, "solo") {
+    if let Some(solo) = flag(p, "solo")? {
         ch.solo = solo;
     }
     if p.get("insert").is_some() {
@@ -778,7 +796,7 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
     let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
-    let want = flag(p, "on");
+    let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
     // The step is whatever note starts inside its cell, however late or at whatever pitch.
     let was_on = notes.iter().any(|n| n.start / STEP == step);
@@ -796,7 +814,8 @@ fn preview(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
     let vel = num(p, "vel").unwrap_or(0.8) as f32;
     let hold = num(p, "hold").map_or(key, |hold| hold.clamp(0.0, 255.0) as u8);
-    s.with_renderer(|r| if on { r.hold_note(ch, key, vel, hold) } else { r.note_off(ch, hold) });
+    let strike = p["strike"].as_u64().unwrap_or_default();
+    s.with_renderer(|r| if on { r.hold_strike(ch, key, vel, hold, strike) } else { r.strike_off(ch, hold, strike) });
     Ok(Value::Null)
 }
 
@@ -858,7 +877,7 @@ fn pattern_select(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- notes ----
 
-pub(crate) fn apply_note(p: &Value, n: &mut Note) {
+pub(crate) fn apply_note(p: &Value, n: &mut Note) -> Result<()> {
     if let Some(v) = tick(p, "start") {
         n.start = v;
     }
@@ -873,19 +892,20 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) {
     set_f32(p, "cutoff", &mut n.cutoff, -1.0, 1.0);
     set_f32(p, "resonance", &mut n.resonance, -1.0, 1.0);
     set_f32(p, "release", &mut n.release, -1.0, 1.0);
-    if let Some(on) = flag(p, "slide") {
+    if let Some(on) = flag(p, "slide")? {
         n.slide = on;
     }
-    if let Some(on) = flag(p, "porta") {
+    if let Some(on) = flag(p, "porta")? {
         n.porta = on;
     }
+    Ok(())
 }
 
 fn note_add(s: &mut Session, p: &Value) -> Result<Value> {
     need(p, "start")?;
     need(p, "key")?;
     let mut n = Note::default();
-    apply_note(p, &mut n);
+    apply_note(p, &mut n)?;
     let notes = notes_mut(s, p)?;
     notes.push(n);
     Ok(json!({"index": notes.len() - 1}))
@@ -900,7 +920,7 @@ fn note_at<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, usiz
 fn note_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (notes, i) = note_at(s, p)?;
     if let Some(n) = notes.get_mut(i) {
-        apply_note(p, n);
+        apply_note(p, n)?;
     }
     Ok(Value::Null)
 }
@@ -1035,7 +1055,7 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
             clip.audio.automation_tail = if restored { audio.automation_tail } else { None };
         }
     }
-    if let Some(m) = flag(p, "muted") {
+    if let Some(m) = flag(p, "muted")? {
         clip.muted = m;
     }
     *s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))? = clip;
@@ -1065,7 +1085,7 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let Track { name, color, muted, locked, height, insert, .. } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
-    if let Some(lock) = flag(p, "locked") {
+    if let Some(lock) = flag(p, "locked")? {
         *locked = lock;
     }
     if let Some(tall) = track_height(p)? {
@@ -1132,10 +1152,10 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
         set_f32(p, "volume", &mut ins.volume, 0.0, 2.0);
         set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
         set_f32(p, "width", &mut ins.width, 0.0, 2.0);
-        if let Some(solo) = flag(p, "solo") {
+        if let Some(solo) = flag(p, "solo")? {
             ins.solo = solo;
         }
-        if let Some(invert) = flag(p, "invert") {
+        if let Some(invert) = flag(p, "invert")? {
             ins.invert = invert;
         }
     }
@@ -1193,11 +1213,11 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| Error::BadParam("'sample' must be a file path (empty for none)".into()))?,
         ),
     };
-    if let Some(e) = flag(p, "enabled") {
+    if let Some(e) = flag(p, "enabled")? {
         slot.enabled = e;
     }
     set_f32(p, "mix", &mut slot.mix, 0.0, 1.0);
-    if let Some(smart) = flag(p, "smart_disable") {
+    if let Some(smart) = flag(p, "smart_disable")? {
         slot.smart_disable = smart;
     }
     if p.get("param").is_some() {
@@ -1213,7 +1233,7 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut bool) -> Result<Value> {
     let open = pick(&mut s.view);
-    *open = flag(p, "open").unwrap_or(!*open);
+    *open = flag(p, "open")?.unwrap_or(!*open);
     Ok(json!({"open": *open}))
 }
 
@@ -1222,7 +1242,7 @@ pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut boo
 fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "template").unwrap_or("empty");
     // A template of the user's, as File ▸ New from template lists them: whatever its name, never a built-in one.
-    if flag(p, "own") == Some(true) {
+    if flag(p, "own")? == Some(true) {
         let yours = crate::bounce::templates();
         let project = crate::bounce::own_template(name).ok_or_else(|| {
             Error::NotFound(format!("template of yours '{name}' (yours are: {})", if yours.is_empty() { "none".into() } else { yours.join(", ") }))
@@ -1313,7 +1333,7 @@ fn pattern_insert(s: &mut Session, p: &Value) -> Result<Value> {
     project.patterns.insert(i, Pattern { name: format!("Pattern {}", project.patterns.len() + 1), ..Pattern::default() });
     let shift = |old: usize| if old >= i { old + 1 } else { old };
     remap_clips(project, shift);
-    crate::midiio::follow_patterns(s, |old| Some(shift(old)));
+    crate::patterns::follow_patterns(s, |old| Some(shift(old)));
     s.pattern = i;
     Ok(json!({"pattern": i}))
 }
@@ -1335,7 +1355,7 @@ fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
     };
     remap_clips(project, swap);
     s.view.arrange.pattern_picks = None;
-    crate::midiio::follow_patterns(s, |old| Some(swap(old)));
+    crate::patterns::follow_patterns(s, |old| Some(swap(old)));
     s.pattern = j;
     Ok(json!({"pattern": j}))
 }
@@ -1424,7 +1444,7 @@ pub(crate) fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
 
 fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let (dstart, dkey, dlen) = (delta(p, "dstart"), delta(p, "dkey"), delta(p, "dlen"));
-    let grid = num(p, "quantize").map(|g| g.clamp(1.0, 96.0 * 64.0) as i64);
+    let grid = num(p, "quantize").map(|g| g.clamp(1.0, crate::pianoroll::MAX_GRID) as i64);
     // A resize by a grid keeps every note at least a grid cell long.
     let shortest = num(p, "shortest").map_or(1, |t| t.clamp(1.0, f64::from(MAX_TICK)) as i64);
     let notes = notes_mut(s, p)?;
@@ -1432,7 +1452,7 @@ fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(n) = notes.get_mut(i) else { continue };
         let mut start = (i64::from(n.start) + dstart).clamp(0, i64::from(MAX_TICK));
         if let Some(grid) = grid {
-            start = (start + grid / 2) / grid * grid;
+            start = ((start + grid / 2) / grid * grid).min(i64::from(MAX_TICK));
         }
         n.start = start as u32;
         n.key = (i64::from(n.key) + dkey).clamp(0, 127) as u8;
@@ -1640,7 +1660,7 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     project.automation.push(AutomationClip { name, target, points, ..AutomationClip::default() });
     let i = project.automation.len() - 1;
     let mut out = json!({"automation": i});
-    if flag(p, "place") == Some(true) {
+    if flag(p, "place")? == Some(true) {
         let track = free_track(project);
         out["clip"] = playlist_add_clip(s, &json!({"automation": i, "track": track, "start": 0}))?["clip"].clone();
     }
@@ -1666,14 +1686,14 @@ pub(crate) fn insert_point(points: &mut Vec<AutoPoint>, tick: u32, value: f32) -
 fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     // A double-click takes back the entire first click, including any placement
     // lengths it changed. The matching drag key folds both clicks into no step.
-    if flag(p, "cancel") == Some(true) {
+    if flag(p, "cancel")? == Some(true) {
         if let Some(start) = drag_start(s, "automation.point", p) {
             s.project = start.clone();
         }
         return Ok(Value::Null);
     }
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
-    let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
+    let slide = flag(p, "slide")?.unwrap_or(s.view.automation.slide);
     let automation = need_index(p, "automation")?;
     let moving = p.get("index").filter(|v| !v.is_null());
     let project = s.edit();

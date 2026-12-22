@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use loopcraft_audio::hosted::Place;
 use loopcraft_audio::{Offline, PlayMode, SampleBank};
 use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{ClipSource, Project};
+use loopcraft_project::{ClipSource, Plugin, Project};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -152,6 +153,9 @@ pub struct RenderJob {
     temps: Vec<(String, String)>,
     stage: Stage,
     files: Vec<String>,
+    /// The installed plugins that did not load where a part would have heard them, each place
+    /// once, with why: what the result warns of.
+    unloaded: Vec<(Place, String)>,
     out: Output,
 }
 
@@ -199,6 +203,7 @@ impl RenderJob {
             temps: Vec::new(),
             stage: Stage::Rendering,
             files: Vec::new(),
+            unloaded: Vec::new(),
             out: Output::default(),
         }
     }
@@ -273,6 +278,11 @@ impl RenderJob {
         }
         let Some((render, file)) = self.rendering.take() else { return Ok(None) };
         self.count.1 += 1;
+        for (place, why) in render.unloaded() {
+            if !self.unloaded.iter().any(|(was, _)| *was == place) {
+                self.unloaded.push((place, why.to_string()));
+            }
+        }
         let (audio, body) = render.finish();
         let Some(o) = self.write else {
             self.out.audio = Some(audio);
@@ -304,8 +314,39 @@ impl RenderJob {
         if self.folder.is_some() {
             self.out.value = json!({"files": self.files});
         }
+        if self.write.is_some() {
+            self.unloaded.sort_by_key(|(place, _)| *place);
+            self.out.value["warnings"] = json!(unloaded(&self.source.project, &self.unloaded));
+        }
         Ok(std::mem::take(&mut self.out))
     }
+}
+
+/// What each installed plugin a render missed costs it, in words, by its place in `project` and
+/// why it did not load: an instrument leaves its channel silent, an effect passes the sound
+/// through. The renderer says which it missed ([`Offline::unloaded`]): only what it would have
+/// heard, so a channel with no notes in the range, a track that does not reach the output and an
+/// effect switched off (by automation too) are not mentioned.
+fn unloaded(project: &Project, missed: &[(Place, String)]) -> Vec<String> {
+    let name = |plugin: &Plugin| plugin.hosted.as_deref().map(|h| format!("{} ({})", h.name, h.format.label()));
+    let said = |(place, why): &(Place, String)| match *place {
+        Place::Channel(ch) => {
+            let channel = project.channels.get(ch)?;
+            Some(format!("channel \"{}\": {} is not loaded, so the channel is silent in this render ({why})", channel.name, name(&channel.plugin)?))
+        }
+        Place::Effect { insert, slot } => {
+            let track = project.mixer.get(insert)?;
+            let plugin = &track.effects.get(slot)?.plugin;
+            let track = match (track.name.is_empty(), insert) {
+                (false, _) => track.name.clone(),
+                (true, 0) => "Master".into(),
+                (true, _) => format!("Insert {insert}"),
+            };
+            // The slot tells two copies of one plugin on a track apart.
+            Some(format!("mixer track \"{track}\", slot {}: {} is not loaded, so the sound passes through it unchanged ({why})", slot + 1, name(plugin)?))
+        }
+    };
+    missed.iter().filter_map(said).collect()
 }
 
 impl Job for RenderJob {
@@ -428,7 +469,7 @@ pub(crate) fn run<J: Job + 'static>(
         let audio = s.jobs.ready.take_if(|(ready, _)| *ready == id).map(|(_, audio)| audio);
         return Ok(Output { value: Value::Null, audio: Some(audio.ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")))?) });
     }
-    let background = flag(p, "background") == Some(true);
+    let background = flag(p, "background")? == Some(true);
     if background && s.jobs.running.len() >= MAX_JOBS {
         return Err(Error::BadParam(format!("{MAX_JOBS} renders are running already: wait for one to end, or cancel one (job.cancel)")));
     }

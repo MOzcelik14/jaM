@@ -11,7 +11,7 @@ use loopcraft_dsp::AudioBuffer;
 use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
 use serde_json::{Value, json};
 
-use crate::arrange::{clip_at, clip_list, cut, named_clips, piece, playhead};
+use crate::arrange::{clip_at, clip_list, clips_for_edit, cut, piece, playhead};
 use crate::commands::{Command, cmd, fits_track, flag, missing, num, tick};
 use crate::{Error, Result, Session};
 
@@ -157,7 +157,7 @@ fn crossfade(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Cuts every one of the clips that lies across the playhead in two there.
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
     if !list.iter().any(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())) {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));

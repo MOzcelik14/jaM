@@ -479,11 +479,14 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         rename |= widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
         color = widgets::color_menu(app, ui, &menu, ins.color, "Mixer track colour");
         ui.separator();
-        let channel = app.session.channel;
-        let routed = project.channels.get(channel);
-        let route = routed.map_or_else(|| "Route selected channel here".to_string(), |ch| format!("Route {} here", ch.name));
-        if widgets::menu_item(app, ui, &menu, "routeChannel", &route, routed.is_some_and(|ch| ch.insert != i)) {
-            picked = Some(("channel.set", json!({"channel": channel, "insert": i})));
+        let channels = loopcraft_engine::steps::selection(&app.session);
+        let routed: Vec<_> = channels.iter().filter_map(|c| project.channels.get(*c)).collect();
+        if widgets::menu_item(app, ui, &menu, "routeChannel", "Route selected channels here", routed.iter().any(|ch| ch.insert != i)) {
+            picked = Some(("channel.set", json!({"channels": channels, "insert": i})));
+        }
+        let fits = i > 0 && !routed.is_empty() && i + routed.len() <= project.mixer.len();
+        if widgets::menu_item(app, ui, &menu, "routeChannelsFrom", "Route selected channels starting here", fits) {
+            picked = Some(("channel.routeFrom", json!({"channels": channels, "insert": i})));
         }
         let entry = widgets::sub_menu(ui, "Copy state to", |ui| {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {

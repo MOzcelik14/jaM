@@ -131,7 +131,7 @@ pub(crate) fn mark(s: &mut Session, n: &Value, p: &Value) -> Result<Value> {
     let key = list.get(at).map(Found::key).unwrap_or_default();
     let mut options = s.prefs().workspace;
     for (flag, keys) in [("favorite", &mut options.favorite_installed), ("hidden", &mut options.hidden_installed)] {
-        match crate::commands::flag(p, flag) {
+        match crate::commands::flag(p, flag)? {
             Some(true) => drop(keys.insert(key.clone())),
             Some(false) => drop(keys.remove(&key)),
             None => {}

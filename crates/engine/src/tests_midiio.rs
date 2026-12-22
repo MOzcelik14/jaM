@@ -1503,6 +1503,11 @@ fn the_dialog_opens_on_a_file_keeps_its_options_and_imports_at_once_when_there_i
     // The options are the parameters of the import, as the dialog passes them on.
     assert_eq!(ImportOptions::default().with(&json!(shown.options)).unwrap(), shown.options);
     assert!(!s.can_undo() && s.project.channels.len() == 4, "opening the dialog imports nothing");
+    for key in ["choose", "tempo"] {
+        let result = s.execute("view.midiImport", &json!({"open": false, key: "yes"}));
+        assert!(matches!(result, Err(Error::BadParam(_))), "{key}: {result:?}");
+        assert_eq!(s.view.midi_import.as_ref(), Some(&shown));
+    }
     assert_eq!(run(&mut s, "view.midiImport", json!({"open": false}))["open"], false);
     assert!(s.view.midi_import.is_none() && s.execute("view.midiImport", &json!({})).is_err());
 
@@ -1690,6 +1695,24 @@ fn signatures_that_round_to_the_start_keep_the_file_order_when_a_later_one_repea
     assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 6, 8), (288, 3, 4)]);
     assert_eq!((&out["signature"], &out["markers"]), (&json!("6/8"), &json!(1)));
     sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_song_opening_in_its_own_signature_exports_that_one() {
+    let dir = folder("opening");
+    let path = dir.join("out.mid").to_str().unwrap().to_string();
+    let mut s = Session::default();
+    run(&mut s, "channel.fillSteps", json!({"every": 4}));
+    run(&mut s, "playlist.addClip", json!({"start": 0, "len": 1536}));
+    run(&mut s, "playlist.timeSignature", json!({"start": 0, "end": 864, "name": "3/4"}));
+    let signatures = |path: &str| midi::read(&std::fs::read(path).unwrap()).unwrap().time_signatures;
+    // One opening event in the arrangement's 3/4, then the 4/4 it gives back.
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    assert_eq!(signatures(&path), [TimeSignature { tick: 0, beats: 3, unit: 4 }, TimeSignature { tick: 864, beats: 4, unit: 4 }]);
+    // A pattern stays in the project's own.
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "pattern"}));
+    assert_eq!(signatures(&path), [TimeSignature { tick: 0, beats: 4, unit: 4 }]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

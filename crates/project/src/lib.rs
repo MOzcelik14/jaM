@@ -115,6 +115,30 @@ pub struct Channel {
     pub settings: ChannelSettings,
     /// The rack group the channel is filed under; empty is unsorted.
     pub group: String,
+    /// The MIDI keyboard the channel takes its notes from whichever row has focus; none follows the focus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<NoteInput>,
+}
+
+/// A MIDI input port, and one of its MIDI channels or all of them, that a rack channel receives notes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteInput {
+    /// The port's name, as the system lists it.
+    pub port: String,
+    /// The MIDI channel (0..=15) listened to; none listens to all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+}
+
+impl Project {
+    /// Rack rows assigned to this MIDI input. An unmatched input follows the focused row.
+    pub fn input_channels(&self, port: &str, channel: u8) -> Vec<usize> {
+        self.channels
+            .iter()
+            .enumerate()
+            .filter_map(|(row, ch)| ch.input.as_ref().filter(|i| i.port == port && i.channel.is_none_or(|m| m == channel)).map(|_| row))
+            .collect()
+    }
 }
 
 impl Default for Channel {
@@ -132,6 +156,7 @@ impl Default for Channel {
             insert: 0,
             settings: ChannelSettings::default(),
             group: String::new(),
+            input: None,
         }
     }
 }

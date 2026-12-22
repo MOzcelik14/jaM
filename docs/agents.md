@@ -3,6 +3,10 @@
 Everything in LoopCraft is a command, and every control on screen has an automation id. There are
 three ways in; they share one command set.
 
+Command parameters that use the shared flag parser accept JSON booleans (`true` and `false`),
+numbers (`1` and `0`, respectively), and the lowercase strings `"true"` and `"false"`.
+Omitting a flag selects its command-specific default. Any other supplied value returns `BadParam`.
+
 ## MCP
 
 ```bash
@@ -127,7 +131,9 @@ A rendering command (`file.export` and its siblings, `pattern.quickRender`, `pat
 `pattern.renderAndReplace`, `playlist.consolidate`) renders before it answers: the file is there,
 or the clip placed, when the result comes back. With `"background": true` it answers at once with
 `{"job": <id>, "label": …}` and the render goes on by itself, on a copy of the project as it was;
-this is what the app's own Export dialog and bounce items use.
+this is what the app's own Export dialog and bounce items use for audio. With `"format": "midi"`,
+`file.export` writes synchronously and rejects an enabled `background` flag with `BadParam`.
+The dedicated `file.exportMidi` command ignores `background` and writes synchronously.
 
 | | |
 |---|---|
@@ -242,24 +248,28 @@ With no arguments it prints that help on stderr and exits 2.
 ### Time signature and tempo along the song
 
 The project's own signature (`project.beats_per_bar`, `project.beat_unit`; `pattern.timeSignature`)
-is in force from tick 0 and is the one every pattern is written in. A marker of the kind
+governs pattern timing and provides the default opening meter. A selection starting at tick 0 can give just that arrangement
+its own opening signature. Its marker stays at tick 0 when edited. A marker of the kind
 `signature` (`project.markers[n]`: `tick`, `name`, `kind`, `numerator`, `denominator`) puts
 another in force from its tick on, which is always a bar line of the signature before it.
 
 | Command | Parameters |
 |---|---|
 | `marker.signature` | `tick?` or `bar?` (1 = the first, as the ruler counts; the playhead when both are omitted), `numerator` (1 to 32), `denominator?` (1, 2, 4, 8, 16 or 32; the one in force there), or `name` (`"7/8"`). It goes to the nearest bar line and replaces a change already there. Answers `marker` (null at the start of the song, where it sets the project's own signature instead), `tick`, `bar`, `numerator`, `denominator` |
+| `playlist.timeSignature` | `start?`, `end?` (ticks, default to the Playlist time selection), and a signature as for `marker.signature`. Applies it from the nearest bar line for at least one bar, rounding the end to the nearest bar line of the new meter. The preceding meter resumes there (the opening meter for a range starting at zero), unless a signature marker already occupies the end. Returns `start`, `end`, `numerator`, `denominator`. Both boundaries form one undo step |
 | `marker.set` | `marker`, and for a signature marker `tick?` (the nearest bar line), `numerator?`, `denominator?` or `name?` (`"3/4"`); `kind: "signature"` makes any marker one. Answers `marker`: its place among the markers now |
 | `marker.remove` | `marker` |
 | `playlist.tempoChange` | `tick?` (the playhead), `bpm?` (the tempo there). A point on the tempo automation clip that lies there; with none in the playlist, one is made over the whole song. Answers `automation`, `index`, `tick`, `bpm` |
 | `playlist.editTempo` | Opens the automation editor on the tempo clip, making one first when there is none |
 | `playlist.tempoLane` | `open?`. The lane under the playlist's ruler (`view.arrange.tempo_lane`) |
 
-After any of these, and after a change of the project's signature, the later signature markers
-keep their tick while it is still a bar line and else move on to the next one. The lane's controls
+After individual signature edits or a change to the project's signature, later signature markers
+keep their tick if it is still a bar line or move to the next one. A selection edit replaces signature
+changes within its applied range and refuses the edit if rounding or settling would move, replace
+or remove a signature marker outside the selected ticks. The lane's controls
 are `playlist.tempoLane` (the key in the tool strip), `playlist.tempo` (right-click:
-`playlist.tempo.menu.signature`, `.tempo`, `.edit`), `playlist.tempo.signature` (the project's own)
-and `playlist.tempo.signature<marker>` (drag it along the lane to move it by bars, double-click it
+`playlist.tempo.menu.signature`, `playlist.tempo.menu.selection` for the selected range, `.tempo`, `.edit`), `playlist.tempo.signature` (the project's own)
+and `playlist.tempo.signature<marker>` (drag a change after tick 0 to move it by bars, double-click it
 to type a signature, right-click: `playlist.tempo.signature.menu.edit`, `.delete`).
 
 ### Performance mode

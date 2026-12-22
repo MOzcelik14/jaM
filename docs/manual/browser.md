@@ -66,7 +66,9 @@ wherever they are. **Clear** shows everything again.
 
 The title bar's keys: the **options** arrow (which tab shows, and the rest of this list), the up
 arrow (**Collapse all**: every open folder closes) and **Back** (to the row selected before this
-one). With a file selected, a panel over the footer shows its title, date (in UTC), size and path;
+one). The options menu's **Reread all folders** reads every open folder again, so files and
+folders made or removed since show as they are now (a folder that has gone closes), and a search
+looks through your folders again. With a file selected, a panel over the footer shows its title, date (in UTC), size and path;
 the folder key in the footer shows it in your file manager.
 
 ## Search

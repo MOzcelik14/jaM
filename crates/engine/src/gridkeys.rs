@@ -117,7 +117,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let at = point(p)?;
     let len = tick(p, "len").unwrap_or(2 * STEP).max(1);
     let vel = num(p, "vel").map_or(Note::default().vel, |v| v.clamp(0.0, 1.0) as f32);
-    let (slide, porta) = (flag(p, "slide").unwrap_or(false), flag(p, "porta").unwrap_or(false));
+    let (slide, porta) = (flag(p, "slide")?.unwrap_or(false), flag(p, "porta")?.unwrap_or(false));
     let notes = notes_mut(s, p)?;
     // (Of several that start there, the one [`top`] gives: the last, drawn over the others.)
     if let Some(i) = notes.iter().rposition(|n| (n.start, n.key) == at) {

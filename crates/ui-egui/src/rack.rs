@@ -667,6 +667,42 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 new_group = widgets::menu_item(app, ui, &menu, "newGroup", "New group…", true);
             });
             widgets::submenu(app, ui, &format!("{menu}.group"), "Move to group", &entry);
+            // The MIDI inputs switched on in Settings, and the one the channel is bound to if that is not.
+            let mut ports: Vec<String> = app.session.prefs().midi_inputs.iter().cloned().collect();
+            if let Some(input) = &ch.input
+                && !ports.contains(&input.port)
+            {
+                ports.push(input.port.clone());
+            }
+            let entry = widgets::sub_menu(ui, "Receive notes from", |ui| {
+                widgets::menu_scroll(ui, &format!("{menu}.input"), |ui| {
+                    let row = widgets::MenuRow::new("Selected channel").mark(widgets::Mark::Radio(ch.input.is_none()));
+                    if widgets::menu_entry(app, ui, &format!("{menu}.input"), "selected", "Selected channel", row, true) {
+                        action = Some(("channel.input", json!({"channel": i, "port": ""})));
+                    }
+                    ui.separator();
+                    for (n, port) in ports.iter().enumerate() {
+                        let entry = widgets::sub_menu(ui, port, |ui| {
+                            widgets::menu_scroll(ui, &format!("{menu}.input.{n}"), |ui| {
+                                for midi in std::iter::once(None).chain((0..16).map(Some)) {
+                                    let label = midi.map_or_else(|| "All MIDI channels".to_string(), |m| format!("MIDI channel {}", m + 1));
+                                    let on = ch.input.as_ref().is_some_and(|input| input.port == *port && input.channel == midi);
+                                    let item = midi.map_or_else(|| "all".to_string(), |m| format!("ch{}", m + 1));
+                                    let row = widgets::MenuRow::new(&label).mark(widgets::Mark::Radio(on));
+                                    if widgets::menu_entry(app, ui, &format!("{menu}.input.{n}"), &item, &label, row, true) {
+                                        action = Some(("channel.input", json!({"channel": i, "port": port, "midiChannel": midi.map(|m| m + 1)})));
+                                    }
+                                }
+                            });
+                        });
+                        widgets::submenu(app, ui, &format!("{menu}.input.{n}"), port, &entry);
+                    }
+                    if ports.is_empty() {
+                        widgets::menu_item(app, ui, &format!("{menu}.input"), "none", "No MIDI input is on (Settings ▸ MIDI)", false);
+                    }
+                });
+            });
+            widgets::submenu(app, ui, &format!("{menu}.input"), "Receive notes from", &entry);
             for (label, command, params) in [
                 ("", "", json!(null)),
                 ("Piano roll", "view.pianoRoll", json!({"open": true})),

@@ -106,7 +106,7 @@ fn set_to_master(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
 }
 
 fn mixer_route(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = flag(p, "to_master").ok_or_else(|| Error::BadParam("'to_master' (true or false) is required".into()))?;
+    let on = flag(p, "to_master")?.ok_or_else(|| Error::BadParam("'to_master' (true or false) is required".into()))?;
     set_to_master(s, p, on)
 }
 
@@ -214,7 +214,7 @@ fn mixer_sidechain(s: &mut Session, p: &Value) -> Result<Value> {
     if to == 0 {
         return Err(Error::BadParam("the master has no sidechain input".into()));
     }
-    let on = flag(p, "on");
+    let on = flag(p, "on")?;
     set_send(s, from, to, |send| {
         send.sidechain = on.unwrap_or(!send.sidechain);
         // A send a file left at no level would be removed again: connect it.
@@ -494,12 +494,13 @@ fn link_effect(s: &mut Session, p: &Value) -> Result<Value> {
     if kind.controller().is_none() {
         return Err(Error::BadParam(format!("the effect in slot {} is no Peak or Envelope Controller: only those drive a parameter", at.1)));
     }
-    if let Some(wait) = flag(p, "learn") {
+    let clear = flag(p, "clear")?.unwrap_or(false);
+    if let Some(wait) = flag(p, "learn")? {
         s.controllers.linking = wait.then_some(at);
         return Ok(json!({"waiting": wait}));
     }
     s.controllers.linking = None;
-    if flag(p, "clear") == Some(true) {
+    if clear {
         slot_mut(s, p)?.link = None;
         return Ok(json!({"linked": false}));
     }

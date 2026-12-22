@@ -82,8 +82,11 @@ an effect from the [browser](browser.md) onto a strip.
 
 ## The track menu
 
-Right-click a strip's name: **Rename…**, **Color…**, **Route *channel* here** (the channel selected
-in the rack), **Copy state to** (name, colour, level, pan, polarity, width and effects to another
+Right-click a strip's name: **Rename…**, **Color…**, **Route selected channels here** (every channel
+selected in the rack goes to this track), **Route selected channels starting here** (the selected
+channels, in rack order, go to this track and the ones after it, one each: three channels from track 4
+go to tracks 4, 5 and 6; it is greyed out on the master or when the run would pass the last track),
+**Copy state to** (name, colour, level, pan, polarity, width and effects to another
 track; routing stays), **Reverse polarity**, **Stereo width**, **Move left**, **Move right**,
 **Solo with its routing** (as <kbd>Alt</kbd>+click on the light), **Add track after**, **Save state…** and **Load state…** (a `.loopmix` file), **Reset**,
 **Delete track**.

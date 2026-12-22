@@ -41,6 +41,7 @@ mod wavetable;
 
 use fx::FxChain;
 pub use hosted::Hosts;
+use hosted::Place;
 use hosted::{Note, Touch};
 pub use impulse::{IMPULSE_RATES, Impulses, impulse_rate_problem, unplayable_impulse};
 pub use monitor::{MonitorRing, RING_FRAMES};
@@ -170,7 +171,7 @@ struct Waiting {
     event: Event,
     /// The ticks a frame when it was made, for one that starts with the song stopped.
     tps: f64,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     seed: u32,
     /// The performance lane its note came from ([`Gate::lane`]).
     lane: usize,
@@ -404,7 +405,7 @@ struct Again {
     event: Event,
     channel: u32,
     gate: f64,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     seed: u32,
     cue: u64,
     cut: u64,
@@ -421,7 +422,7 @@ fn cut_taken(handoffs: &mut [Handoff], voice: u64, frame: u64) {
 
 /// Mono legato: held voice `v` plays the note of [`Gate::seq`] `cue` from block frame `at`, held
 /// for `gate` frames, with the step it plays; the note it played ends there.
-fn take_over(gates: &mut [Gate], v: &mut Voice, at: usize, (gate, played, cue): (f64, Option<(u32, u8)>, u64)) {
+fn take_over(gates: &mut [Gate], v: &mut Voice, at: usize, (gate, played, cue): (f64, Option<LiveKey>, u64)) {
     v.legato(at, gate, played);
     hand_gate(gates, v, at, cue);
 }
@@ -673,6 +674,9 @@ pub struct Renderer {
     pitch: f32,
     /// The loaded copies of the project's installed plugins ([`hosted`]).
     hosts: Arc<Hosts>,
+    /// An offline render's account of the installed plugins that did not load where it would have
+    /// heard them ([`Renderer::account_unloaded`]); `None` while playing live, which keeps none.
+    unloaded: Option<Unloaded>,
     /// The notes of hosted instruments, from when they are started to when they end.
     pending: Vec<Pending>,
     /// Block scratch of the hosted instruments: one channel's notes and its sound.
@@ -741,7 +745,7 @@ pub struct Renderer {
 #[derive(Clone, Copy)]
 struct Gate {
     id: u32,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     lane: usize,
     hosted: bool,
     seq: u64,
@@ -775,9 +779,10 @@ const MAX_BUILT_IN_GATES: usize = 2 * MAX_VOICES;
 /// its gate does.
 #[derive(Clone, Copy)]
 struct Pending {
+    note_id: i32,
     channel: u32,
     key: u8,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     lane: usize,
     vel: f32,
     on: f64,
@@ -812,6 +817,14 @@ impl Load {
     pub fn dropouts(&self) -> u32 {
         self.contended.saturating_add(self.overruns)
     }
+}
+
+/// The original rack instrument and physical strike owning a live voice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LiveKey {
+    channel: u32,
+    key: u8,
+    strike: u64,
 }
 
 impl Renderer {
@@ -886,6 +899,7 @@ impl Renderer {
             note_lane: 0,
             pitch: project.master_ratio(),
             hosts: Arc::new(Hosts::build(&project, sample_rate, &Hosts::default())),
+            unloaded: None,
             pending: Vec::with_capacity(MAX_VOICES),
             notes: Vec::with_capacity(MAX_VOICES),
             hosted_out: [Vec::new(), Vec::new()],
@@ -1188,27 +1202,40 @@ impl Renderer {
         self.hold_note(channel, key, vel, key);
     }
 
-    /// As [`Renderer::note_on`], let go by `hold` instead of its key: [`Renderer::note_off`] with
-    /// `hold` ends it, and leaves alone a note of the same key held by another.
+    /// Play a pitch that will be released with a different key.
     pub fn hold_note(&mut self, channel: usize, key: u8, vel: f32, hold: u8) {
+        self.hold_strike(channel, key, vel, hold, 0);
+    }
+
+    /// Start an independently releasable strike of this pitch.
+    pub fn strike_on(&mut self, channel: usize, key: u8, vel: f32, strike: u64) {
+        self.hold_strike(channel, key, vel, key, strike);
+    }
+
+    /// Start a strike whose release key can differ from its sounding pitch.
+    pub fn hold_strike(&mut self, channel: usize, key: u8, vel: f32, hold: u8, strike: u64) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
         if let Some(ch) = project.channels.get(channel) {
             self.events.clear();
             channel::expand(&project.channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, hold)), false);
+            self.play_events(&project.channels, note.seed, 0, tps, Some(LiveKey { channel: ch.id, key: hold, strike }), false);
         }
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {
+        self.strike_off(channel, key, 0);
+    }
+
+    pub fn strike_off(&mut self, channel: usize, key: u8, strike: u64) {
         let Some(ch) = self.project.channels.get(channel) else { return };
-        let played = Some((ch.id, key));
+        let played = Some(LiveKey { channel: ch.id, key, strike });
         self.let_go(|held| held == played);
     }
 
     /// Ends the notes of the keys `held` picks (a player's channel ID and key).
-    fn let_go(&mut self, held: impl Fn(Option<(u32, u8)>) -> bool) {
+    fn let_go(&mut self, held: impl Fn(Option<LiveKey>) -> bool) {
         // Its notes still to start (an arpeggio's, an echo's) never do; those that sound, held or
         // an arpeggio's step that had longer to go, end here: on a hosted instrument as on the
         // built-in ones, and for the Envelope Controllers alike. A hosted instrument is let go of
@@ -1249,7 +1276,7 @@ impl Renderer {
         if let Some(bend) = self.bends.get_mut(channel) {
             bend[1] = (amount * range / 12.0).exp2();
         }
-        self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
+        self.touch(channel, Note { at: 0, key: 0, vel: amount, note_id: -1, touch: Touch::Bend });
     }
 
     /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
@@ -1257,7 +1284,7 @@ impl Renderer {
     pub fn press(&mut self, channel: usize, key: Option<u8>, pressure: f32) {
         let vel = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 0.0 };
         let (key, touch) = key.map_or((0, Touch::ChannelPressure), |key| (key.min(127), Touch::Pressure));
-        self.touch(channel, Note { at: 0, key, vel, touch });
+        self.touch(channel, Note { at: 0, key, vel, note_id: -1, touch });
     }
 
     fn touch(&mut self, channel: usize, note: Note) {
@@ -1560,7 +1587,7 @@ impl Renderer {
     /// waiting for its time. `played` is the key a player holds for it.
     /// shortcut: the waiting voices keep their frame through a tempo change; schedule them in
     /// ticks if arpeggios drift audibly under tempo automation.
-    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<(u32, u8)>, defer: bool) {
+    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<LiveKey>, defer: bool) {
         let mut events = std::mem::take(&mut self.events);
         // In the order they sound, so each finds the notes before it.
         events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
@@ -1718,7 +1745,7 @@ impl Renderer {
         }
     }
 
-    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<(u32, u8)>, seed: u32) {
+    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<LiveKey>, seed: u32) {
         let Some(ch) = channels.get(e.channel) else { return };
         self.gate_seq = self.gate_seq.wrapping_add(1);
         let hosted = ch.plugin.kind == PluginKind::HostedInstrument;
@@ -1738,7 +1765,13 @@ impl Renderer {
         // dropped, and heard by none.
         if hosted {
             if self.pending.len() < MAX_VOICES {
+                let mut note_id = self.gate_seq as i32 & i32::MAX;
+                // After the sequence wraps into the plugin's ID range, a long-held note may still own it.
+                while self.gate_seq > i32::MAX as u64 && self.pending.iter().any(|p| p.note_id == note_id) {
+                    note_id = note_id.wrapping_add(1) & i32::MAX;
+                }
                 self.pending.push(Pending {
+                    note_id,
                     channel: ch.id,
                     key: e.key,
                     played,
@@ -1818,7 +1851,7 @@ impl Renderer {
         channels: &[Channel],
         e: &Event,
         at: usize,
-        (gate, played, seed, cue): (f64, Option<(u32, u8)>, u32, u64),
+        (gate, played, seed, cue): (f64, Option<LiveKey>, u32, u64),
         cut: Option<usize>,
     ) -> bool {
         let Some(ch) = channels.get(e.channel) else { return false };
@@ -2544,15 +2577,15 @@ impl Renderer {
         }
         for (index, ch) in channels.iter().enumerate().filter(|(_, ch)| ch.plugin.kind == PluginKind::HostedInstrument) {
             self.notes.clear();
-            // A note that ended before it ever reached the instrument (it was busy, then the note
-            // was cut) is never handed to it: its end would come before its start.
-            let lapsed = |p: &Pending| !p.started && p.on + p.gate <= 0.0;
+            // Skip an unstarted note when no sample separates its start and end. This also
+            // covers notes that expired while the instrument was busy.
+            let lapsed = |p: &Pending| !p.started && (p.on + p.gate).max(0.0).floor() <= p.on.max(0.0).floor();
             for p in self.pending.iter().filter(|p| p.channel == ch.id && !lapsed(p)) {
                 if !p.started && p.on < span {
-                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), touch: Touch::Key });
+                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), note_id: p.note_id, touch: Touch::Key });
                 }
                 if p.on + p.gate < span {
-                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, touch: Touch::Key });
+                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, note_id: p.note_id, touch: Touch::Key });
                 }
             }
             self.notes.extend(self.touches.iter().filter(|(channel, _)| *channel == index).map(|(_, touch)| *touch));
@@ -2561,6 +2594,15 @@ impl Renderer {
             let starts = |n: &Note| n.touch == Touch::Key && n.vel > 0.0;
             self.notes.sort_unstable_by(|a, b| a.at.cmp(&b.at).then(starts(a).cmp(&starts(b))));
             let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
+            // One that did not load is handed notes it cannot play: an offline render notes it
+            // ([`Renderer::account_unloaded`]) in every block it holds one, not only where one
+            // starts, as a route to the output can open while a note is held. (Live, it keeps none.)
+            if let Some(unloaded) = self.unloaded.as_mut()
+                && shared.is_none()
+                && self.pending.iter().any(|p| p.channel == ch.id && p.vel > 0.0 && p.on < span && p.on + p.gate > 0.0)
+            {
+                unloaded.starved.push(index);
+            }
             let played = match shared.map(|shared| shared.try_lock()) {
                 Some(Ok(mut plugin)) => {
                     // (Only for the plugin they were meant for: not to one the channel named before
@@ -2619,6 +2661,35 @@ impl Renderer {
         });
         // shortcut: a touch for a copy the interface holds this block is dropped, not kept for the next.
         self.touches.clear();
+    }
+
+    /// Notes, in an offline render, each installed plugin that did not load where this block would
+    /// have heard it: an instrument holding notes ([`Renderer::play_hosted`]), or an effect switched
+    /// on as automation has it this block, on a mixer track whose sound reaches the output
+    /// ([`reach`]). Each place is noted once, with the uid of the plugin it plays.
+    fn account_unloaded(&mut self, project: &Project, channels: &[Channel], mixer: &[Insert]) {
+        let Some(unloaded) = self.unloaded.as_mut() else { return };
+        let (hosts, inserts) = (&*self.hosts, project.mixer.len().max(1));
+        let failed = |plugin: &loopcraft_project::Plugin| plugin.hosted.as_deref().map(|h| h.uid).filter(|uid| hosts.failure(*uid).is_some());
+        let starved = unloaded.starved.drain(..).filter_map(|ch| {
+            let channel = channels.get(ch)?;
+            Some((Place::Channel(ch), if channel.insert < inserts { channel.insert } else { 0 }, failed(&channel.plugin)?))
+        });
+        let effects = mixer.iter().enumerate().flat_map(|(insert, track)| {
+            let on = track.effects.iter().enumerate().filter(|(_, slot)| slot.enabled && slot.plugin.kind == PluginKind::HostedEffect);
+            on.filter_map(move |(slot, s)| Some((Place::Effect { insert, slot }, insert, failed(&s.plugin)?)))
+        });
+        let places = &unloaded.places;
+        let found: Vec<_> = starved.chain(effects).filter(|(place, ..)| !places.iter().any(|(p, _)| p == place)).collect();
+        if found.is_empty() {
+            return;
+        }
+        reach(project, mixer, self.output_insert, &mut unloaded.heard);
+        for (place, insert, uid) in found {
+            if unloaded.heard.get(insert) == Some(&true) && !unloaded.places.iter().any(|(p, _)| *p == place) {
+                unloaded.places.push((place, uid));
+            }
+        }
     }
 
     /// Keeps in mind each legato note of `self.handoffs[heard..upto]` whose voice has played its
@@ -2969,6 +3040,7 @@ impl Renderer {
             bend[0] = bend[1];
         }
         self.play_hosted(channels, frames, inserts, tempo);
+        self.account_unloaded(project, channels, mixer);
         // A metronome given a track is played into it as a note is.
         let click_track = self.click_track();
         if let Some(track) = click_track
@@ -3012,10 +3084,7 @@ impl Renderer {
         };
         // An insert renders after everything that sends to it (a topological order).
         // (Each with its place among the track's sends, which names its delay.)
-        let sends = |i: usize| {
-            let listed = mixer.get(i).into_iter().flat_map(|ins| ins.sends.iter().enumerate());
-            listed.filter(move |(_, s)| s.to != i && s.to > 0 && s.to < inserts && s.level > 0.0)
-        };
+        let sends = |i: usize| routes(mixer, i, inserts);
         let Scratch { bufs, keys, order, waiting, .. } = &mut self.mix;
         waiting.clear();
         waiting.resize(inserts, 0);
@@ -3110,6 +3179,60 @@ impl Renderer {
         self.scope.extend(l.iter().zip(r.iter()).step_by((frames / SCOPE).max(1)).take(SCOPE).map(|(a, b)| (a + b) * 0.5));
         write_output(l, r);
         unstaged
+    }
+}
+
+/// What an offline render keeps of the installed plugins that did not load where it would have
+/// heard them ([`Renderer::account_unloaded`]).
+#[derive(Default)]
+struct Unloaded {
+    /// Each place, in the order it was first missed, with the uid of the plugin it plays.
+    places: Vec<(Place, u64)>,
+    /// Block scratch: the channels whose instrument did not load and holds notes this block.
+    starved: Vec<usize>,
+    /// Block scratch: which mixer tracks reach the output ([`reach`]).
+    heard: Vec<bool>,
+}
+
+/// The sends of mixer track `i` that carry its sound on, by their places among its sends, as a
+/// block mixes them ([`Renderer::block`]): to another track of the `inserts`, not the master, at a
+/// level above nothing. A sidechain send among them reaches its track's key.
+fn routes(mixer: &[Insert], i: usize, inserts: usize) -> impl Iterator<Item = (usize, &loopcraft_project::Send)> {
+    let listed = mixer.get(i).into_iter().flat_map(|ins| ins.sends.iter().enumerate());
+    listed.filter(move |(_, s)| s.to != i && s.to > 0 && s.to < inserts && s.level > 0.0)
+}
+
+/// Which mixer tracks reach what a block puts out (track `output`, or the master), into `heard`:
+/// the output when it is heard, and each track heard by its mute and solo that goes to the master
+/// or [`routes`] to a track that reaches it. As [`Renderer::block`] mixes them, with the levels
+/// automation gives `mixer` this block.
+fn reach(project: &Project, mixer: &[Insert], output: Option<usize>, heard: &mut Vec<bool>) {
+    let inserts = project.mixer.len().max(1);
+    let target = output.unwrap_or(0);
+    heard.clear();
+    heard.resize(inserts, false);
+    if let Some(out) = heard.get_mut(target) {
+        *out = project.insert_audible(target);
+    }
+    // Each pass finds the tracks one more send away: there are no more passes than tracks.
+    for _ in 0..inserts {
+        let mut more = false;
+        for i in 1..inserts {
+            if heard.get(i) != Some(&false) || !project.insert_audible(i) {
+                continue;
+            }
+            let on = |to: usize| heard.get(to) == Some(&true);
+            let to_master = mixer.get(i).is_some_and(|ins| ins.to_master) && on(0);
+            if to_master || routes(mixer, i, inserts).any(|(_, s)| on(s.to)) {
+                if let Some(h) = heard.get_mut(i) {
+                    *h = true;
+                }
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
     }
 }
 

@@ -4000,7 +4000,7 @@ mod tests {
         h.event(egui::Event::PointerMoved(cell(&h, 600.0, 70)));
         h.key_down(Key::Z);
         h.run_steps(3);
-        assert!(h.state().held.iter().any(|&(key, ..)| key == loopcraft_project::ROOT_KEY));
+        assert!(h.state().held.iter().any(|held| held.0 == loopcraft_project::ROOT_KEY));
         assert_eq!(h.state().session.view.piano.range, Some((72, 324)));
         h.key_up(Key::Z);
         h.run_steps(3);

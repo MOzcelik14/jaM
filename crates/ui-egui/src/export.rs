@@ -59,7 +59,7 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     }
     params["path"] = json!(path);
     // (A MIDI file is written at once: there is nothing to render.)
-    params["background"] = json!(true);
+    params["background"] = json!(options.format != Format::Midi);
     app.exec("file.export", params).is_some()
 }
 
@@ -309,7 +309,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
         go.shrink2(vec2(2.0, 0.0)),
         "Export…",
         ready,
-        "Choose where to save, then export in the background",
+        if audio { "Choose where to save, then export in the background" } else { "Choose where to save the MIDI file" },
     );
     // Enter is the Export button.
     let go = clicked || (ready && app.entered(ui.ctx(), window_id()));

@@ -131,6 +131,7 @@ pub struct ImportOptions {
     pub bars: u32,
     /// Whether the file's tempo map becomes the project's: yes unless the notes go into a pattern.
     /// A file with no tempo event leaves a project it is added to at its own tempo (and gives a new one 120).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tempo: Option<bool>,
     /// The grid note starts are moved to, in ticks; 0 leaves them.
     pub quantize: u32,
@@ -194,7 +195,7 @@ impl ImportOptions {
             };
         }
         self.bars = self.bars.clamp(1, loopcraft_project::MAX_PATTERN_BARS);
-        self.tempo = flag(p, "tempo").or(self.tempo);
+        self.tempo = flag(p, "tempo")?.or(self.tempo);
         self.quantize = num(p, "quantize").map_or(self.quantize, |grid| grid.clamp(0.0, f64::from(PPQ * 16)) as u32);
         if let Some(font) = text(p, "soundfont") {
             self.soundfont = font.to_string();
@@ -1768,7 +1769,9 @@ pub(crate) fn follow_channel(s: &mut Session) {
 /// Opens the import dialog on a file and the options given (over the ones it was open on), or
 /// with `choose` imports at once a file that leaves nothing to choose: one part.
 fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "open") == Some(false) {
+    let choose = flag(p, "choose")?;
+    if flag(p, "open")? == Some(false) {
+        flag(p, "tempo")?;
         s.view.midi_import = None;
         return Ok(json!({"open": false}));
     }
@@ -1787,7 +1790,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Into a pattern, a part of several MIDI channels leaves the channels to choose.
     let channels: BTreeSet<usize> = listed.iter().flat_map(|part| part.sources.iter()).filter(|(_, notes)| **notes > 0).map(|((_, ch), _)| *ch).collect();
-    if flag(p, "choose") == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {
+    if choose == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {
         return import(s, &path, &o);
     }
     let parts: Vec<String> = listed.iter().map(Part::name).collect();
@@ -2029,8 +2032,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
         .collect();
     // A pattern is in the project's own signature; the song has every change of it, which is no marker of the file's.
     let bars = project.bars();
-    let time_signatures =
-        bars.sections().take(if song { usize::MAX } else { 1 }).map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
+    let sections: Vec<_> = if song { bars.sections().collect() } else { vec![&bars.base] };
+    let time_signatures = sections.into_iter().map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
     let markers =
         project.markers.iter().filter(|m| song && m.kind != MarkerKind::Signature).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
     Ok(midi::Smf { format: u16::from(!single), ppq: PPQ as u16, tempos, time_signatures: time_signatures.collect(), markers, tracks, ..midi::Smf::default() })
@@ -2104,7 +2107,7 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
         Some(split) => return Err(Error::BadParam(format!("'split' is byChannel or single, not '{split}'"))),
     };
     let mut r = Report::default();
-    let expand = flag(p, "expand").unwrap_or(false);
+    let expand = flag(p, "expand")?.unwrap_or(false);
     let mut smf = file_of(project, s.pattern, song, only, single, expand, &mut r)?;
     let mut used = BTreeSet::new();
     if smf.tracks.iter().filter_map(|t| t.notes.first()).any(|n| n.channel != midi::DRUMS && !used.insert(n.channel)) {

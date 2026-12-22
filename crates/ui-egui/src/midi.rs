@@ -148,6 +148,9 @@ pub trait MidiOutputHost {
     fn open(&mut self, port: &str) -> Result<(), String>;
     /// Sends one complete message (status byte first) to the open port; nothing when none is open.
     fn send(&mut self, message: &[u8]);
+    /// Sends complete messages to the named port beside the open one, which stays open and keeps
+    /// the sync. Skip disconnected names. Return the first connection or send error and stop the batch.
+    fn send_to(&mut self, port: &str, messages: &[Vec<u8>]) -> Result<(), String>;
     /// The transport as it is now and what the sync sends, once a frame: the host times the
     /// clock and time code from it on a clock of its own (`loopcraft_midi::sync::Master`), so
     /// they go out evenly whatever the frame rate.

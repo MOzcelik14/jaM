@@ -399,7 +399,7 @@ fn quantize(s: &mut Session, p: &Value) -> Result<Value> {
     // A start further than this from its grid line stays where it is, and so does its note.
     let tolerance = ranged(p, "tolerance", 0.0, MAX_GRID, Some(MAX_GRID))? as i64;
     // `ends: true` is the older spelling of snap-end, still sent by recorded macros and scripts.
-    let old = if flag(p, "ends").unwrap_or(false) { Lengths::SnapEnd } else { Lengths::KeepLength };
+    let old = if flag(p, "ends")?.unwrap_or(false) { Lengths::SnapEnd } else { Lengths::KeepLength };
     let lengths = choice(p, "lengths", LENGTHS, Some(old))?;
     let snap = |v: i64| (v + grid / 2) / grid * grid;
     let pull = |v: i64, to: i64| v + ((to - v) as f64 * strength).round() as i64;
@@ -549,7 +549,7 @@ fn stamp(s: &mut Session, p: &Value) -> Result<Value> {
     need(p, "start")?;
     need(p, "key")?;
     let mut root = Note::default();
-    apply_note(p, &mut root);
+    apply_note(p, &mut root)?;
     let chords = || CHORDS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ");
     let made = stamped(text(p, "kind").unwrap_or_default(), text(p, "scale").unwrap_or("major"), &root)
         .ok_or_else(|| bad(format!("'kind' must be \"{STAMP_RUN}\" (with 'scale' as note.scale's kind) or one of: {}", chords())))?;
@@ -852,7 +852,7 @@ fn claw(s: &mut Session, p: &Value) -> Result<Value> {
     let nth = ranged(p, "cut", 1.0, parts.max(1.0), Some(parts.max(1.0)))?.round();
     let cut = (parts > 0.0).then_some((nth as u32, parts as u32));
     let bend = ranged(p, "spread", -1.0, 1.0, Some(0.0))?;
-    let (stretch, drop_short) = (!flag(p, "close_up").unwrap_or(false), !flag(p, "keep_short").unwrap_or(false));
+    let (stretch, drop_short) = (!flag(p, "close_up")?.unwrap_or(false), !flag(p, "keep_short")?.unwrap_or(false));
     let period = beats * f64::from(PPQ);
     let (from, width) = cut.map_or((0.0, 0.0), |(k, n)| (period * f64::from(k - 1) / f64::from(n), period / f64::from(n)));
     let left = period - width;
@@ -921,7 +921,7 @@ fn flam(s: &mut Session, p: &Value) -> Result<Value> {
         (None, _) => ranged(p, "ms", -100.0, 100.0, Some(-33.0))? * f64::from(s.project.tempo) * f64::from(PPQ) / 60_000.0,
     }
     .round() as i64;
-    let early = flag(p, "early").unwrap_or(false);
+    let early = flag(p, "early")?.unwrap_or(false);
     let share = ranged(p, "velocity", 0.0, 1.0, Some(0.66))? as f32;
     let (notes, indexes) = picked(s, p)?;
     if ticks == 0 {
@@ -1006,7 +1006,7 @@ fn time_range(s: &Session, p: &Value) -> Result<(Tick, Tick)> {
 /// of the pattern keep their timing.
 fn insert_space(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
-    let slice = flag(p, "slice").unwrap_or(false);
+    let slice = flag(p, "slice")?.unwrap_or(false);
     let later = |t: u32| to_tick(i64::from(t) + i64::from(to - from));
     let notes = notes_mut(s, p)?;
     let mut tails = Vec::new();
@@ -1104,7 +1104,7 @@ fn fine(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn props(s: &mut Session, p: &Value) -> Result<Value> {
-    let relative = flag(p, "relative").unwrap_or(false);
+    let relative = flag(p, "relative")?.unwrap_or(false);
     // A number that was given: a value in `min..=max`, or with `relative` a change that large at most.
     let given = |key: &str, min: f64, max: f64| match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),

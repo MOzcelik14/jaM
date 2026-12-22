@@ -22,6 +22,8 @@ pub struct Note {
     pub at: u32,
     pub key: u8,
     pub vel: f32,
+    /// Identifies one sounding note through its release, or -1 for a channel or key-wide touch.
+    pub note_id: i32,
     pub touch: Touch,
 }
 
@@ -270,6 +272,14 @@ impl Identity {
     fn is(&self, entry: &Entry) -> bool {
         self.format == entry.format && self.path == entry.path && self.id == entry.id
     }
+}
+
+/// Where a project plays an installed plugin, by places in the project: the instrument of a
+/// channel, or an effect slot of a mixer track. Two copies of one plugin are two places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Channel(usize),
+    Effect { insert: usize, slot: usize },
 }
 
 /// The loaded copies of a project's hosted plugins, by [`Entry::uid`], and why those that did not

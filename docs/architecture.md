@@ -33,7 +33,10 @@ in the list, and `Project::switch_arrangement` swaps one in. What follows a patt
 automation clip wherever it is played goes over `Project::clip_lists()`, and `sanitise` holds
 every arrangement to the same rules.
 
-The project has a time signature of its own (`beats_per_bar`, `beat_unit`), in force from tick 0. A
+The project has a time signature of its own (`beats_per_bar`, `beat_unit`), which supplies each arrangement's
+default opening meter. Applying `playlist.timeSignature` from tick 0 can give the active arrangement
+its own opening signature marker, anchored at tick 0. The range edit preserves existing signature
+markers outside the selection and is rejected if rounding or settling would change them. A
 marker of the kind `signature` changes it from its tick on, which is a bar line of the signature
 before it (`Project::settle_signatures` keeps that so: commands and `sanitise` call it). One
 mapping answers every question about a place in the song, `Project::bars()`

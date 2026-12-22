@@ -29,6 +29,7 @@ pub const COMMANDS: &[Command] = &[
          auto_scroll, smooth_scroll, record_automation, punch, remember_start, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
+         record_bits (16|24|32: kept takes are written as 16- or 24-bit integer or 32-bit float WAV files), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          metronome_track (0 = direct output, -1 = master, positive = mixer insert), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
@@ -166,6 +167,9 @@ pub struct Prefs {
     /// Milliseconds a take is moved earlier on top of the latency the devices report, for
     /// interfaces that misreport it (negative: later).
     pub record_offset_ms: f64,
+    /// What a kept take is written in: 16- or 24-bit integer PCM, or 32-bit float (one of
+    /// [`RECORD_BITS`]). The device records at its own depth either way.
+    pub record_bits: u32,
     /// The mixer track the monitored input plays through; 0 is the master.
     pub monitor_track: u32,
     /// Click destination: 0 keeps direct output, -1 selects the master, positive values select an insert.
@@ -236,6 +240,7 @@ impl Default for Prefs {
             input_stereo: true,
             mono_files: true,
             record_offset_ms: 0.0,
+            record_bits: 24,
             monitor_track: 0,
             metronome_track: 0,
             ui_scale: None,
@@ -269,6 +274,8 @@ const MAX_NAME: usize = 256;
 /// The last input channel that can be chosen, and the furthest a take can be moved, in milliseconds.
 const MAX_INPUT_CHANNEL: u32 = 63;
 pub const MAX_OFFSET_MS: f64 = 500.0;
+/// The depths a kept take can be written in ([`Prefs::record_bits`]): 32 is float.
+pub const RECORD_BITS: [u32; 3] = [16, 24, 32];
 /// Most MIDI input ports remembered.
 pub const MAX_PORTS: usize = 64;
 const MODIFIERS: [&str; 3] = ["Ctrl", "Shift", "Alt"];
@@ -646,6 +653,9 @@ impl Prefs {
         self.sample_rate = or_default(self.sample_rate, 8000, 192_000);
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
         self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
+        if !RECORD_BITS.contains(&self.record_bits) {
+            self.record_bits = defaults.record_bits;
+        }
         self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
         self.metronome_track = self.metronome_track.clamp(-1, loopcraft_project::MAX_INSERTS as i32);
         self.record.precount_bars = self.record.precount_bars.clamp(1, crate::recopts::MAX_PRECOUNT_BARS);
@@ -864,7 +874,7 @@ pub fn welcome(opened: bool) -> bool {
 
 fn recent(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs();
-    if flag(p, "clear") == Some(true) {
+    if flag(p, "clear")? == Some(true) {
         prefs.recent_projects.clear();
         commit(s, prefs)?;
         return Ok(json!({"recent": []}));
@@ -913,6 +923,10 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if !unknown.is_empty() {
         let known: Vec<&str> = fields.keys().map(String::as_str).collect();
         return Err(Error::BadParam(format!("unknown setting {}; the settings are {}", unknown.join(", "), known.join(", "))));
+    }
+    // A depth no file is written in is an error, not quietly another one.
+    if let Some(bits) = given.get("record_bits").filter(|bits| !RECORD_BITS.iter().any(|ok| bits.as_u64() == Some(u64::from(*ok)))) {
+        return Err(Error::BadParam(format!("record_bits {bits} is not one of 16, 24 or 32 (float)")));
     }
     fields.extend(given.clone());
     let mut prefs = serde_json::from_value::<Prefs>(merged).map_err(|e| Error::BadParam(e.to_string()))?.clamped();
@@ -1788,7 +1802,7 @@ pub(crate) mod tests {
             "high_contrast": true, "reduce_motion": true, "version": PREFS_VERSION,
         });
         // (More than one `json!` takes at once.)
-        let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4, "metronome_track": -1});
+        let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "record_bits": 32, "monitor_track": 4, "metronome_track": -1});
         let midi = json!({
             "midi_output_port": "Synth", "midi_rack_preview": 10, "midi_remote": true, "midi_output": true, "midi_sync": false,
             "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
@@ -1866,6 +1880,8 @@ pub(crate) mod tests {
             (json!({"theme": "neon"}), "neon"),
             (json!({"buffer_size": -4}), "-4"),
             (json!({"metronome": "yes"}), "yes"),
+            (json!({"record_bits": 20}), "20"),
+            (json!({"record_bits": "24"}), "\"24\""),
             (json!([1]), "object"),
         ] {
             let Err(Error::BadParam(why)) = next.execute("options.set", &bad) else { panic!("{bad} was accepted") };
@@ -1883,7 +1899,7 @@ pub(crate) mod tests {
         assert_eq!(stored().theme, Theme::Dark);
 
         // Files from other versions load; a damaged one is ignored, not fatal.
-        std::fs::write(&path, br#"{"version": 2, "theme": "light", "buffer_size": 1, "from_the_future": [1, 2]}"#).unwrap();
+        std::fs::write(&path, br#"{"version": 2, "theme": "light", "buffer_size": 1, "record_bits": 20, "from_the_future": [1, 2]}"#).unwrap();
         store(None);
         assert_eq!(stored(), Prefs { theme: Theme::Light, buffer_size: 16, ..Prefs::default() });
         // Shortcuts for commands that do not exist, and ones that are not shortcuts, are dropped.

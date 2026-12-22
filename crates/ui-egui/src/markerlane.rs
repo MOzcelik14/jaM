@@ -75,7 +75,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
         if bounds.right() < lane.left() || x > lane.right() {
             continue;
         }
-        let resp = widgets::hit(app, ui, &format!("playlist.marker{i}"), bounds.intersect(lane), Sense::click_and_drag(), hint);
+        let (sense, hint) = if marker.kind == MarkerKind::Signature && marker.tick == 0 {
+            (Sense::click(), "Opening time signature: click to jump, double-click to select its section, right-click to edit")
+        } else {
+            (Sense::click_and_drag(), hint)
+        };
+        let resp = widgets::hit(app, ui, &format!("playlist.marker{i}"), bounds.intersect(lane), sense, hint);
         let (kind, lit) = (color(marker.kind), widgets::hover(&p, &resp));
         p.add(Shape::convex_polygon(shape, widgets::mix(t::RULER(), kind, 0.22 + 0.18 * lit), Stroke::new(1.0, kind.gamma_multiply(0.6))));
         down.line_segment([pos2(x, lane.top()), pos2(x, foot)], Stroke::new(1.0, kind.gamma_multiply(0.45)));
@@ -160,6 +165,17 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, project: &Project, i: usi
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn only_the_opening_signature_is_anchored_in_the_marker_lane() {
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("playlist.tempoLane", json!({"open": false}));
+        rig.run("playlist.timeSignature", json!({"start": 0, "end": 1152, "name": "3/4"}));
+        let sense = |id: &str| rig.h.ctx.read_response(egui::Id::unique(id)).unwrap().sense;
+        assert!(sense("playlist.marker0").senses_click());
+        assert!(!sense("playlist.marker0").senses_drag());
+        assert!(sense("playlist.marker1").senses_drag());
+    }
 
     #[test]
     fn a_focused_marker_selects_its_section_from_the_keyboard() {

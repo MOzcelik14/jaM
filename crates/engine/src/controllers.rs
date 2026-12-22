@@ -20,6 +20,9 @@
 //! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
 //! song position move the transport, and the tempo the frontend works out from its clocks
 //! (`loopcraft_midi::sync::Follower`) becomes the project's, neither of them undo steps.
+//!
+//! `midi.programChange` queues a program change (with bank select) in [`Controllers::outbox`]
+//! for the frontend to send to its MIDI output port; it is no undo step either.
 
 use std::collections::VecDeque;
 
@@ -30,9 +33,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    Command, automation_add, cmd, describe, flag, index, missing, need, need_index, no_history, num, param_index, parse_target, text, toggle,
+    Command, as_flag, automation_add, cmd, describe, flag, index, missing, need, need_index, no_history, num, param_index, parse_target, text, toggle,
 };
 use crate::{Error, Result, Session};
+
+const MAX_PROGRAM_CHANGES: usize = 256;
 
 const ON: &str = "on? (toggles when omitted)";
 const OPEN: &str = "open? (toggles when omitted)";
@@ -88,7 +93,32 @@ pub const COMMANDS: &[Command] = &[
         "message (start|continue|stop|position|tempo), sixteenths (with position: from the start of the song), bpm (with tempo)",
         clock,
     )),
+    no_history(cmd(
+        "midi.programChange",
+        "Send MIDI program change",
+        "",
+        "",
+        "program (0–127), channel? (MIDI channel 0–15), msb? (bank select MSB, CC 0, 0–127), lsb? (bank select LSB, CC 32, 0–127)",
+        program_change,
+    )),
 ];
+
+/// A program change for the MIDI output port, with the bank select bytes sent before it when given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProgramChange {
+    pub channel: u8,
+    pub program: u8,
+    pub msb: Option<u8>,
+    pub lsb: Option<u8>,
+}
+
+impl ProgramChange {
+    /// The messages as they go out: bank select MSB (CC 0), LSB (CC 32), then the program change.
+    pub fn messages(&self) -> Vec<Vec<u8>> {
+        let cc = |number: u8, value: Option<u8>| value.map(|value| vec![0xB0 | self.channel, number, value]);
+        cc(0, self.msb).into_iter().chain(cc(32, self.lsb)).chain([vec![0xC0 | self.channel, self.program]]).collect()
+    }
+}
 
 /// The Options-menu switches that are remembered between runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +171,17 @@ pub struct Controllers {
     pub linking: Option<(usize, usize)>,
     /// The tempo last heard from an external clock, once one has been followed.
     pub clock_in: Option<f32>,
+    /// The program change last asked for (`midi.programChange`).
+    pub program: ProgramChange,
+    /// Whether this session has a host that can deliver MIDI output.
+    #[serde(skip)]
+    pub has_output_host: bool,
+    /// The selected output last reported available by the MIDI host.
+    #[serde(skip)]
+    pub available_output: Option<String>,
+    /// Program changes in command order, each with the port selected when it was requested.
+    #[serde(skip)]
+    pub outbox: Vec<(String, ProgramChange)>,
 }
 
 impl Controllers {
@@ -226,7 +267,7 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
                 fx if p.get("param").is_some() => Target::EffectParam { insert, slot, param: param_index(fx.plugin.kind, p)? },
                 _ if set("mix") => Target::EffectMix { insert, slot },
                 // Its switch: what a button of the control surface switches.
-                _ if flag(p, "enabled").is_some() => Target::EffectEnabled { insert, slot },
+                _ if p.get("enabled").and_then(as_flag).is_some() => Target::EffectEnabled { insert, slot },
                 _ => return None,
             }
         }
@@ -275,7 +316,7 @@ pub(crate) fn last_tweaked(s: &Session) -> Result<Target> {
 
 fn switch(s: &mut Session, p: &Value, pick: fn(&mut Controllers) -> &mut bool) -> Result<Value> {
     let on = pick(&mut s.controllers);
-    *on = flag(p, "on").unwrap_or(!*on);
+    *on = flag(p, "on")?.unwrap_or(!*on);
     Ok(json!({"on": *on}))
 }
 
@@ -287,8 +328,8 @@ fn timecode(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let switches = &mut s.controllers.switches;
+    switches.midi_timecode = flag(p, "on")?.unwrap_or(fps.is_some() || !switches.midi_timecode);
     switches.timecode_fps = fps.unwrap_or(switches.timecode_fps);
-    switches.midi_timecode = flag(p, "on").unwrap_or(fps.is_some() || !switches.midi_timecode);
     Ok(json!({"on": switches.midi_timecode, "fps": switches.timecode_fps}))
 }
 
@@ -334,6 +375,42 @@ fn clock(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"followed": true}))
 }
 
+/// Queues a program change for the MIDI output port; the frontend sends it on its next frame.
+fn program_change(s: &mut Session, p: &Value) -> Result<Value> {
+    // A data byte: 0–127, `None` when omitted.
+    let byte = |key: &str| match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(_) => match need_index(p, key)? {
+            n @ 0..=127 => Ok(Some(n as u8)),
+            n => Err(Error::BadParam(format!("'{key}' {n} is not 0–127"))),
+        },
+    };
+    let program = byte("program")?.ok_or_else(|| Error::BadParam("'program' (number) is required".into()))?;
+    let channel = byte("channel")?.unwrap_or(0);
+    if channel > 15 {
+        return Err(Error::BadParam(format!("'channel' {channel} is not 0–15")));
+    }
+    let change = ProgramChange { channel, program, msb: byte("msb")?, lsb: byte("lsb")? };
+    let port = s.prefs().midi_output_port;
+    let c = &mut s.controllers;
+    let mut out = json!(change);
+    if !c.has_output_host {
+        out["warning"] = json!("no MIDI output host: connect to the desktop app with loopcraft-cli mcp --bridge <port>");
+    } else if port.is_empty() {
+        out["warning"] = json!("no MIDI output port is picked: choose one in Options > MIDI settings");
+    } else {
+        if c.outbox.len() >= MAX_PROGRAM_CHANGES {
+            return Err(Error::BadParam("MIDI program change queue is full".into()));
+        }
+        if c.available_output.as_ref() != Some(&port) {
+            out["warning"] = json!(format!("MIDI output port '{port}' has not been confirmed open"));
+        }
+        c.outbox.push((port, change));
+    }
+    c.program = change;
+    Ok(out)
+}
+
 fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
     let out = switch(s, p, |c| &mut c.multilink)?;
     let c = &mut s.controllers;
@@ -372,7 +449,7 @@ fn source(p: &Value) -> Result<(u8, u8)> {
 }
 
 fn learn(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "cancel") == Some(true) {
+    if flag(p, "cancel")? == Some(true) {
         s.controllers.learning.clear();
         return Ok(json!({"waiting": 0}));
     }
@@ -548,6 +625,10 @@ mod tests {
         assert_eq!(s.project.controllers.len(), 2);
         for (id, bad) in [
             ("controller.unlink", json!({"link": 9})),
+            // A negative or fractional place names no link, not the first or a nearby one.
+            ("controller.unlink", json!({"link": -1})),
+            ("controller.unlink", json!({"link": 0.7})),
+            ("controller.unlink", json!({"link": 1.9})),
             ("controller.link", json!({"target": {"type": "channel-volume", "channel": 99}, "cc": 1})),
             ("controller.link", json!({"target": {"type": "tempo"}, "cc": 129})),
             ("controller.input", json!({"cc": 1, "channel": 16, "value": 0})),
@@ -617,6 +698,61 @@ mod tests {
         run(&mut s, "channel.remove", json!({"channel": 0}));
         assert_eq!(target_name(&s, &Target::ChannelVolume { channel: 1 }), "(gone)");
         run(&mut s, "controller.input", json!({"cc": 20, "value": 0.0}));
+    }
+
+    #[test]
+    fn headless_program_changes_explain_the_bridge_without_queueing() {
+        let mut s = Session::default();
+        run(&mut s, "options.set", json!({"midi_output_port": "Keys"}));
+        for _ in 0..=MAX_PROGRAM_CHANGES {
+            let reply = run(&mut s, "midi.programChange", json!({"program": 19}));
+            assert!(reply["warning"].as_str().unwrap().contains("--bridge"));
+            assert!(s.controllers.outbox.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_program_change_is_checked_encoded_and_queued_in_order() {
+        let mut s = Session::default();
+        s.controllers.has_output_host = true;
+        run(&mut s, "options.set", json!({"midi_output_port": "Keys"}));
+        let sent = run(&mut s, "midi.programChange", json!({"program": 19}));
+        assert_eq!((sent["channel"].clone(), sent["msb"].clone()), (json!(0), Value::Null));
+        assert_eq!(s.controllers.outbox[0].1.messages(), [vec![0xC0, 19]]);
+        assert!(!s.can_undo(), "sending to a device is no undo step");
+
+        // Bank select goes first, MSB then LSB, each on the change's channel; a null byte is left out.
+        run(&mut s, "midi.programChange", json!({"channel": 2, "program": 0, "msb": 121, "lsb": 1}));
+        run(&mut s, "midi.programChange", json!({"channel": 3, "program": 127, "msb": null, "lsb": 8}));
+        let all: Vec<_> = s.controllers.outbox.iter().map(|(_, c)| c.messages()).collect();
+        assert_eq!(all, [vec![vec![0xC0, 19]], vec![vec![0xB2, 0, 121], vec![0xB2, 32, 1], vec![0xC2, 0]], vec![vec![0xB3, 32, 8], vec![0xC3, 127]]]);
+
+        // A later change on the same channel follows the bank selection already queued.
+        run(&mut s, "midi.programChange", json!({"channel": 2, "program": 5}));
+        assert_eq!(s.controllers.outbox.iter().map(|(_, c)| (c.channel, c.program)).collect::<Vec<_>>(), [(0, 19), (2, 0), (3, 127), (2, 5)]);
+        assert_eq!(json!(s.controllers)["program"], json!({"channel": 2, "program": 5, "msb": null, "lsb": null}));
+
+        for bad in [
+            json!({}),
+            json!({"program": 128}),
+            json!({"program": -1}),
+            json!({"program": 1.5}),
+            json!({"program": 1, "channel": 16}),
+            json!({"program": 1, "msb": 128}),
+            json!({"program": 1, "lsb": "x"}),
+        ] {
+            assert!(s.execute("midi.programChange", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.controllers.outbox.len(), 4, "a refused one queues nothing");
+        let pending = s.controllers.outbox.clone();
+        let script = "midi.programChange {\"program\":6}\nmidi.programChange {\"program\":128}";
+        assert!(s.execute("script.run", &json!({"text":script})).is_err());
+        assert_eq!(s.controllers.outbox, pending, "rollback keeps earlier sends");
+
+        s.controllers.outbox.resize(MAX_PROGRAM_CHANGES, ("Keys".into(), s.controllers.program));
+        assert!(s.execute("midi.programChange", &json!({"program": 6})).unwrap_err().to_string().contains("queue is full"));
+        assert_eq!(s.controllers.outbox.len(), MAX_PROGRAM_CHANGES);
+        assert_eq!(s.controllers.program.program, 5);
     }
 
     #[test]

@@ -5,20 +5,43 @@ use std::path::{Path, PathBuf};
 
 use loopcraft_audio::PlayMode;
 use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{Clip, ClipSource, Project};
+use loopcraft_project::{Clip, ClipSource, Pattern, Project};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history, num, text, tick};
 use crate::jobs::{self, RenderJob, Source};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, autosave};
 
+/// The pattern a render dialog was opened for, even if the user moves it or selects another.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct RenderDialog {
+    pattern_id: u64,
+    pub replace: bool,
+}
+
+impl RenderDialog {
+    pub fn selected(s: &mut Session, replace: bool) -> Option<Self> {
+        crate::patterns::identify_appended(s);
+        Some(Self { pattern_id: *s.pattern_ids.get(s.pattern)?, replace })
+    }
+
+    pub fn pattern(self, s: &Session) -> Option<usize> {
+        s.pattern_ids.iter().position(|&id| id == self.pattern_id)
+    }
+}
+
 pub const COMMANDS: &[Command] = &[
+    no_history(cmd("pattern.setRenderMasterFx", "Set pattern render master effects", "", "", "master_fx", |s, p| {
+        let on = flag(p, "master_fx")?.ok_or_else(|| Error::BadParam("'master_fx' is required".into()))?;
+        s.view.composer.bypass_master = !on;
+        Ok(json!({"master_fx": on}))
+    })),
     cmd(
         "pattern.quickRender",
         "Quick render as audio clip",
         "Patterns/Quick render as audio clip",
         "",
-        "pattern?, tick? (where the clip goes; 0), background?",
+        "pattern?, tick? (where the clip goes; 0), master_fx? (the last choice), background?",
         |s, p| render(s, p, "pattern.quickRender", false),
     ),
     cmd(
@@ -26,12 +49,17 @@ pub const COMMANDS: &[Command] = &[
         "Render as audio clip",
         "Patterns/Render as audio clip",
         "Ctrl+Alt+C",
-        "pattern?, tick?, sample_rate?, tail? (seconds), background? (true answers at once with {job}: see job.list)",
+        "pattern?, tick?, sample_rate?, tail? (seconds), master_fx? (false leaves the master track's effects out; the last choice, which is kept), background? (true answers at once with {job}: see job.list)",
         |s, p| render(s, p, "pattern.render", false),
     ),
-    cmd("pattern.renderAndReplace", "Render and replace", "Patterns/Render and replace", "Ctrl+Alt+R", "pattern?, sample_rate?, tail?, background?", |s, p| {
-        render(s, p, "pattern.renderAndReplace", true)
-    }),
+    cmd(
+        "pattern.renderAndReplace",
+        "Render and replace",
+        "Patterns/Render and replace",
+        "Ctrl+Alt+R",
+        "pattern?, sample_rate?, tail?, master_fx? (as pattern.render), background?",
+        |s, p| render(s, p, "pattern.renderAndReplace", true),
+    ),
     cmd(
         "playlist.consolidate",
         "Consolidate clips to audio",
@@ -63,7 +91,8 @@ pub const COMMANDS: &[Command] = &[
         let (browser, theme, snap, layout) = (s.view.browser, s.view.theme, s.view.snap, s.view.layout);
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = crate::arrange::State { snap: s.view.arrange.snap, ..Default::default() };
-        s.view = crate::View { browser, theme, snap, piano, arrange, layout, ..crate::View::default() };
+        let composer = crate::composer::State { bypass_master: s.view.composer.bypass_master, ..Default::default() };
+        s.view = crate::View { browser, theme, snap, piano, arrange, layout, composer, ..crate::View::default() };
         if layout == crate::views::Layout::Windows {
             // As windows, the rack floats over the others and the mixer is closed until opened.
             (s.view.floating, s.view.mixer) = (crate::views::Floating::WINDOWS, false);
@@ -93,24 +122,70 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
     base.map(|dir| dir.join("recordings")).ok_or_else(|| Error::Io("no folder to keep rendered audio in: save the project first".into()))
 }
 
-/// Renders one pattern through the whole mix (so effects are in it), writes it as a WAV and
-/// places it as an audio clip. With `replace`, every playlist clip of the pattern becomes a clip
-/// of the audio instead. `id` is the command this runs as: a render in the background runs it
-/// again to place the audio.
+/// Renders one pattern through the whole mix (so effects are in it, the master's unless
+/// `master_fx` is off: that choice is kept for the next render), writes it as a WAV and places it
+/// as an audio clip. With `replace`, every playlist clip of the pattern becomes a clip of the
+/// audio instead. `id` is the command this runs as: a render in the background runs it again to
+/// place the audio.
 fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
+    if !(p.is_object() || p.is_null()) {
+        return Err(Error::BadParam("the parameters must be an object".into()));
+    }
+    // Placing a completed job must preserve any choice made since it began.
+    let choice = flag(p, "master_fx")?.filter(|_| p.get("job").is_none());
+    let master_fx = choice.unwrap_or(!s.view.composer.bypass_master);
+    let result = render_pattern(s, p, id, replace, master_fx)?;
+    if let Some(on) = choice {
+        s.view.composer.bypass_master = !on;
+    }
+    Ok(result)
+}
+
+fn render_pattern(s: &mut Session, p: &Value, id: &'static str, replace: bool, master_fx: bool) -> Result<Value> {
     let pattern = index(p, "pattern", s.pattern)?;
-    let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
-    let made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
+    // History and pattern moves carry the identity. The snapshot checks for edits.
+    let rendered: Option<Pattern> = match p.get("rendered").filter(|_| p.get("job").is_some()) {
+        Some(was) => Some(serde_json::from_value(was.clone()).map_err(|e| Error::BadParam(format!("'rendered': {e}")))?),
+        None => None,
+    };
+    let target = if replace && rendered.is_some() {
+        p["pattern_id"].as_u64().and_then(|id| s.pattern_ids.iter().position(|&candidate| candidate == id))
+    } else {
+        Some(pattern)
+    };
+    let target_changed = rendered.as_ref().is_some_and(|was| target.and_then(|i| s.project.patterns.get(i)) != Some(was));
+    let pattern = target.unwrap_or(pattern);
+    let name = match &rendered {
+        Some(was) => was.name.clone(),
+        None => s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone(),
+    };
+    // A job is placed for the pattern it rendered, whichever is selected when it ends.
+    let mut params = p.clone();
+    params["pattern"] = json!(pattern);
+    if replace {
+        params["pattern_id"] = json!(s.pattern_ids.get(pattern));
+    }
+    params["rendered"] = json!(s.project.patterns.get(pattern));
+    let made = jobs::run(s, &params, format!("Render {name}"), Some(id), |s| {
         let sample_rate = rate(p);
         let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
         let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
         crate::package::check_length(s, seconds, sample_rate)?;
-        let project = (*s.project).clone();
+        let mut project = (*s.project).clone();
+        // Only the render's copy: the audio plays through the master's effects again.
+        if !master_fx && let Some(master) = project.mixer.first_mut() {
+            master.effects.clear();
+        }
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))
     })?;
     let Some(audio) = made.audio else { return Ok(made.value) };
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("pattern '{name}' is silent: there is nothing to render")));
+    }
+    if replace && target_changed {
+        let path = s.keep_wav(&audio, |n| format!("{} {n}.wav", safe_name(&name)))?;
+        let warning = format!("The pattern changed while it was rendered: the playlist is left as it is, and the audio is kept in {path}");
+        return Ok(json!({"path": path, "replaced": 0, "warning": warning}));
     }
     let dir = renders_dir(s)?;
     let io = |at: &Path, e: std::io::Error| Error::Io(format!("{}: {e}", at.display()));
@@ -252,7 +327,7 @@ fn consolidate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("track {} is frozen: unfreeze it before consolidating its clips", frozen.track + 1)));
     }
     let track = chosen.iter().map(|c| c.track).min().unwrap_or(0);
-    let effects = flag(p, "effects").unwrap_or(true);
+    let effects = flag(p, "effects")?.unwrap_or(true);
     let label = format!("Consolidate {} clip{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
     let made = bounce(s, p, "playlist.consolidate", label, &chosen, effects)?;
     let Some(audio) = made.audio else { return Ok(made.value) };
@@ -464,7 +539,11 @@ fn save_template(s: &mut Session, p: &Value) -> Result<Value> {
     let file = dir.join(format!("{name}.{PROJECT_EXTENSION}"));
     let io = |e: std::io::Error| Error::Io(format!("{}: {e}", file.display()));
     std::fs::create_dir_all(&dir).map_err(io)?;
-    std::fs::write(&file, serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
+    // What the plugins' own editors changed since they loaded, as Save keeps it, in a copy: the
+    // open project is not edited (no undo step, no unsaved work).
+    let mut project = (*s.project).clone();
+    s.with_renderer(|r| r.hosts()).store(&mut project);
+    std::fs::write(&file, serde_json::to_vec_pretty(&project).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
     Ok(json!({"template": name}))
 }
 

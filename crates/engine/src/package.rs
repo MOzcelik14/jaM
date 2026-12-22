@@ -22,7 +22,7 @@ pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), channels? (WAV: stereo|mono|left|right), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
      insert_fx? (false bypasses the effects of every insert but the master), \
-     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (true answers at once with {job}: see job.list)";
+     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (audio only: true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
@@ -189,12 +189,12 @@ impl RenderOptions {
         self.tail = num(p, "tail").map_or(self.tail, |t| t.clamp(0.0, 60.0) as f32);
         self.bits = num(p, "bits").map_or(self.bits, |b| b as u8);
         self.bitrate = num(p, "bitrate").map_or(self.bitrate, |b| b as u32);
-        self.dither = flag(p, "dither").unwrap_or(self.dither);
+        self.dither = flag(p, "dither")?.unwrap_or(self.dither);
         self.include_master = choice(p, "include_master", self.include_master)?;
-        self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
-        self.insert_fx = flag(p, "insert_fx").unwrap_or(self.insert_fx);
-        self.expand = flag(p, "expand").unwrap_or(self.expand);
-        self.one_track = flag(p, "one_track").unwrap_or(self.one_track);
+        self.master_fx = flag(p, "master_fx")?.unwrap_or(self.master_fx);
+        self.insert_fx = flag(p, "insert_fx")?.unwrap_or(self.insert_fx);
+        self.expand = flag(p, "expand")?.unwrap_or(self.expand);
+        self.one_track = flag(p, "one_track")?.unwrap_or(self.one_track);
         if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
             let peak = v.as_f64().filter(|db| (-60.0..=0.0).contains(db));
             self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);
@@ -319,6 +319,9 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     let path = path_of(p)?;
     let o = RenderOptions { format, split, ..RenderOptions::default() }.with(p)?;
     if o.format == Format::Midi {
+        if flag(p, "background")? == Some(true) {
+            return Err(Error::BadParam("background export requires an audio format".into()));
+        }
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
         let split = if o.one_track { "single" } else { "byChannel" };
@@ -935,6 +938,18 @@ mod tests {
     }
 
     #[test]
+    fn invalid_midi_background_leaves_no_export() {
+        let (mut s, dir) = demo();
+        let path = dir.join("song.mid");
+        for background in [json!("yes"), json!(true), json!(1)] {
+            let result = s.execute("file.export", &json!({"format": "midi", "path": path, "background": background}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{background}: {result:?}");
+            assert!(!path.exists());
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn ranges_and_tail_modes_set_the_length() {
         let (mut s, dir) = demo();
         let rate = 8000.0;
@@ -965,6 +980,194 @@ mod tests {
         let (region, region_audio) = export("loop.wav", json!({"mode": "loop", "tail_mode": "cut"}));
         assert!(region == frames(bar) && region_audio.peak() > 0.05, "{region}");
         assert_eq!(export("pattern.wav", json!({"mode": "pattern", "tail_mode": "cut"})).0, frames(pattern));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An installed instrument or effect under `name` that no build of the tests loads.
+    fn installed(name: &str, uid: u64, instrument: bool) -> Plugin {
+        let hosted = loopcraft_project::Hosted {
+            format: loopcraft_project::Format::Vst3,
+            path: "x.vst3".into(),
+            id: name.into(),
+            name: name.into(),
+            uid,
+            ..Default::default()
+        };
+        Plugin::of_hosted(hosted, instrument)
+    }
+
+    /// Adds the channel "Lead", played by an installed instrument that does not load. With
+    /// `notes`, it plays every note any channel of the demo plays, so it sounds in the loop.
+    fn lead(s: &mut Session, notes: bool) -> usize {
+        let project = s.edit();
+        let ch = project.add_channel(Channel { name: "Lead".into(), plugin: installed("Surge XT", 901, true), ..Channel::default() }).unwrap();
+        let id = project.channels[ch].id;
+        for pattern in project.patterns.iter_mut().filter(|_| notes) {
+            let all: Vec<_> = pattern.notes.values().flatten().cloned().collect();
+            pattern.notes.insert(id, all);
+        }
+        ch
+    }
+
+    /// Adds the installed effect `name` (which does not load) to mixer track 1: its slot.
+    fn reverb(s: &mut Session, uid: u64, enabled: bool) -> usize {
+        let effects = &mut s.edit().mixer[1].effects;
+        effects.push(loopcraft_project::EffectSlot { plugin: installed("Big Verb", uid, false), enabled, ..Default::default() });
+        effects.len() - 1
+    }
+
+    /// The loop of the demo, cut at its end: what the warnings of these tests are of.
+    fn loop_export(s: &mut Session, path: &Path, extra: Value) -> Vec<String> {
+        let out = export(s, "file.export", path, &[json!({"mode": "loop", "sample_rate": 8000, "tail_mode": "cut"}), extra]);
+        out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+    }
+
+    /// The reason a plugin did not load ends the warning, whatever loader the tests have set.
+    fn says_why(warning: &str) -> bool {
+        warning.ends_with(" installed plugins)") || warning.ends_with("no plugin Surge XT)") || warning.ends_with("no plugin Big Verb)")
+    }
+
+    #[test]
+    fn an_export_names_the_installed_plugins_that_did_not_load() {
+        let (mut s, dir) = demo();
+        let ch = lead(&mut s, true);
+        let slot = reverb(&mut s, 902, true);
+        // Whole mix, and stems of every channel: each plugin is named once, with its place and what it costs.
+        for (name, extra) in [("mix.wav", json!({})), ("stems", json!({"split": "channels"}))] {
+            let warnings = loop_export(&mut s, &dir.join(name), extra);
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings[0].contains("Lead") && warnings[0].contains("Surge XT") && warnings[0].contains("silent") && says_why(&warnings[0]),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings[1].contains(&s.project.mixer[1].name)
+                    && warnings[1].contains("Big Verb")
+                    && warnings[1].contains("passes through")
+                    && says_why(&warnings[1]),
+                "{warnings:?}"
+            );
+        }
+        // A muted channel is not heard, so its plugin is not worth a warning.
+        run(&mut s, "channel.set", json!({"channel": ch, "muted": true}));
+        assert_eq!(loop_export(&mut s, &dir.join("muted.wav"), json!({})).len(), 1);
+        // Nor is an effect that is switched off.
+        run(&mut s, "mixer.effect", json!({"insert": 1, "slot": slot, "enabled": false}));
+        assert!(loop_export(&mut s, &dir.join("off.wav"), json!({})).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_that_is_not_heard_in_the_export_is_not_blamed() {
+        let (mut s, dir) = demo();
+        // No notes in the loop: the instrument would have played nothing.
+        lead(&mut s, false);
+        assert!(loop_export(&mut s, &dir.join("quiet.wav"), json!({})).is_empty());
+        // Notes in the loop, routed through a muted mixer track: nothing of it reaches the file.
+        let (mut s, _) = demo();
+        let ch = lead(&mut s, true);
+        let track = s.project.mixer.len() - 1;
+        s.edit().channels[ch].insert = track;
+        run(&mut s, "mixer.set", json!({"insert": track, "muted": true}));
+        assert!(loop_export(&mut s, &dir.join("muted.wav"), json!({})).is_empty());
+        // The same track unmuted: now it would have been heard.
+        run(&mut s, "mixer.set", json!({"insert": track, "muted": false}));
+        assert_eq!(loop_export(&mut s, &dir.join("heard.wav"), json!({})).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_is_blamed_where_a_send_opens_under_its_held_note() {
+        let dir = temp("held");
+        // One note held four bars by an installed instrument that does not load, on mixer track 1,
+        // whose only way out is its send to track 2, shut as the note starts. With `opens`, a curve
+        // turns the send up from the second bar, while the note is still held.
+        let warnings = |opens: bool| {
+            let mut s = Session::default();
+            let bar = s.project.bar_ticks();
+            let project = s.edit();
+            let ch = project.add_channel(Channel { name: "Pad".into(), plugin: installed("Surge XT", 901, true), insert: 1, ..Channel::default() }).unwrap();
+            let id = project.channels[ch].id;
+            project.patterns[0].notes.insert(id, vec![loopcraft_project::Note { key: 60, start: 0, len: bar * 4, ..Default::default() }]);
+            project.mixer[1].to_master = false;
+            project.mixer[1].sends = vec![loopcraft_project::Send { to: 2, level: 0.0, sidechain: false }];
+            run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": bar * 4}));
+            if opens {
+                run(&mut s, "automation.add", json!({"target": {"type": "send-level", "insert": 1, "to": 2}, "points": [[0, 1.0]]}));
+                let automation = s.project.automation.len() - 1;
+                run(&mut s, "playlist.addClip", json!({"automation": automation, "track": 1, "start": bar, "len": bar * 2}));
+            }
+            let name = dir.join(if opens { "opens.wav" } else { "shut.wav" });
+            let out = export(&mut s, "file.export", &name, &[json!({"mode": "song", "sample_rate": 8000, "tail_mode": "cut"})]);
+            out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let opened = warnings(true);
+        assert!(opened.len() == 1 && opened[0].contains("Pad") && opened[0].contains("Surge XT"), "{opened:?}");
+        // The send never opens: nothing of the instrument would have been heard.
+        assert!(warnings(false).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_whose_notes_lie_outside_the_export_is_not_blamed() {
+        let dir = temp("outside");
+        // An installed instrument that does not load plays half a bar at the start of bars 1 and
+        // 4 of the song. What is exported is the loop over bar `at` (counting from 1) alone.
+        let warnings = |at: u32| {
+            let mut s = Session::default();
+            let bar = s.project.bar_ticks();
+            let project = s.edit();
+            let ch = project.add_channel(Channel { name: "Pad".into(), plugin: installed("Surge XT", 901, true), ..Channel::default() }).unwrap();
+            let id = project.channels[ch].id;
+            project.patterns[0].notes.insert(id, vec![loopcraft_project::Note { key: 60, start: 0, len: bar / 2, ..Default::default() }]);
+            for start in [0, bar * 3] {
+                run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": start, "len": bar}));
+            }
+            run(&mut s, "transport.loop", json!({"start": bar * (at - 1), "end": bar * at}));
+            let out = export(&mut s, "file.export", &dir.join(format!("bar{at}.wav")), &[json!({"mode": "loop", "sample_rate": 8000, "tail_mode": "cut"})]);
+            out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // Bars 2 and 3 lie between the notes: the instrument would have played nothing there.
+        assert_eq!(warnings(2), Vec::<String>::new());
+        assert_eq!(warnings(3), Vec::<String>::new());
+        // Bars 1 and 4 have them.
+        for at in [1, 4] {
+            let heard = warnings(at);
+            assert!(heard.len() == 1 && heard[0].contains("Pad") && heard[0].contains("Surge XT"), "bar {at}: {heard:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_effect_is_blamed_as_automation_switches_it_in_the_export() {
+        let (mut s, dir) = demo();
+        let bar = s.project.bar_ticks();
+        // A curve on an effect's switch, on a playlist track of its own, from `start` for three bars.
+        let switch = |s: &mut Session, slot: usize, on: f32, start: u32| {
+            run(s, "automation.add", json!({"target": {"type": "effect-enabled", "insert": 1, "slot": slot}, "points": [[0, on]]}));
+            let (automation, track) = (s.project.automation.len() - 1, s.project.tracks.len() - 1);
+            run(s, "playlist.addClip", json!({"automation": automation, "track": track, "start": start, "len": bar * 3}));
+        };
+        // Saved off, switched on for the second half of the loop: it is missed there.
+        let slot = reverb(&mut s, 902, false);
+        switch(&mut s, slot, 1.0, bar + bar / 2);
+        let warnings = loop_export(&mut s, &dir.join("on.wav"), json!({}));
+        assert!(warnings.len() == 1 && warnings[0].contains("Big Verb"), "{warnings:?}");
+        // Saved on, switched off all through the loop: it was never wanted.
+        let (mut s, _) = demo();
+        let slot = reverb(&mut s, 902, true);
+        switch(&mut s, slot, 0.0, 0);
+        assert!(loop_export(&mut s, &dir.join("off.wav"), json!({})).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_copies_of_one_installed_effect_are_each_named() {
+        let (mut s, dir) = demo();
+        reverb(&mut s, 902, true);
+        reverb(&mut s, 903, true);
+        let warnings = loop_export(&mut s, &dir.join("two.wav"), json!({}));
+        assert!(warnings.len() == 2 && warnings[0] != warnings[1] && warnings.iter().all(|w| w.contains("Big Verb")), "{warnings:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

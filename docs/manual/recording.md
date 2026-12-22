@@ -159,6 +159,12 @@ with it on both sides. An input that runs at another sample rate than the output
 the output's rate when the take is kept (a windowed-sinc resampler: some 70 dB down in the stop
 band, flat to near the top of the band), so it plays at the right pitch.
 
+**Take format** picks what kept takes are written in: **16-bit integer**, **24-bit integer** (the
+default) or **32-bit float** (`record_bits` 16, 24 or 32 in `options.set`). It changes only the
+saved file, not the depth the device records at. Integer files clip at full scale; 32-bit float
+keeps the input's full range, peaks above full scale included, so it is the one to choose when in
+doubt. Either way a sample the driver delivers broken (not a number) becomes silence.
+
 ### Latency
 
 What you hear is a little behind the song, and what you play reaches LoopCraft a little later
@@ -223,10 +229,24 @@ forgets them.
 ## MIDI out and sync
 
 **Options ▸ MIDI settings** also picks an output port. **Options ▸ Enable MIDI output** sends the
-notes there, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
+notes there once per UI frame, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
 song position whenever you move the playhead. **Options ▸ Send MIDI time code** sends MIDI time
 code (25 frames a second unless `options.midiTimecode` is given 24 or 30), with a full frame on
 every locate. Both are timed on a thread of their own, so the clock leaves evenly spaced.
+
+**Program change**, in the same settings, switches the sound of the instrument on the output port:
+set its MIDI channel, the bank (**Bank MSB** and **Bank LSB**, controllers 0 and 32, each off
+until you set it) and the program, and turning any of them sends a program change at once, with
+the bank select first when it is set. Programs are counted from 1 there, as instruments print
+them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
+and `lsb?` 0–127), whether or not Enable MIDI output is on. Each change goes to the port selected
+when the command ran, in script order; one for another port goes there beside the selected port,
+which keeps its notes and sync. If a send to the other port fails, the status names the port
+and the rest of that patch is skipped. A failed script discards its pending changes. To send to
+hardware from MCP, start the desktop app with `--control <port>` and connect with
+`loopcraft-cli mcp --bridge <port>`. A headless session warns and queues nothing. The command
+warns if no port is selected or the host has yet to confirm that port opened. If you unplug a
+device after it opens, the warning may only appear after you rescan devices.
 
 **Options ▸ Follow external MIDI clock** lets another device lead: its start, continue, stop and
 song position move the transport, and its tempo, worked out from its clock, becomes the project's.

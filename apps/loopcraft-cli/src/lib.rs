@@ -236,6 +236,7 @@ fn render(args: &RenderArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result
     let mut params = json!(options);
     params["path"] = json!(unicode(path)?);
     let rendered = open(&args.source, err)?.execute("file.export", &params)?;
+    warnings(&rendered, err);
     outln!(out, "{rendered}");
     Ok(())
 }

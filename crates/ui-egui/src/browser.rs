@@ -933,6 +933,15 @@ fn list(app: &mut LoopcraftApp, path: &str) -> bool {
     listed["truncated"] == true
 }
 
+/// Rescan: every open folder `within` takes is read again (one that has gone closes), and so is the search.
+fn reread(app: &mut LoopcraftApp, st: &mut State, within: impl Fn(&String) -> bool) {
+    let open: Vec<String> = app.browser_listing.dirs.keys().filter(|dir| within(dir)).cloned().collect();
+    for dir in open {
+        list(app, &dir);
+    }
+    st.found = None;
+}
+
 /// Extend a truncated listing with the playable or loadable files immediately around the target.
 /// Keep only the closest file on each side while scanning, regardless of the folder's size.
 fn neighbours(listed: &mut Vec<Entry>, target: &Path) {
@@ -1089,14 +1098,7 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
             app.exec("browser.removeFolder", json!({"path": path}));
             app.browser_listing.edit().retain(|dir, _| !under(dir, path));
         }
-        // Rescan: everything open under it is read again, and so is the search.
-        (Kind::Dir { path, .. }, Act::Menu(_)) => {
-            let open: Vec<String> = app.browser_listing.dirs.keys().filter(|dir| under(dir, path)).cloned().collect();
-            for dir in open {
-                list(app, &dir);
-            }
-            st.found = None;
-        }
+        (Kind::Dir { path, .. }, Act::Menu(_)) => reread(app, st, |dir| under(dir, path)),
         (Kind::Dir { path, .. }, Act::Click | Act::Open | Act::Expand | Act::Collapse) => {
             let open = app.browser_listing.dirs.contains_key(path);
             if wanted(open) == open {
@@ -1262,7 +1264,7 @@ fn about(app: &mut LoopcraftApp, ui: &Ui, panel: Rect, st: &mut State, path: &st
 }
 
 /// The options key's menu (`browser.options.menu.<item>`): which tab shows, Collapse all, Back,
-/// Add a folder and Clear the tags. Returns what was chosen.
+/// Add a folder, Reread all folders and Clear the tags. Returns what was chosen.
 fn options(app: &mut LoopcraftApp, ui: &mut Ui, st: &State) -> Option<&'static str> {
     let menu = "browser.options.menu";
     let mut chosen = None;
@@ -1277,6 +1279,7 @@ fn options(app: &mut LoopcraftApp, ui: &mut Ui, st: &State) -> Option<&'static s
         ("collapseAll", "Collapse all", true),
         ("back", "Back", !st.back.is_empty()),
         ("addFolder", "Add a folder…", true),
+        ("reread", "Reread all folders", true),
         ("clearTags", "Clear the tags chosen", !st.filter.is_empty()),
     ] {
         if widgets::menu_item(app, ui, menu, item, label, enabled) {
@@ -1304,7 +1307,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
         widgets::Icon::Down,
         false,
         t::TEXT_DIM(),
-        "Browser options: which tab shows, collapse all, back, add a folder",
+        "Browser options: which tab shows, collapse all, back, add a folder, reread all folders",
     );
     let mut chosen = egui::Popup::menu(&opts).show(|ui| options(app, ui, &st)).and_then(|shown| shown.inner);
     if widgets::bare_button(app, ui, "browser.collapse", key(17.0), widgets::Icon::Up, false, t::TEXT_DIM(), "Collapse all: close every open folder").clicked()
@@ -1334,6 +1337,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
                 app.exec("browser.addFolder", json!({"path": path}));
             }
         }
+        Some("reread") => reread(app, &mut st, |_| true),
         Some("clearTags") => st.filter.clear(),
         _ => {}
     }
@@ -1965,6 +1969,45 @@ mod tests {
             assert_eq!(state(&rig).info.map(|(of, _)| of), Some(neighbour));
         }
         assert_eq!(before, (rig.app().session.channel, rig.app().session.project.channels.len(), rig.app().session.history().0.len()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reread_all_folders_shows_files_made_and_removed_since() {
+        let dir = crate::rig::sandbox("browser-reread");
+        let gone = dir.join("Gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let wav = |name: &str| crate::tests_journeys::write_wav(&dir.join(name), 4_800, |i| (i as f32 * 0.05).sin() * 0.3);
+        wav("a.wav");
+        let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+        let (folder, a, kick) = (text(dir.clone()), text(dir.join("a.wav")), text(dir.join("kick.wav")));
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("browser.addFolder", json!({"path": folder}));
+        rig.click("browser.tab.files");
+        rig.click(&format!("browser.dir.{folder}"));
+        rig.click(&format!("browser.dir.{}", text(gone.clone())));
+        assert!(rig.app().browser_listing.dirs.contains_key(&text(gone.clone())));
+        rig.click("browser.search");
+        rig.text("kick");
+        assert!(rig.has("browser.found.none"));
+        let reread = |rig: &mut crate::rig::Rig| {
+            rig.click("browser.options");
+            rig.click("browser.options.menu.reread");
+        };
+
+        // A file made since shows in the same search, and in its folder once the search is cleared.
+        wav("kick.wav");
+        reread(&mut rig);
+        assert!(rig.has(&format!("browser.found.{kick}")) && !rig.has("browser.found.none"));
+        rig.click("browser.search.clear");
+        assert!(rig.has(&format!("browser.file.{kick}")) && rig.has(&format!("browser.file.{a}")));
+
+        // A file removed since leaves its folder, and a folder removed since closes.
+        std::fs::remove_file(dir.join("a.wav")).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        reread(&mut rig);
+        assert!(!rig.has(&format!("browser.file.{a}")) && rig.has(&format!("browser.file.{kick}")));
+        assert!(!rig.app().browser_listing.dirs.contains_key(&text(gone)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

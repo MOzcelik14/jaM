@@ -177,7 +177,7 @@ pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, row: MenuRow<'_>, enabled: bool) -> bool {
     let mark = row.mark;
     let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
-    app.register_in(ui, &format!("{menu}.{item}"), button.rect);
+    register_menu_entry(app, ui, &format!("{menu}.{item}"), label, &button, focus::Menu::Item);
     access(app, ui, button.id, |node| match mark {
         Mark::Radio(on) => {
             node.set_role(Role::MenuItemRadio);
@@ -185,13 +185,6 @@ pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, l
         }
         _ => node.set_role(Role::MenuItem),
     });
-    // In a scroll area it is read where the area starts, wherever it has been scrolled to.
-    let scrolled = ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
-    app.focus.entry_at(&button, label, focus::Menu::Item, if scrolled { ui.clip_rect().min } else { button.rect.min });
-    // The keyboard can move to an entry a scroll area has out of sight: it is brought into sight.
-    if button.gained_focus() {
-        button.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
-    }
     if button.clicked() {
         ui.close();
     }
@@ -216,14 +209,18 @@ pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 /// The entry `entry` of an open menu opens a submenu (it is what [`sub_menu`] gave back there):
 /// registers it as `id`, and tells the keyboard of it.
 pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
+    register_menu_entry(app, ui, id, label, entry, focus::Menu::Sub);
+    tell_submenu(app, ui, entry);
+}
+
+fn register_menu_entry(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response, kind: focus::Menu) {
     app.register_in(ui, id, entry.rect);
-    // In a scroll area it is read, and brought into sight, as an item is ([`menu_item`]).
+    // Rows in a scroll area keep their insertion order as it scrolls.
     let scrolled = ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
-    app.focus.entry_at(entry, label, focus::Menu::Sub, if scrolled { ui.clip_rect().min } else { entry.rect.min });
+    app.focus.entry_at(entry, label, kind, if scrolled { ui.clip_rect().min } else { entry.rect.min });
     if entry.gained_focus() {
         entry.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
     }
-    tell_submenu(app, ui, entry);
 }
 
 /// Tells assistive technology that the entry `entry` of the open menu in `ui` opens a submenu: a

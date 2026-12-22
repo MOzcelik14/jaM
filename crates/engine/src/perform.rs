@@ -26,7 +26,7 @@ const ON: &str = "on? (toggles when omitted)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("perform.toggle", "Performance mode", "Tools/Performance mode", "", ON, |s, p| {
-        let on = flag(p, "on").unwrap_or(!s.perform.on);
+        let on = flag(p, "on")?.unwrap_or(!s.perform.on);
         toggle(s, on)
     }),
     cmd("perform.launch", "Launch clip", "", "", "clip | track, slot (a column of the grid), release? (its pad was let go: a gate clip stops)", launch),
@@ -192,7 +192,7 @@ fn go(s: &mut Session, clips: &[(usize, usize)]) -> Option<f64> {
 fn launch(s: &mut Session, p: &Value) -> Result<Value> {
     performing(s)?;
     let (clip, track) = clip_of(s, p)?;
-    if flag(p, "release") == Some(true) {
+    if flag(p, "release")? == Some(true) {
         let gate = s.perform.mode(clip) == LaunchMode::Gate;
         if gate {
             s.with_renderer(|r| r.release(track, clip));
@@ -238,7 +238,7 @@ fn mode(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
-    if !flag(p, "on").unwrap_or(s.perform.take.is_none()) {
+    if !flag(p, "on")?.unwrap_or(s.perform.take.is_none()) {
         return Ok(json!({"on": false, "written": end_take(s)}));
     }
     if s.perform.take.is_none() {

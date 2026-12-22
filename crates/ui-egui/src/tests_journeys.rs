@@ -724,6 +724,50 @@ fn journey_5_recording_from_the_typing_keyboard() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn rack_input_channel_sixteen_is_reachable_at_double_scale() {
+    let dir = sandbox("rack-input-scroll");
+    for keyboard in [false, true] {
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let count = if keyboard { 16 } else { 1 };
+        let ports: Vec<_> = (1..=count).map(|n| format!("Keys {n:02}")).collect();
+        session.execute("options.set", &json!({"midi_inputs": ports})).unwrap();
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(512.0, 300.0), 2.0, |app| app);
+        let port = format!("rack.0.menu.input.{}", count - 1);
+        let last = format!("{port}.ch16");
+        if keyboard {
+            use egui::accesskit::Role;
+            use egui_kittest::kittest::Queryable;
+            rig.h.get_by_role_and_label(Role::Group, "Kick, channel 1").get_by_role_and_label(Role::Button, "Open instrument").focus();
+            rig.frames(3);
+            chord(&mut rig, "shift", "F10");
+            rig.key("R");
+            rig.key("ArrowRight");
+            for (key, expected) in [("End", port.as_str()), ("ArrowUp", "rack.0.menu.input.14"), ("ArrowDown", port.as_str())] {
+                rig.key(key);
+                assert_eq!(on(&rig), expected);
+                let focused = rig.h.ctx.memory(|m| m.focused()).unwrap();
+                let row = rig.h.ctx.read_response(focused).unwrap();
+                assert!(row.interact_rect.contains_rect(row.rect), "{key} focused a clipped port");
+            }
+            rig.key("ArrowRight");
+            rig.key("End");
+            assert_eq!(on(&rig), last);
+            assert!(rig.h.ctx.content_rect().contains_rect(rig.rect(&last)));
+            rig.key("Enter");
+        } else {
+            rig.click_at(rig.rect("rack.0.name").center(), json!({"button": "secondary"}));
+            rig.click("rack.0.menu.input");
+            rig.click(&port);
+            rig.click(&last);
+        }
+        assert_eq!(rig.app().session.project.input_channels(ports.last().unwrap(), 15), [0]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The control the keyboard is on. (The entries of a menu are egui's own widgets: the one with the
 /// keyboard is known by its place.)
 pub(super) fn on(rig: &Rig) -> String {
@@ -787,8 +831,10 @@ fn journey_6_the_keyboard_alone() {
     rig.key("ArrowLeft");
     chord(&mut rig, "shift", "F10");
     assert_eq!(on(&rig), "rack.2.menu.rename");
-    rig.key("R");
-    rig.key("R");
+    // Past Receive notes from and Rotate left.
+    for _ in 0..3 {
+        rig.key("R");
+    }
     assert_eq!(on(&rig), "rack.2.menu.rotateRight");
     rig.key("Enter");
     assert!(!rig.has("rack.2.menu.rotateRight") && steps(&rig, 0, 2) == [1, 3, 5, 7], "{:?} {}", steps(&rig, 0, 2), rig.app().status);

@@ -45,7 +45,7 @@ thread_local! {
 
 struct Stand {
     instrument: bool,
-    held: std::cell::RefCell<Vec<(i16, f32)>>,
+    held: std::cell::RefCell<Vec<(i32, f32)>>,
     gain: Cell<f32>,
     /// It notes in [`RELEASED`] when it goes: the split stand-in's processor.
     noted: bool,
@@ -223,10 +223,9 @@ impl IAudioProcessorTrait for Stand {
                     let mut held = self.held.borrow_mut();
                     #[allow(clippy::unnecessary_cast)] // C enum is u32 on Unix, i32 on Windows MSVC.
                     if u32::from(e.r#type) == Event_::EventTypes_::kNoteOnEvent as u32 {
-                        held.retain(|(k, _)| *k != e.__field0.noteOn.pitch);
-                        held.push((e.__field0.noteOn.pitch, e.__field0.noteOn.velocity));
+                        held.push((e.__field0.noteOn.noteId, e.__field0.noteOn.velocity));
                     } else {
-                        held.retain(|(k, _)| *k != e.__field0.noteOff.pitch);
+                        held.retain(|(id, _)| *id != e.__field0.noteOff.noteId);
                     }
                     next += 1;
                 }
@@ -654,11 +653,7 @@ fn an_instrument_plays_its_notes_at_their_frames_and_keeps_its_state() {
     let mut gain = vec![b'L', b'C', b'V', b'3', 4, 0, 0, 0];
     gain.extend(0.25f32.to_le_bytes());
     let mut synth = copy(&SYNTH, &gain);
-    let (mut l, mut r) = (vec![1.0; 64], vec![1.0; 64]);
-    let notes = [Note { at: 10, key: 60, vel: 1.0, touch: Touch::Key }, Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key }];
-    synth.process(&notes, &Transport::default(), &mut l, &mut r);
-    assert_eq!((l[9], l[10], l[29], l[30]), (0.0, 0.25, 0.25, 0.0));
-    assert_eq!(l, r);
+    super::tests::check_staggered_releases(&mut *synth);
     assert_eq!(synth.save(), Some(gain));
     assert!(synth.handle() >= 1 << 62);
 }
@@ -736,7 +731,7 @@ fn a_plugin_lists_the_parameters_its_controller_tells() {
 fn a_parameter_change_reaches_the_processor_at_its_frame_and_only_in_its_block() {
     let _module = module();
     let mut synth = copy(&SYNTH, &[]);
-    let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
+    let note = [Note { at: 0, key: 60, vel: 1.0, note_id: 0, touch: Touch::Key }];
     // The gain to its top at frame 10; the mode one past the block's end lands on its last frame;
     // the hidden, read-only and unknown parameters are not sent. Each change is a jump: the value
     // it comes from (0.25 as the controller said) holds to the frame before.
@@ -759,7 +754,7 @@ fn a_parameter_change_reaches_the_processor_at_its_frame_and_only_in_its_block()
 fn a_parameter_changed_more_often_than_its_queue_holds_ends_at_its_last_value() {
     let _module = module();
     let mut synth = copy(&SYNTH, &[]);
-    let note = [Note { at: 0, key: 60, vel: 1.0, touch: Touch::Key }];
+    let note = [Note { at: 0, key: 60, vel: 1.0, note_id: 0, touch: Touch::Key }];
     let changes: Vec<Change> = (0..32).map(|at| Change { id: GAIN, at, value: (at + 1) as f32 / 32.0 }).collect();
     synth.automate(&changes);
     let (mut l, mut r) = (vec![0.0; 32], vec![0.0; 32]);

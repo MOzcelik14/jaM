@@ -364,7 +364,10 @@ lane under the ruler for both.
   automation clip where one lies. The tempo and the signature at the playhead are written at the
   left.
 - Each **flag** is a change of time signature. The first one, at the start, is the project's own
-  signature (**Patterns ▸ Set time signature**).
+  signature (**Patterns ▸ Set time signature**), unless a time selection from the start of the song
+  was given a signature of its own: then that flag is this arrangement's opening signature, and
+  changing or deleting it affects only this arrangement (deleted, the song opens in the project's
+  signature again). Patterns and the other arrangements keep the project's signature.
 
 | To | Do this |
 |---|---|
@@ -372,6 +375,7 @@ lane under the ruler for both.
 | Move a signature change | Drag its flag. It moves by whole bars, and stops before the next change |
 | Type another signature for it | Double-click its flag, or right-click it and choose **Change…** |
 | Delete a signature change | Right-click its flag, **Delete** |
+| Put a stretch of the song in another signature | Select the time on the ruler (see [Time selection](#time-selection)), right-click the lane, **Set signature of selection…**, and type it. The selection, from its nearest bar line to the bar line of the new signature nearest its end and at least a bar long, takes that signature; the signature from just before the selection comes back at its end (the opening signature if the selection starts at tick zero). Changes inside it go; a change already at its end stays, and so does every change after it. If applying the signature would move or replace a signature marker outside the selection, the edit is refused. From the start of the song it opens only this arrangement in that signature: patterns and the other arrangements keep theirs. One step to undo |
 | Add a tempo change | Right-click the lane, **Add tempo change here**: a point on the tempo clip's curve, on the beat you clicked |
 | Draw the tempo curve | Right-click the lane, **Edit tempo curve…**: the tempo clip opens in the [automation editor](automation.md) |
 
