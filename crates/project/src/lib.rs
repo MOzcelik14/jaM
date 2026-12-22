@@ -311,6 +311,11 @@ impl Default for AudioProps {
 }
 
 impl AudioProps {
+    /// Whether the voice applies the clip's stretch directly to its playback rate.
+    pub fn resampled(&self) -> bool {
+        self.resample && self.stretched() && self.pitch() == 1.0
+    }
+
     /// Whether the clip plays a stretched copy of its sample: it has a stretch, or keeps its
     /// length while repitched.
     pub fn stretched(&self) -> bool {

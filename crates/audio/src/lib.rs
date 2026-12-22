@@ -1890,7 +1890,7 @@ impl Renderer {
                     // a performance, past the song's end, does not play).
                     let own = if self.performing() { None } else { self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs)) };
                     // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
-                    let resampled = props.resample && props.stretched() && props.pitch() == 1.0;
+                    let resampled = props.resampled();
                     let stretched = project.channels.get(ch).filter(|_| props.stretched() && !resampled);
                     let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
                     // A resampled stretched clip changes speed and pitch together; one that is only repitched runs through its sample faster.
@@ -1915,6 +1915,11 @@ impl Renderer {
                     // The frames of the sampler's envelope delay, as the voice counts them.
                     let amp_delay = channels.get(ch).map_or(0.0, |c| (c.plugin.get(loopcraft_project::sampler::ENV_DELAY) * self.sample_rate) as usize as f64);
                     let continued = slice.before > 0;
+                    let envelope_frames = (starts_now && continued).then(|| {
+                        let original = start - f64::from(slice.before);
+                        let elapsed = self.tempos.secs(project, start) - self.tempos.secs(project, original);
+                        elapsed * f64::from(self.sample_rate) / f64::from(speed) - original.min(0.0) / tps - amp_delay
+                    });
                     // An interior cut is the sample boundary nearest its tick: the part before stops on
                     // the frame the part after starts, and only a continuation skips the delay.
                     let boundary = |tick: f64| delay(tick + 0.5 * tps);
@@ -1940,8 +1945,8 @@ impl Renderer {
                         v.open();
                     }
                     // A continuation's envelope stands where the uncut clip's had got to by the cut.
-                    if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && continued) {
-                        v.skip_envelope(f64::from(slice.before) / tps - amp_delay);
+                    if let (Some(v), Some(frames)) = (voice.as_deref_mut(), envelope_frames) {
+                        v.skip_envelope(frames);
                     }
                     // A plain clip leaves its voice as any note's.
                     if let Some(v) = voice.filter(|_| props != Default::default()) {

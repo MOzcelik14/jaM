@@ -797,6 +797,50 @@ mod tests {
     }
 
     #[test]
+    fn marker_chopping_resampled_audio_seeks_to_the_cue() {
+        let mut s = steady_marked(|_| {});
+        let step = (0..16_000).map(|i| if i < 2000 { 0.0 } else { 0.5 }).collect();
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![step] }, vec![2000]);
+        let props = &mut s.edit().clips[0].audio;
+        props.resample = true;
+        props.stretch = 2.0;
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [(96, 96)]);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        assert_eq!(shapes(&s), [(0, 96, 0), (96, 144, 96)]);
+        let out = marker_render(&s, 120);
+        assert!(out[3900].abs() < 0.001 && out[4010] > 0.1);
+    }
+
+    #[test]
+    fn a_marker_part_carries_the_attack_across_a_tempo_change() {
+        use loopcraft_project::TEMPO_RANGE;
+        let mut s = steady_marked(|p| {
+            p.set(sampler::ATTACK, 0.5);
+        });
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] }, vec![3000]);
+        let sixty = (60.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+        s.edit().automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, sixty)], ..AutomationClip::default() });
+        s.edit().clips.push(Clip {
+            track: 1,
+            start: 24,
+            len: 192,
+            offset: 0,
+            source: ClipSource::Automation { index: 0 },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        });
+        let before = marker_render(&s, 96);
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [(48, 36)]);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        let after = marker_render(&s, 96);
+        assert!(before[3000] > 0.1 && before[3000] < before[4000]);
+        for i in 2900..4000 {
+            assert!((after[i] - before[i]).abs() < 0.012, "frame {i}: {} vs {}", after[i], before[i]);
+        }
+    }
+
+    #[test]
     fn a_marker_part_carries_on_the_sampler_envelope() {
         // A half-second attack is halfway up at the cue, in both of the sampler's envelope curves.
         for curve in [0.0, 1.0] {
@@ -826,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tempo_warped_marker_part_slipped_back_plays_from_its_new_offset() {
+    fn a_tempo_warped_marker_part_slipped_outside_its_copy_plays_from_its_new_offset() {
         use loopcraft_project::TEMPO_RANGE;
         let mut s = Session::default();
         // A ramp, so where in the sample a frame comes from shows.
@@ -846,16 +890,17 @@ mod tests {
         run(&mut s, "playlist.chopMarkers", json!({"clip": 1}));
         let len = s.project.clips[1].len;
         assert!(len < 240 && s.project.clips[1].offset == 24);
-        run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 0}));
-        let slipped = marker_render(&s, len);
-        // The same clip uncut, slipped back as far and as long as the part.
-        run(&mut s, "edit.undo", json!({}));
-        run(&mut s, "edit.undo", json!({}));
-        (s.edit().clips[1].offset, s.edit().clips[1].len) = (0, len);
-        let reference = marker_render(&s, len);
-        // At 60 BPM a tick is 83 1/3 frames.
-        for i in 200..(len as usize * 250 / 3 - 200) {
-            assert!((slipped[i] - reference[i]).abs() < 0.012, "frame {i}: {} vs {}", slipped[i], reference[i]);
+        for offset in [0, 192, 288] {
+            run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": offset}));
+            let slipped = marker_render(&s, len);
+            let slice = s.edit().clips[1].audio.marker_slice.take();
+            let reference = marker_render(&s, len);
+            s.edit().clips[1].audio.marker_slice = slice;
+            assert!(reference[1000] > 0.01);
+            // At 60 BPM a tick is 83 1/3 frames.
+            for i in 200..(len as usize * 250 / 3 - 200) {
+                assert!((slipped[i] - reference[i]).abs() < 0.012, "offset {offset}, frame {i}: {} vs {}", slipped[i], reference[i]);
+            }
         }
     }
 

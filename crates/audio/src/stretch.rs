@@ -106,7 +106,7 @@ fn stretching(p: &Plugin) -> Option<(f64, f64, Quality)> {
 /// How a clip with a stretch of its own plays the plugin's sample at `tempo`: what the sampler
 /// makes of it, as many times as long again and at the clip's pitch. `None` for a clip without one.
 fn own(p: &Plugin, audio: &AudioProps, tempo: f32) -> Option<Recipe> {
-    if p.kind != PluginKind::Sampler || !audio.stretched() || (audio.resample && audio.pitch() == 1.0) {
+    if p.kind != PluginKind::Sampler || !audio.stretched() || audio.resampled() {
         return None;
     }
     let (time, pitch) = factors(p, tempo).map_or((1.0, 1.0), |whole| (whole.time, whole.pitch));
@@ -122,12 +122,15 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
     (time != 1.0 || pitch != 1.0).then_some(Recipe { time, pitch, quality, bend: None })
 }
 
-/// Parts of a marker-cut placement share the original tempo-warped copy; one slipped to before
-/// where that copy begins in the sample is warped on its own.
+/// Parts of a marker-cut placement share its tempo-warped copy while it covers their source range.
 fn warp_window(clip: &Clip) -> (Tick, Tick, Tick) {
-    clip.audio.marker_slice.filter(|part| clip.offset >= part.original_offset).map_or((clip.start, clip.len, clip.offset), |part| {
-        (clip.start.saturating_sub(part.before), clip.len.saturating_add(part.before).saturating_add(part.after), part.original_offset)
-    })
+    if let Some(part) = clip.audio.marker_slice
+        && let Some(into) = clip.offset.checked_sub(part.original_offset)
+        && into <= part.before.saturating_add(part.after)
+    {
+        return (clip.start.saturating_sub(part.before), clip.len.saturating_add(part.before).saturating_add(part.after), part.original_offset);
+    }
+    (clip.start, clip.len, clip.offset)
 }
 
 /// How `clip` of a channel playing `p` is to play its sample; `None` where the tempo is the stored
@@ -254,12 +257,12 @@ impl Stretched {
             return Reading { seek: 0.0, play: voice * pitch, bend: Some(bend), into };
         }
         let tempo = sane_tempo(project.tempo);
-        let recipe = if clip.audio.stretched() { own(p, &clip.audio, tempo) } else { factors(p, tempo) };
+        let recipe = own(p, &clip.audio, tempo).or_else(|| factors(p, tempo));
         // A copy is read `pitch` times as fast, and is as long as its stretch and pitch make it, within what the DSP makes.
         let (pitch, long) = recipe.map_or((1.0, 1.0), |r| (r.pitch, (r.time * r.pitch).clamp(1.0 / MAX_RATIO, MAX_RATIO)));
-        // A clip that is only repitched seeks and runs that much faster, and its voice is tuned by it.
-        let repitched = if !clip.audio.stretched() { clip.audio.pitch() } else { 1.0 };
-        let seek = f64::from(source.sample_rate) * pitch / long * repitched;
+        // Direct resampling and pitch-only changes scale both the seek and the voice's speed.
+        let speed = if clip.audio.resampled() || !clip.audio.stretched() { clip.audio.speed() } else { 1.0 };
+        let seek = f64::from(source.sample_rate) * pitch / long * speed;
         // The voice's own pitch speeds the reading up from the seek: the sampler's shift where its stretch is off, its tune, the channel's.
         Reading { seek, play: seek * voice, bend: None, into: 0.0 }
     }
