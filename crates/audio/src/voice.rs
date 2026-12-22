@@ -984,9 +984,12 @@ impl Voice {
         }
     }
 
-    /// Runs the amplitude envelope `frames` on, as a note that started that long ago stands now.
-    pub fn skip_envelope(&mut self, frames: f64) {
+    /// Resumes the sampler declick fade and envelopes after the given number of audible frames.
+    pub fn resume_sample(&mut self, frames: f64) {
         let frames = frames.max(0.0) as usize;
+        if let Source::Sample(head) = &mut self.src {
+            head.age = frames as f32;
+        }
         if let Some(env) = &mut self.env {
             let mut last = f32::NAN;
             for _ in 0..frames {

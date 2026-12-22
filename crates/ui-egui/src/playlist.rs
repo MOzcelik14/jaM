@@ -362,12 +362,25 @@ fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
     }
 }
 
-/// The line a fade's level follows: from nothing at the clip's `corner` (at `floor`) to full
-/// level `reach` pixels into the clip (at `top`), shaped as the fade is.
-fn fade_line(corner: f32, reach: f32, top: f32, floor: f32, shape: FadeCurve) -> Vec<Pos2> {
+/// The visible portion of the fade, including the distance already played before a marker cut.
+fn fade_line(clip: &loopcraft_project::Clip, rect: Rect, ppt: f32, out: bool) -> Vec<Pos2> {
+    let audio = clip.audio;
+    let slice = audio.marker_slice.unwrap_or_default();
+    let (fade, shape, skipped, corner, direction) = if out {
+        (audio.fade_out, audio.curve_out, if slice.fade_out == audio.fade_out { slice.after } else { 0 }, rect.right(), -1.0)
+    } else {
+        (audio.fade_in, audio.curve_in, if slice.fade_in == audio.fade_in { slice.before } else { 0 }, rect.left(), 1.0)
+    };
     let steps = if shape == FadeCurve::Linear { 1 } else { FADE_STEPS };
-    let at = |step: usize| step as f32 / steps as f32;
-    (0..=steps).map(|step| pos2(corner + reach * at(step), floor + (top - floor) * shape.level(f64::from(at(step))) as f32)).collect()
+    let total = f64::from(skipped) + f64::from(fade);
+    let top = rect.top() + CLIP_TITLE + 1.0;
+    (0..=steps)
+        .map(|step| {
+            let ticks = f64::from(fade.min(clip.len)) * step as f64 / steps as f64;
+            let level = shape.level((f64::from(skipped) + ticks) / total.max(1.0)) as f32;
+            pos2(corner + direction * (ticks as f32 * ppt).min(rect.width().max(0.0)), rect.bottom() + (top - rect.bottom()) * level)
+        })
+        .collect()
 }
 
 /// A step drawing: the level written at each of the curve's ticks, with whether the stretch that
@@ -1391,13 +1404,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
             let (top, audio) = (cr.top() + CLIP_TITLE + 1.0, clip.audio);
-            for (out, corner, reach, shape) in
-                [(false, cr.left(), audio.fade_in as f32 * ppt, audio.curve_in), (true, cr.right(), -(audio.fade_out as f32) * ppt, audio.curve_out)]
-            {
+            for (out, corner, reach) in [(false, cr.left(), audio.fade_in as f32 * ppt), (true, cr.right(), -(audio.fade_out as f32) * ppt)] {
                 // (A part cut off inside a fade keeps a fade longer than itself: its handle stays on it.)
                 let full = pos2(corner + reach.clamp(-cr.width(), cr.width()), top);
                 if reach != 0.0 {
-                    let ramp = fade_line(corner, reach, top, cr.bottom(), shape);
+                    let ramp = fade_line(clip, cr, ppt, out);
                     let shade = egui::Color32::from_black_alpha(96);
                     c.extend(ramp.windows(2).map(|w| Shape::convex_polygon(vec![pos2(w[0].x, top), pos2(w[1].x, top), w[1], w[0]], shade, Stroke::NONE)));
                     c.add(Shape::line(ramp, Stroke::new(1.2, t::TEXT())));
@@ -1443,10 +1454,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let Some(b) = project.clips.iter().find(follows) else { continue };
         let (ar, br) = (clip_rect(a), clip_rect(b));
         let x = g.with_clip_rect(Rect::from_min_max(pos2(br.left(), ar.top() + CLIP_TITLE + 1.0), ar.right_bottom()).intersect(grid));
-        let lines = [(ar.right(), -(a.audio.fade_out as f32), a.audio.curve_out), (br.left(), b.audio.fade_in as f32, b.audio.curve_in)];
-        x.extend(lines.map(|(corner, ticks, shape)| {
-            Shape::line(fade_line(corner, ticks * ppt, ar.top() + CLIP_TITLE + 1.0, ar.bottom(), shape), Stroke::new(1.2, t::TEXT()))
-        }));
+        x.extend([(a, ar, true), (b, br, false)].map(|(clip, rect, out)| Shape::line(fade_line(clip, rect, ppt, out), Stroke::new(1.2, t::TEXT()))));
     }
 
     // Playhead (the playlist follows song mode only).
@@ -2370,6 +2378,33 @@ mod tests {
     use super::*;
     use crate::ControlRequest;
     use loopcraft_engine::Session;
+
+    #[test]
+    fn marker_fade_overlays_meet_at_the_cut() {
+        let mut clip = loopcraft_project::Clip {
+            start: 0,
+            len: 48,
+            offset: 0,
+            track: 0,
+            source: ClipSource::Audio { channel: 0 },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(48.0, 80.0));
+        for out in [false, true] {
+            clip.audio.fade_in = 96;
+            clip.audio.fade_out = 96;
+            clip.audio.marker_slice = None;
+            let edge = fade_line(&clip, rect, 1.0, out)[1].y;
+            assert!(edge > CLIP_TITLE + 1.0 && edge < rect.bottom());
+            clip.audio.fade_in = 48;
+            clip.audio.fade_out = 48;
+            let (before, after) = if out { (0, 48) } else { (48, 0) };
+            clip.audio.marker_slice = Some(loopcraft_project::MarkerSlice { before, after, fade_in: 48, fade_out: 48, ..Default::default() });
+            assert_eq!(fade_line(&clip, rect, 1.0, out)[0].y, edge);
+        }
+    }
 
     #[test]
     fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {

@@ -294,6 +294,7 @@ fn chop_markers(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(part) = clips.get_mut(index) {
             part.offset = offset;
             part.audio.marker_slice = Some(loopcraft_project::MarkerSlice {
+                cut_offset: Some(offset),
                 before: original.before.saturating_add(part.start - clip.start),
                 after: original.after.saturating_add(clip.end() - part.end()),
                 fade_in: part.audio.fade_in,
@@ -856,6 +857,53 @@ mod tests {
             for i in 1800..4000 {
                 assert!((after[i] - before[i]).abs() < 0.012, "curve {curve}, frame {i}: {} vs {}", after[i], before[i]);
             }
+        }
+    }
+
+    #[test]
+    fn marker_cut_preserves_the_sampler_declick_level() {
+        let mut s = steady_marked(|p| {
+            p.set(sampler::DECLICK, 20.0);
+        });
+        let before = marker_render(&s, 96);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        let after = marker_render(&s, 96);
+        assert!(before[2000] > 0.1);
+        for i in 1990..2170 {
+            assert!((after[i] - before[i]).abs() < 0.012, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn pitched_marker_continuation_ends_with_its_original_warp() {
+        use loopcraft_project::TEMPO_RANGE;
+        let mut s = steady_marked(|p| {
+            p.set(sampler::STRETCH, 1.0);
+            p.set(sampler::TEMPO, 120.0);
+        });
+        s.add_marked_sample("cue.wav", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16_000]] }, vec![8000]);
+        let ClipSource::Audio { channel } = s.project.clips[0].source else { panic!("expected audio") };
+        s.edit().channels.iter_mut().find(|c| c.id == channel).unwrap().pitch = 12.0;
+        let sixty = (60.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+        s.edit().automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, sixty)], ..AutomationClip::default() });
+        s.edit().clips.push(Clip {
+            track: 1,
+            start: 0,
+            len: 240,
+            offset: 0,
+            source: ClipSource::Automation { index: 0 },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        });
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [(96, 192)]);
+        let before = marker_render(&s, 240);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        let after = marker_render(&s, 240);
+        assert!(before[8000] > 0.1);
+        assert_eq!(before.len(), after.len());
+        for (i, (a, b)) in before.iter().zip(after).enumerate() {
+            assert!((a - b).abs() < 0.012, "frame {i}: {a} vs {b}");
         }
     }
 

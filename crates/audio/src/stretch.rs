@@ -125,8 +125,8 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
 /// Parts of a marker-cut placement share its tempo-warped copy while it covers their source range.
 fn warp_window(clip: &Clip) -> (Tick, Tick, Tick) {
     if let Some(part) = clip.audio.marker_slice
-        && let Some(into) = clip.offset.checked_sub(part.original_offset)
-        && into <= part.before.saturating_add(part.after)
+        && (part.cut_offset == Some(clip.offset)
+            || clip.offset.checked_sub(part.original_offset).is_some_and(|into| into <= part.before.saturating_add(part.after)))
     {
         return (clip.start.saturating_sub(part.before), clip.len.saturating_add(part.before).saturating_add(part.after), part.original_offset);
     }

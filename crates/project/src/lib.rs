@@ -240,6 +240,8 @@ pub struct MarkerSlice {
     pub before: Tick,
     pub after: Tick,
     pub original_offset: Tick,
+    /// Source offset assigned to this part when cut, before any slip edit.
+    pub cut_offset: Option<Tick>,
     /// The fades the cut left the part: while they stand, they run on through the cut.
     pub fade_in: Tick,
     pub fade_out: Tick,

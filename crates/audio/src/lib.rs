@@ -1946,7 +1946,7 @@ impl Renderer {
                     }
                     // A continuation's envelope stands where the uncut clip's had got to by the cut.
                     if let (Some(v), Some(frames)) = (voice.as_deref_mut(), envelope_frames) {
-                        v.skip_envelope(frames);
+                        v.resume_sample(frames);
                     }
                     // A plain clip leaves its voice as any note's.
                     if let Some(v) = voice.filter(|_| props != Default::default()) {
