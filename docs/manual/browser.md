@@ -23,7 +23,7 @@ Click a folder to open or close it.
   folder shows once the project has one.
 - A **history** entry: click to go back (or forward) to that step.
 - A **channel**: click to select it.
-- A **preset** (PLUGINS tab, shown as "Plugin: name"): a click only selects it.
+- A **preset** (PLUGINS tab, shown as "Plugin: name"): a click or a double click only selects it.
   Drag it (see below), press <kbd>Enter</kbd> on it, or right-click ▸ **Load into selected
   channel** for an instrument's preset or **Load into selected mixer track** for an effect's. An
   instrument's preset loads into the selected channel; an effect's into the first effect of that

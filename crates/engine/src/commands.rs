@@ -1261,9 +1261,9 @@ fn mixer_add_effect(s: &mut Session, p: &Value) -> Result<Value> {
     if effects.len() >= MAX_EFFECTS {
         return Err(Error::BadParam(format!("a mixer track holds at most {MAX_EFFECTS} effects")));
     }
-    effects.push(EffectSlot { plugin, ..EffectSlot::default() });
+    effects.push(EffectSlot { plugin: plugin.clone(), ..EffectSlot::default() });
     let slot = effects.len() - 1;
-    Ok(json!({"slot": slot, "warnings": s.load_samples()}))
+    Ok(json!({"slot": slot, "warnings": s.load_added(&plugin)}))
 }
 
 fn slot_index(p: &Value, len: usize) -> Result<usize> {

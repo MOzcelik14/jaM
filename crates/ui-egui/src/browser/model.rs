@@ -195,6 +195,11 @@ impl Node {
         matches!(&self.kind, Kind::File(..)) || matches!(&self.kind, Kind::Run { command, .. } if *command != "edit.step")
     }
 
+    /// Whether the row loads a preset.
+    pub(crate) fn is_preset(&self) -> bool {
+        matches!(&self.kind, Kind::Run { command: "preset.apply", .. })
+    }
+
     /// What the hint bar says of the row. (A file says where it is instead, or what it holds.)
     pub(crate) fn hint(&self) -> &str {
         match &self.kind {

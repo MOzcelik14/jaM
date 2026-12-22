@@ -2,7 +2,7 @@
 //! and the user's folders. Clicking a folder opens or closes it, an instrument adds a channel, an
 //! effect goes onto the selected mixer track, an audio or MIDI file is auditioned (and loaded on a
 //! double-click). With the tree or the search field holding the keys, the arrow keys walk the rows
-//! and Enter loads. A preset is only selected by a click. Audio files,
+//! and Enter loads. A preset is only selected by a click or a double click. Audio files,
 //! SoundFonts, plugins, presets and patterns can be dragged out, onto the
 //! channel rack, the playlist or a mixer track: [`crate::DragPayload`]'s methods say what a drop does
 //! where.
@@ -549,7 +549,11 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
             CollectionEvent::Selection { change: SelectionChange::Toggle(key), by: LeadSource::Pointer, .. } | CollectionEvent::Picked { key, .. } => {
                 acts.push((key.clone(), Act::Click));
             }
-            CollectionEvent::Activate(key) => acts.push((key.clone(), Act::Open)),
+            // A double click (a pointer activation) leaves a preset as a single click does; Enter loads it.
+            CollectionEvent::Activate(key) => {
+                let act = if out.activation_clicks > 0 && tree.get(key).is_some_and(Node::is_preset) { Act::Click } else { Act::Open };
+                acts.push((key.clone(), act));
+            }
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if *part == STAR => {
                 if let Some((command, params)) = tree.get(key).and_then(Node::star).map(Star::toggle) {
                     app.exec(command, params);
@@ -907,6 +911,26 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_row_is_loaded_by_dragging_it_not_by_clicking_it() {
+        crate::rig::scratch_data();
+        let mut s = Session::default();
+        let channel = s.execute("channel.add", &json!({"kind": "additive"})).unwrap()["channel"].as_u64().unwrap() as usize;
+        s.execute("channel.select", &json!({"channel": channel})).unwrap();
+        let mut rig = Rig::with(s, 1.0 / 60.0);
+        let before = rig.app().session.project.clone();
+        rig.run("tools.browserFind", json!({"query": "bell"}));
+        rig.frames(3);
+        rig.click("browser.preset.additive.Bell");
+        rig.double_click("browser.preset.additive.Bell");
+        assert_eq!(*rig.app().session.project, *before, "a click or a double click loaded the preset");
+        let row = centre(&rig, "browser.preset.additive.Bell");
+        rig.drag(row, centre(&rig, &format!("rack.{channel}.name")));
+        let project = &rig.app().session.project;
+        assert_eq!(project.channels.len(), before.channels.len());
+        assert!(project.channels[channel].plugin != before.channels[channel].plugin, "{}", rig.app().status);
+    }
+
+    #[test]
     fn a_preset_dragged_out_of_the_browser_is_loaded_into_a_channel_or_added_with_it() {
         let instrument = presets::FACTORY.iter().find(|p| p.kind.is_generator()).unwrap();
         let effect = presets::FACTORY.iter().find(|p| !p.kind.is_generator() && !p.params.is_empty()).unwrap();
@@ -929,8 +953,11 @@ mod tests {
         let added = &s.project.channels[0];
         assert!(s.project.channels.len() == before + 1 && added.plugin.kind == instrument.kind);
         assert_eq!(added.plugin, with_preset(instrument));
+        // Adding an effect reads its own files only: the channel's missing sample is not reported.
+        s.execute("channel.add", &json!({"kind": "sampler", "sample": "no-such-file.wav"})).unwrap();
         for insert in [2, 3, 2] {
-            offer(&mut s, fx.on_mixer(insert));
+            let reply = offer(&mut s, fx.on_mixer(insert));
+            assert_eq!(reply["warnings"], json!([]));
         }
         assert_eq!(s.project.mixer[2].effects.len(), 2, "a second drop adds a slot and keeps the first");
         assert_eq!(s.project.mixer[3].effects[0].plugin, with_preset(effect));

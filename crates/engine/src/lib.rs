@@ -602,9 +602,14 @@ impl Session {
     /// reverb's impulse response) that isn't in the bank yet. Missing or unreadable files stay
     /// silent (a reverb plays its synthesised space) and are reported, never fatal.
     pub(crate) fn load_samples(&mut self) -> Vec<String> {
-        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
         let project = self.project.clone();
-        for (plugin, path) in project.plugins().flat_map(|plugin| plugin.files().map(move |path| (plugin, path))) {
+        self.load_files(project.plugins())
+    }
+
+    /// [`Session::load_samples`] for the files of `plugins` alone.
+    fn load_files<'a>(&mut self, plugins: impl Iterator<Item = &'a Plugin>) -> Vec<String> {
+        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
+        for (plugin, path) in plugins.flat_map(|plugin| plugin.files().map(move |path| (plugin, path))) {
             let font = plugin.kind == PluginKind::SoundFont;
             // (A file that several pads or channels play is read, and reported, once.)
             if if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) } || !tried.insert((path, font)) {
@@ -633,7 +638,19 @@ impl Session {
     /// played, or not at the output's rate, whether its file was read now or was in the bank
     /// already. A file is reported once.
     pub(crate) fn load_impulses(&mut self, plugins: &[Plugin]) -> Vec<String> {
-        let mut problems = self.load_samples();
+        let problems = self.load_samples();
+        self.check_impulses(plugins, problems)
+    }
+
+    /// [`Session::load_impulses`] for an effect just added, reading its own files alone: the rest of
+    /// the project's missing files are neither tried again nor reported.
+    pub(crate) fn load_added(&mut self, plugin: &Plugin) -> Vec<String> {
+        let problems = self.load_files(std::iter::once(plugin));
+        self.check_impulses(std::slice::from_ref(plugin), problems)
+    }
+
+    /// `problems`, with the warnings for the impulse responses of `plugins` that cannot be played.
+    fn check_impulses(&mut self, plugins: &[Plugin], mut problems: Vec<String>) -> Vec<String> {
         let rate = self.with_renderer(|r| r.sample_rate()) as u32;
         for path in plugins.iter().filter(|p| p.kind == PluginKind::Convolution).flat_map(Plugin::files) {
             let told = format!("{path}: ");
