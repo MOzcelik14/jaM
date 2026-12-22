@@ -129,11 +129,15 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
         if let Some((_, at)) = stood.iter().find(|(moved, _)| *moved == target) {
             window = window.current_pos(*at);
         }
+        if app.plugin_raise == Some(target) {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window_id(target)));
+        }
         window.show(ctx, |ui| editor(app, ui, &project, place, plugin));
         if !open || app.escaped(ctx, window_id(target)) {
             app.plugin_windows.retain(|w| *w != target);
         }
     }
+    app.plugin_raise = None;
 }
 
 /// The egui id of a plugin's editor window.
@@ -1164,6 +1168,27 @@ mod tests {
         assert_eq!(current(&rig), 1.0);
         rig.run("edit.undo", json!({}));
         assert_eq!(current(&rig), 0.0);
+    }
+
+    #[test]
+    fn a_channel_click_brings_its_open_editor_back_in_front_of_the_floating_rack() {
+        use crate::rig::Rig;
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("channel.add", &json!({"kind": "triple-osc"})).unwrap();
+        session.execute("view.layout", &json!({"tiled": false})).unwrap();
+        session.execute("view.arrange", &json!({})).unwrap();
+        let mut rig = Rig::windows(session, 1.0 / 60.0, |app| app);
+        let id = rig.app().session.project.channels[0].id;
+        let editor = window_id(PluginTarget::Channel(id));
+        let front = |rig: &Rig| rig.h.ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Middle).last().map(|l| l.id));
+        rig.click("rack.0.name");
+        assert_eq!((rig.app().plugin_windows.as_slice(), front(&rig)), ([PluginTarget::Channel(id)].as_slice(), Some(editor)));
+        // A press on the rack brings the rack in front of the editor, which stays open behind it.
+        rig.click("panel.channelRack.titlebar");
+        assert!(rig.app().plugin_windows.len() == 1 && front(&rig) != Some(editor));
+        // The channel clicked again: its editor comes back in front.
+        rig.click("rack.0.name");
+        assert_eq!((rig.app().plugin_windows.as_slice(), front(&rig)), ([PluginTarget::Channel(id)].as_slice(), Some(editor)));
     }
 
     #[test]

@@ -1585,6 +1585,14 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
         if smf.tempos.iter().any(|t| !(f64::from(TEMPO_RANGE.0)..=f64::from(TEMPO_RANGE.1)).contains(&t.bpm)) {
             r.warn(format!("a tempo outside {} to {} BPM was brought into that range", TEMPO_RANGE.0, TEMPO_RANGE.1));
         }
+        // Of tempos at the same tick the file plays the last.
+        map.dedup_by(|later, earlier| {
+            let same = later.0 == earlier.0;
+            if same {
+                *earlier = *later;
+            }
+            same
+        });
         if map.first().is_none_or(|(tick, _)| *tick > 0) {
             map.insert(0, (0, 120.0));
         }
@@ -1791,17 +1799,9 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- export ----
 
-/// The tempo at song position `pos`, as playback has it: the stored one unless a tempo clip plays there.
+/// The exact tempo at song position `pos`: the stored one unless a tempo clip plays there.
 pub fn tempo_at(project: &Project, pos: f64) -> f64 {
     f64::from(loopcraft_audio::tempo_at(project, pos))
-}
-
-/// The tempo automation clips that play, each with its curve.
-fn tempo_clips(project: &Project) -> impl Iterator<Item = (&Clip, &AutomationClip)> {
-    project.clips.iter().filter(|c| plays(project, c)).filter_map(|clip| {
-        let ClipSource::Automation { index } = clip.source else { return None };
-        Some((clip, project.automation.get(index).filter(|auto| auto.target == Target::Tempo)?))
-    })
 }
 
 fn plays(project: &Project, clip: &Clip) -> bool {
@@ -1811,33 +1811,37 @@ fn plays(project: &Project, clip: &Clip) -> bool {
 /// The tempo map of the song: the tempo wherever a tempo clip starts, ends or has a point, and
 /// along a curve that bends every [`TEMPO_GRID`] ticks, thinned to the changes of more than
 /// [`TEMPO_TOLERANCE`]. A pattern has the one stored tempo.
-fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
-    let mut ticks = vec![0u32];
-    for (clip, auto) in tempo_clips(project).filter(|_| song) {
-        let (start, end) = (clip.start, clip.end().min(MAX_TICK));
-        ticks.extend([start, end]);
-        ticks.extend(clip.automation_tail_start(project).filter(|tick| *tick < end));
-        ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
-        let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if a.mode != CurveMode::Hold && a.value != b.value));
-        if bends {
-            let step = TEMPO_GRID.max(end.saturating_sub(start) / MAX_TEMPO_READINGS);
-            ticks.extend((start..end).step_by(step as usize));
+fn tempo_map(project: &Project, song: bool) -> Result<Vec<midi::Tempo>> {
+    let initial = if song { loopcraft_audio::tempo_after(project, 0.0) } else { project.tempo };
+    let mut map = vec![midi::Tempo { tick: 0, bpm: f64::from(initial) }];
+    if song {
+        let mut last_tick = 0;
+        for run in loopcraft_audio::tempo_runs(project, 0.0, f64::from(MAX_TICK) + 1.0) {
+            let grid = run.placement.and_then(|(clip, auto)| {
+                let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if !a.mode.held() && !a.mode.stepped() && a.value != b.value));
+                bends.then_some((TEMPO_GRID.max(clip.len / MAX_TEMPO_READINGS), usize::MAX))
+            });
+            for (at, _) in run.intervals(grid) {
+                let tick = (at.ceil() as u32).min(MAX_TICK);
+                if tick == last_tick {
+                    continue;
+                }
+                last_tick = tick;
+                let bpm = f64::from(loopcraft_audio::tempo_after(project, f64::from(tick)));
+                if map.last().is_none_or(|last| (last.bpm - bpm).abs() > TEMPO_TOLERANCE) {
+                    if map.len() >= midi::MAX_META {
+                        return Err(Error::BadParam(format!("MIDI export exceeds the limit of {} tempo changes", midi::MAX_META)));
+                    }
+                    map.push(midi::Tempo { tick, bpm });
+                }
+            }
         }
     }
-    ticks.sort_unstable();
-    ticks.dedup();
-    let mut map: Vec<midi::Tempo> = Vec::new();
-    for tick in ticks {
-        let bpm = if song { tempo_at(project, f64::from(tick)) } else { f64::from(project.tempo) };
-        if map.last().is_none_or(|last| (last.bpm - bpm).abs() > TEMPO_TOLERANCE) {
-            map.push(midi::Tempo { tick, bpm });
-        }
-    }
-    map
+    Ok(map)
 }
 
 /// The file of the song (or of pattern `pattern`, or of its channel `only`): see the module documentation for what is in it.
-fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, single: bool, expand: bool, r: &mut Report) -> midi::Smf {
+fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, single: bool, expand: bool, r: &mut Report) -> Result<midi::Smf> {
     // (pattern, first tick taken, one past the last tick taken, shift into song time, clip)
     let mut spans: Vec<(usize, u32, u32, i64, Option<&Clip>)> = if song {
         let clips = project.clips.iter().filter(|c| plays(project, c));
@@ -1867,7 +1871,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     let midi_channels: Vec<u8> =
         project.channels.iter().enumerate().map(|(i, ch)| if score && is_drums(ch.plugin.kind) { 0 } else { midi_channel(project, i) }).collect();
     let mut notes: Vec<Vec<midi::Note>> = vec![Vec::new(); project.channels.len()];
-    let tempos = tempo_map(project, song);
+    let tempos = tempo_map(project, song)?;
     // Spend the delay in milliseconds across the tempo changes the file will actually play.
     // Only changes between the swung note and its delayed onset need to be visited.
     let delayed = |mut tick: f64, mut ms: f64| {
@@ -1904,8 +1908,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                     delayed(shift as f64 + swung, f64::from(live.settings.offset())) - shift as f64
                 } else if expand {
                     // The channel's time shift is in milliseconds: so many ticks at the tempo there.
-                    let tempo = if song { tempo_at(project, (shift + i64::from(n.start)) as f64) } else { f64::from(project.tempo) };
-                    channel::start(live, n.start, swing, tempo * f64::from(PPQ) / 60_000.0)
+                    let tempo = if song { loopcraft_audio::tempo_after(project, (shift + i64::from(n.start)) as f64) } else { project.tempo };
+                    channel::start(live, n.start, swing, f64::from(tempo) * f64::from(PPQ) / 60_000.0)
                 } else {
                     f64::from(n.start)
                 };
@@ -2029,7 +2033,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
         bars.sections().take(if song { usize::MAX } else { 1 }).map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
     let markers =
         project.markers.iter().filter(|m| song && m.kind != MarkerKind::Signature).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
-    midi::Smf { format: u16::from(!single), ppq: PPQ as u16, tempos, time_signatures: time_signatures.collect(), markers, tracks, ..midi::Smf::default() }
+    Ok(midi::Smf { format: u16::from(!single), ppq: PPQ as u16, tempos, time_signatures: time_signatures.collect(), markers, tracks, ..midi::Smf::default() })
 }
 
 /// A note-off ends the oldest note of its key on its MIDI channel. For a written score,
@@ -2101,7 +2105,7 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut r = Report::default();
     let expand = flag(p, "expand").unwrap_or(false);
-    let mut smf = file_of(project, s.pattern, song, only, single, expand, &mut r);
+    let mut smf = file_of(project, s.pattern, song, only, single, expand, &mut r)?;
     let mut used = BTreeSet::new();
     if smf.tracks.iter().filter_map(|t| t.notes.first()).any(|n| n.channel != midi::DRUMS && !used.insert(n.channel)) {
         r.warn("some exported instruments share a melodic MIDI channel".into());

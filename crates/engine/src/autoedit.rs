@@ -508,15 +508,19 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
             for (i, (pt, from)) in span.iter_mut().zip(old.iter().rev()).enumerate() {
                 // A point shapes the stretch after it: turned around, that is the stretch that ended at it,
                 // bent the other way. The last point's stretch leaves the span and stays as it was.
-                let (shape, turn) =
-                    old.len().checked_sub(i + 2).and_then(|before| old.get(before)).map_or((old.last().unwrap_or(from), 1.0), |shape| (shape, -1.0));
-                *pt = AutoPoint {
-                    tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK),
-                    value: from.value,
-                    tension: turn * shape.tension,
-                    mode: shape.mode,
-                    steps: shape.steps,
-                };
+                let shape = old
+                    .len()
+                    .checked_sub(i + 2)
+                    .and_then(|before| old.get(before))
+                    .map_or_else(|| *old.last().unwrap_or(from), |shape| AutoPoint { mode: shape.mode.mirrored(), tension: -shape.tension, ..*shape });
+                *pt = AutoPoint { tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK), value: from.value, exact: from.exact, ..shape };
+            }
+            for jump in span.chunk_by_mut(|a, b| a.tick == b.tick) {
+                if let [first, rest @ .., last] = jump {
+                    // The former last point is now first. A second flip restores the default ownership.
+                    first.exact |= !last.exact && !rest.iter().any(|pt| pt.exact);
+                    last.exact = false;
+                }
             }
         }
         other => return Err(Error::BadParam(format!("'axis' is vertical or horizontal, not '{other}'"))),
@@ -817,7 +821,7 @@ mod tests {
         // No editor is open: the clip has to be named.
         assert!(s.execute("automation.shape", &json!({"index": 0, "tension": 0.5})).is_err());
         run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "tension": 0.5, "mode": "stairs", "steps": 8}));
-        let shaped = AutoPoint { tick: 0, value: 0.0, tension: 0.5, mode: CurveMode::Stairs, steps: 8 };
+        let shaped = AutoPoint { tick: 0, value: 0.0, tension: 0.5, mode: CurveMode::Stairs, steps: 8, ..AutoPoint::default() };
         assert_eq!(s.project.automation[0].points[0], shaped);
         // A moved point keeps its shape; numbers are brought into range.
         run(&mut s, "automation.point", json!({"automation": 0, "index": 0, "tick": 0, "value": 0.25}));
@@ -1579,6 +1583,80 @@ mod tests {
         for tick in (0..=400).step_by(20) {
             let (was, is) = (before.curve_at(f64::from(tick)).unwrap(), after.curve_at(f64::from(400 - tick)).unwrap());
             assert!(close(was, is), "{tick}: {was} {is}");
+        }
+    }
+
+    #[test]
+    fn a_flipped_curve_plays_every_shape_backwards() {
+        // Each tick of the turned curve plays what the curve played at the mirrored tick, steps included.
+        for mode in CurveMode::ALL {
+            for (tension, steps) in [(0.0, 4), (0.6, 3), (-0.8, 7), (0.0, 64)] {
+                let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.9], [200, 0.5], [203, 0.2], [600, 0.7]]));
+                let shape = json!({"automation": 0, "indexes": [0, 1, 2, 3], "mode": mode, "tension": tension, "steps": steps});
+                run(&mut s, "automation.shape", shape);
+                let before = s.project.automation[0].clone();
+                run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+                let after = s.project.automation[0].clone();
+                for eighth in 0..=4800 {
+                    let tick = f64::from(eighth) / 8.0;
+                    let (was, is) = (before.curve_at(600.0 - tick).unwrap(), after.curve_at(tick).unwrap());
+                    assert!(close(was, is), "{mode:?} {tension} {steps} at {tick}: {was} {is}");
+                }
+                // Turned back, it plays as it did.
+                run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+                let back = &s.project.automation[0];
+                assert_eq!(before.points, back.points);
+                assert!((0..=600).all(|tick| close(before.curve_at(f64::from(tick)).unwrap(), back.curve_at(f64::from(tick)).unwrap())), "{mode:?}");
+            }
+        }
+
+        // A reversed Hold keeps the selected points and jumps immediately after its start.
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.9], [200, 0.5]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.edit", json!({"automation": 0, "select": [0, 1, 2]}));
+        assert_eq!(run(&mut s, "automation.flip", json!({"axis": "horizontal"})), json!({"points": 3}));
+        assert_eq!(points(&s), [(0, 0.5), (100, 0.9), (200, 0.1)]);
+        assert_eq!(s.view.automation.selected, [0, 1, 2]);
+        let after = &s.project.automation[0];
+        assert_eq!(after.curve_at(100.0), Some(0.9));
+        assert_eq!(after.curve_at(100.5), Some(0.1));
+
+        // A stair boundary can fall between ticks. Check both sides and the boundary itself.
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [10, 0.9]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "stairs", "steps": 4}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        for tick in [2.4999, 2.5, 2.5001] {
+            assert_eq!(s.project.automation[0].curve_at(tick), before.curve_at(10.0 - tick));
+        }
+    }
+
+    #[test]
+    fn reversed_hold_preserves_a_coincident_jump() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.3], [100, 0.9], [200, 0.5]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        for tick in [99.5, 100.0, 100.5] {
+            assert!(close(s.project.automation[0].curve_at(tick).unwrap(), before.curve_at(200.0 - tick).unwrap()), "{tick}");
+        }
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        assert_eq!(s.project.automation[0], before);
+    }
+
+    #[test]
+    fn a_flipped_curve_keeps_dense_pulses_compact() {
+        let points: Vec<_> = (0..=128).map(|i| [256 * i, i % 2]).collect();
+        let mut s = curve(json!({"type": "tempo"}), json!(points));
+        run(&mut s, "automation.shape", json!({"automation": 0, "mode": "pulse", "steps": 64}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        let after = &s.project.automation[0];
+        assert_eq!(after.points.len(), 129);
+        for edge in (0..=32768).step_by(2) {
+            for tick in [-0.001, 0.0, 0.001].map(|offset| f64::from(edge) + offset) {
+                assert_eq!(after.curve_at(tick), before.curve_at(32768.0 - tick), "{tick}");
+            }
         }
     }
 

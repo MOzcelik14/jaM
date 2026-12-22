@@ -15,7 +15,9 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), **BPM**, which shows the
   [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
   [arrangements](#arrangements), then the snap box: **Main** (the default) follows the toolbar's
-  snap, or pick a grid of the playlist's own for clips, which leaves the piano roll's as it is. In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
+  snap, or pick a grid of the playlist's own for clips, which leaves the piano roll's as it is. The
+  grid draws its lines, and **Line** follows the zoom: beats as the playlist opens, steps and parts
+  of steps zoomed in, bars and runs of bars zoomed out. In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it (<kbd>Space</kbd> from the keyboard); the draw and paint tools then place it.
   Double-click a pattern, here or as a clip in the playlist, to open it for editing
@@ -25,6 +27,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   them all. A pattern with melodic notes, or with steps past the 64th that the rack's rows can't
   reach, opens in the piano roll on the first channel that has such notes. With
   **Options ▸ General settings ▸ Always open piano roll** on, every pattern opens in the piano roll.
+  A pattern clip opens the piano roll at the pattern's first bar; with **Piano roll at clicked bar**
+  on, it opens at the bar of the pattern under the pointer, counting what the clip trims off its start.
   <kbd>Ctrl</kbd>+click patterns to pick several, or <kbd>Shift</kbd>+click to pick every one from
   the selected pattern to the one you click; a plain click picks one again. Right-click a pattern
   and choose **Transpose…** to move every note of the picked patterns (or of that pattern alone,
@@ -76,7 +80,8 @@ With any tool:
 - <kbd>Ctrl</kbd>+<kbd>E</kbd> splits the selected clips at the playhead; <kbd>Ctrl</kbd>+<kbd>F</kbd>
   crossfades the selected audio clips (see [Crossfades](#crossfades)). Both work while the pointer is
   over the playlist and clips are selected.
-- <kbd>Shift</kbd>+<kbd>Q</kbd> quantizes the selected clips: each start moves to the nearest line of
+- **Quantize clips** defaults to <kbd>Shift</kbd>+<kbd>Q</kbd>. Change it under **Options ▸ Keyboard shortcuts**.
+  Each selected clip start moves to the nearest line of
   the playlist's snap on its own, so with Step snap clips at ticks 22 and 50 land at 24 and 48.
   Lengths, offsets and tracks stay; with snap set to (none) nothing moves. It works with the pointer
   over the playlist or while the playlist's grid has the keyboard.
@@ -97,7 +102,7 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 |---|---|
 | Mute, Duplicate | |
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
-| Quantize start times | Moves the start of the clip, or of each selected clip, to the nearest snap line (<kbd>Shift</kbd>+<kbd>Q</kbd>) |
+| Quantize start times | Moves the start of the clip, or of each selected clip, to the nearest snap line (default shortcut <kbd>Shift</kbd>+<kbd>Q</kbd>) |
 | Split selected at the playhead | Cuts every selected clip the playhead lies inside (<kbd>Ctrl</kbd>+<kbd>E</kbd>) |
 | Make unique | Gives a pattern clip its own copy of the pattern, or an audio clip its own sampler channel. Both samplers use the original WAV, so you can retune one placement independently. Unfreeze a frozen track first. |
 | Replace with full pattern | Choose another pattern. This clip stays in place and plays the replacement from its beginning for its full length. |
@@ -138,6 +143,8 @@ done. If you move, change or delete one of them in the meantime, the playlist is
 the audio is kept in the folder: the notice says so. Undo brings the clips back; the WAV stays on
 disk.
 
+A frozen track's clips are not consolidated: unfreeze the track first.
+
 The command `playlist.consolidate` also takes a `track` with a `start` and an `end` instead of
 clips; `effects` and `tail` are the dialog's two settings.
 
@@ -174,7 +181,7 @@ Chopping and stripping silence are each one undo step, and need a clip that play
 |---|---|
 | White square at each top corner | Drag along the clip to set the fade in and the fade out. <kbd>Alt</kbd>+drag up bends the fade to equal power, down to an S-curve, back level to a straight line |
 | Orange square in the middle | The clip's gain: drag down for quieter, up for louder. The level shows over the handle and in the clip's name; a line across the clip shows a gain that is not 0 dB. Double-click for 0 dB |
-| The clip's end, with <kbd>Shift</kbd> | Stretches the clip: it plays what it played, slower or faster, at the same pitch. Without <kbd>Shift</kbd> the end uncovers more of the sample, as for any clip |
+| Either edge of the clip, with <kbd>Shift</kbd> (or **STR** enabled) | Stretches the clip from the dragged edge, keeping the opposite edge fixed. By default pitch is preserved; enable **Resample** on the clip to link pitch and speed. Without <kbd>Shift</kbd> (and **STR** off) the edge trims or uncovers the sample, as for any clip |
 | Inside the clip, with <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | Slides what the clip plays under it, without moving the clip. It stops where the sample starts and ends |
 
 The fade and gain handles sit in the upper half of the clip: take hold of an edge below them.
@@ -196,10 +203,14 @@ in of the second to the length of the overlap. The two fades show as an X over t
 
 - A clip's **stretch** makes it longer or shorter at the same pitch. The stretched audio is made in
   the background the first time; until it is ready the clip plays unstretched. The quality is the
-  sampler's **Stretch quality** (Tonal or Rhythmic).
-- Shift-dragging the end or choosing **Fit to bars** keeps the part of the sample you hear,
-  including on a transposed clip. When the fit lands at a stretch of 1 on a transposed clip,
-  **Keep length** turns on so the pitch doesn't change the fitted length.
+  sampler's **Stretch quality** (Tonal or Rhythmic). Turn on **Resample** to link pitch and speed
+  alongside any **Transpose** and **Fine** tuning: with no separate tuning it plays the sample
+  directly without time-stretching, and with Transpose or Fine set it combines the tape-speed pitch
+  shift with that tuning while preserving the stretched length.
+- Shift-dragging either edge (or dragging either edge with **STR** on) or choosing **Fit to bars**
+  keeps the part of the sample you hear, including on a transposed clip. When the fit lands at a
+  stretch of 1 on a transposed clip, **Keep length** turns on so the pitch doesn't change the fitted
+  length.
 - A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
   plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
   repitch without changing the length at a stretch of 1, switch on **Keep length** in Pitch and

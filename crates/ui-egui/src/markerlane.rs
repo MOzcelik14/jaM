@@ -179,4 +179,32 @@ mod tests {
         rig.key("Enter");
         assert_eq!(rig.app().transport.tick, f64::from(2 * BAR));
     }
+
+    #[test]
+    fn a_focused_marker_keeps_ctrl_enter_with_the_pointer_over_the_piano_roll() {
+        const BAR: u32 = 384;
+        let mut session = loopcraft_engine::Session::default();
+        session.view.layout = loopcraft_engine::views::Layout::Windows;
+        (session.view.playlist, session.view.piano_roll, session.view.channel_rack) = (true, true, false);
+        session.view.floating.piano_roll = true;
+        session.view.frames.piano_roll.rect = Some([20.0, 450.0, 900.0, 400.0]);
+        let mut rig = Rig::windows(session, 1.0 / 60.0, |app| app);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 0, "len": 8 * BAR}));
+        for (bar, name) in [(0, "Intro"), (2, "Verse"), (6, "Outro")] {
+            rig.run("marker.add", json!({"tick": bar * BAR, "name": name}));
+        }
+        // Notes selected in the roll, so the ruler fit would change its range if it took the key.
+        rig.run("note.add", json!({"start": 24, "len": 120, "key": 60}));
+        rig.h.state_mut().piano.selected = vec![0];
+        rig.frames(3);
+        let body = rig.h.ctx.read_response(egui::Id::unique("piano.body")).map(|r| r.interact_rect);
+        let Some(body) = body else { panic!("the piano roll is not on screen") };
+        assert!(rig.has("playlist.marker1") && !body.contains(rig.rect("playlist.marker1").center()));
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("playlist.marker1")));
+        rig.h.event(egui::Event::PointerMoved(body.center()));
+        rig.frames(3);
+        rig.send("ui.key", json!({"key": "Enter", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.time, Some((2 * BAR, 6 * BAR)));
+        assert_eq!(rig.app().session.view.piano.range, None);
+    }
 }

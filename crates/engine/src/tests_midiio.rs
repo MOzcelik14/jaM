@@ -89,6 +89,77 @@ fn sound(s: &Session) {
 }
 
 #[test]
+fn reversed_hold_exports_the_tempo_inside_the_stretch() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [12, 170.0 / 512.0]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 12}));
+    run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    run(&mut s, "note.add", json!({"channel": 0, "start": 0, "key": 60}));
+    run(&mut s, "channel.settings", json!({"channel": 0, "offset": 50}));
+    run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 1, "start": 0, "len": 24}));
+    let dir = folder("reversed-hold");
+    let path = dir.join("hold.mid");
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song", "expand": true}));
+    let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!((smf.tempos[0].tick, smf.tempos[0].bpm), (0, 60.0));
+    assert_eq!(smf.tempos[1].tick, 12);
+    assert_eq!(smf.tracks.iter().flat_map(|t| t.notes.iter().map(|n| n.start)).collect::<Vec<_>>(), [5]);
+    assert!((loopcraft_audio::song_secs(&s.project, 12.0) - 0.125).abs() < 1e-9);
+}
+
+#[test]
+fn reversed_pulse_exports_each_tempo_change() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [24, 170.0 / 512.0]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "pulse", "steps": 2}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 24}));
+    run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    let path = folder("reversed-pulse").join("pulse.mid");
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
+    let tempos: Vec<_> = smf.tempos.iter().filter(|t| t.tick < 24).collect();
+    assert_eq!(tempos.iter().map(|t| t.tick).collect::<Vec<_>>(), [0, 6, 12, 18]);
+    for (tempo, bpm) in tempos.iter().zip([180.0, 60.0, 180.0, 60.0]) {
+        assert!((tempo.bpm - bpm).abs() < 0.001);
+    }
+}
+
+#[test]
+fn oversized_tempo_export_preserves_the_destination() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0], [128, 1]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "pulse", "steps": 64}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 128}));
+    let p = Arc::make_mut(&mut s.project);
+    let placed = p.clips.last().unwrap().clone();
+    for i in 1..=midi::MAX_META / 64 {
+        p.clips.push(Clip { start: i as u32 * 128, ..placed.clone() });
+    }
+    let path = folder("tempo-limit").join("existing.mid");
+    std::fs::write(&path, b"existing").unwrap();
+    let err = s.execute("file.exportMidi", &json!({"path": path, "what": "song"})).unwrap_err();
+    assert!(err.to_string().contains("tempo changes"), "{err}");
+    assert_eq!(std::fs::read(path).unwrap(), b"existing");
+}
+
+#[test]
+fn exported_pulse_follows_playback_at_every_midi_tick() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [25, 170.0 / 512.0]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "pulse", "steps": 4, "tension": 0.4}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 25}));
+    run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    let path = folder("pulse-tension").join("pulse.mid");
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
+    for tick in 0..=25 {
+        let bpm = smf.tempos.iter().rev().find(|t| t.tick <= tick).unwrap().bpm;
+        assert!((bpm - f64::from(loopcraft_audio::tempo_after(&s.project, f64::from(tick)))).abs() < 0.001, "tick {tick}");
+    }
+}
+
+#[test]
 fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() {
     let dir = folder("song");
     let path = saved(&dir, "My Song.mid", &song());
@@ -1123,6 +1194,12 @@ fn notes_are_cut_into_patterns_by_bars_or_markers_and_placed_where_asked() {
     assert_eq!(s.project.tempo, 150.0, "told not to, the project keeps its tempo");
     run(&mut s, "file.importMidi", json!({"path": timed}));
     assert_eq!(s.project.tempo, 90.0, "an appended file brings its tempo");
+    // Of two tempos at the same tick the file plays the later: that is its one tempo, with no clip.
+    let twice = Smf { tempos: vec![Tempo { tick: 0, bpm: 100.0 }, Tempo { tick: 0, bpm: 140.0 }], markers: Vec::new(), ..file.clone() };
+    let mut new = Session::default();
+    let out = run(&mut new, "file.importMidi", json!({"path": saved(&dir, "twice.mid", &twice), "mode": "newProject"}));
+    let p = &new.project;
+    assert_eq!((p.tempo, tempo_at(p, 0.0), &out["tempo_changes"], p.automation.len()), (140.0, 140.0, &json!(0), 0), "{out}");
     s.edit().tempo = 150.0;
 
     // A file without markers, and one that would be cut into more patterns than are made: one pattern.
@@ -2003,7 +2080,7 @@ fn tempo_step((before, after): (f32, f32), end: u32, (start, len): (u32, u32), d
 }
 
 fn one_hit(p: &Project, tick: u32) {
-    let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
+    let smf = file_of(p, 0, true, None, false, true, &mut Report::default()).unwrap();
     let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
     assert_eq!(starts, [tick]);
 }
@@ -2021,7 +2098,7 @@ fn one_block(p: &Project, bank: &Arc<loopcraft_audio::SampleBank>, from: f64) ->
 #[test]
 fn a_delayed_hit_keeps_its_milliseconds_across_a_tempo_change_in_the_file() {
     let (p, bank) = tempo_step((120.0, 240.0), 384, (380, 4), 100.0, false);
-    let smf = file_of(&p, 0, true, None, false, true, &mut Report::default());
+    let smf = file_of(&p, 0, true, None, false, true, &mut Report::default()).unwrap();
     assert!(smf.tempos.iter().any(|t| t.tick == 384 && (t.bpm - 240.0).abs() < 1e-3));
     let seconds = clock(&smf);
     let at = seconds(smf.tracks[0].notes[0].start);
@@ -2037,7 +2114,7 @@ fn a_delayed_hit_keeps_its_milliseconds_across_a_tempo_change_in_the_file() {
 fn a_delay_inside_a_clip_fires_once_across_a_tempo_step_in_either_direction() {
     for (before, after) in [(240.0, 120.0), (120.0, 240.0)] {
         let (p, bank) = tempo_step((before, after), 388, (370, 12), 60.0, true);
-        let smf = file_of(&p, 0, true, None, false, true, &mut Report::default());
+        let smf = file_of(&p, 0, true, None, false, true, &mut Report::default()).unwrap();
         let seconds = clock(&smf);
         let at = seconds(smf.tracks[0].notes[0].start);
         assert!((at - seconds(370) - 0.060).abs() < 0.003);
@@ -2136,7 +2213,7 @@ fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     let pattern = ClipSource::Pattern { index: 0 };
     p.clips = vec![clip(0, 0, 384, pattern.clone()), clip(0, 384, 384, pattern.clone())];
     let notes = |p: &Project, expand| {
-        let smf = file_of(p, 0, true, None, false, expand, &mut Report::default());
+        let smf = file_of(p, 0, true, None, false, expand, &mut Report::default()).unwrap();
         smf.tracks.iter().flat_map(|t| t.notes.iter().map(|n| (n.start, n.len))).collect::<Vec<_>>()
     };
     assert_eq!(notes(&p, false), [(372, 12), (756, 12)]);

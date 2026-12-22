@@ -499,6 +499,15 @@ pub(crate) fn path_of(p: &Value) -> Result<&str> {
 
 fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
+    // A package opens as File ▸ Open zipped loop package does: untitled, so not a recent project.
+    // A project saved under a `.zip` name is JSON: only a file that starts as a zip is a package.
+    let mut magic = [0; 2];
+    let zipped = std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && std::fs::File::open(path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic)).is_ok()
+        && magic == *b"PK";
+    if zipped {
+        return crate::package::open_zip(s, p, crate::package::MAX_PACKAGE_BYTES);
+    }
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
     let warnings = s.replace_project(project, Some(path.to_string()));
@@ -1263,7 +1272,12 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    file_open(s, &json!({"path": path}))
+    let click = s.saved_metronome();
+    let out = file_open(s, &json!({"path": path}))?;
+    if let Some(click) = click {
+        s.rebind_metronome(click);
+    }
+    Ok(out)
 }
 
 // ---- more pattern commands ----

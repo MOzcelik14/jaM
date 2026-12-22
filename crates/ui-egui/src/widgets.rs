@@ -217,7 +217,12 @@ pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 /// registers it as `id`, and tells the keyboard of it.
 pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
-    app.focus.entry(entry, label, focus::Menu::Sub);
+    // In a scroll area it is read, and brought into sight, as an item is ([`menu_item`]).
+    let scrolled = ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
+    app.focus.entry_at(entry, label, focus::Menu::Sub, if scrolled { ui.clip_rect().min } else { entry.rect.min });
+    if entry.gained_focus() {
+        entry.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
     tell_submenu(app, ui, entry);
 }
 

@@ -84,11 +84,15 @@ pub struct Tools {
     pub exit: bool,
 }
 
+/// The narrowest cell of the playlist's Line grid, in points: a beat at the usual zoom, an eighth one too.
+pub const PLAYLIST_LINE_PX: f32 = 7.0;
+
 /// What edits in the playlist and the piano roll snap to (the toolbar's Snap display).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Snap {
-    /// Each editor's own grid: steps in the piano roll, beats in the playlist.
+    /// Each editor's own grid, which follows its zoom (see [`Snap::line`]): steps in the piano
+    /// roll and beats in the playlist at their usual zoom, finer zoomed in, coarser zoomed out.
     #[default]
     Auto,
     SixthStep,
@@ -143,6 +147,21 @@ impl Snap {
             Snap::Bar => bar.max(1),
             Snap::None => 1,
         }
+    }
+
+    /// An editor's adaptive grid at a zoom (what [`Snap::Auto`] snaps to): the finest of quarter
+    /// steps, half steps, steps, beats, bars and runs of 2, 4, 8… bars whose cells are at least
+    /// `min_px` wide at `px_per_tick`, where `beat` and `bar` are the signature's in force.
+    pub fn line(px_per_tick: f32, min_px: f32, beat: u32, bar: u32) -> u32 {
+        let step = loopcraft_project::STEP;
+        let wide = |cell: &u32| *cell as f32 * px_per_tick >= min_px;
+        let bars = |k: u32| bar.max(1).saturating_mul(1 << k);
+        [step / 4, step / 2, step, beat.max(1)].into_iter().filter(wide).min().or_else(|| (0..16).map(bars).find(wide)).unwrap_or(bars(15))
+    }
+
+    /// The playlist's adaptive grid ([`PLAYLIST_LINE_PX`]) at `zoom` points a tick in a signature section.
+    pub fn playlist_line(zoom: f32, s: &loopcraft_project::Section) -> u32 {
+        Snap::line(zoom, PLAYLIST_LINE_PX, s.beat, s.len)
     }
 
     pub fn next(self) -> Self {
@@ -599,5 +618,20 @@ mod tests {
         for expected in [Snap::SixthStep, Snap::QuarterStep, Snap::ThirdStep, Snap::HalfStep, Snap::SixthBeat, Snap::QuarterBeat, Snap::ThirdBeat] {
             assert!(seen.contains(&expected), "missing {expected:?} in toolbar cycle");
         }
+    }
+
+    #[test]
+    fn the_line_grid_subdivides_zoomed_in_and_thins_out_zoomed_out() {
+        let step = loopcraft_project::STEP;
+        let line = |ppt: f32| Snap::line(ppt, 20.0, 96, 384);
+        // The cell is the finest one at least 20 points wide.
+        assert_eq!([line(8.0), line(1.0), line(0.5), line(0.1), line(0.05), line(0.01)], [step / 4, step, 96, 384, 768, 3072]);
+        assert_eq!(line(2.0), step / 2);
+        // In 6/8 a beat is an eighth, and a bar six of them.
+        assert_eq!([Snap::line(0.3, 14.0, 48, 288), Snap::line(0.04, 14.0, 48, 288)], [48, 576]);
+        // Never zero, and no zoom is so far out that it runs past the last run of bars.
+        assert_eq!([Snap::line(0.0, 20.0, 0, 0), Snap::line(f32::NAN, 20.0, 96, 384)], [1 << 15, 384 << 15]);
+        // Line snaps to it; the other settings keep their own cells whatever the zoom.
+        assert_eq!([Snap::Auto.cell(line(0.1), 96, 384), Snap::Step.cell(line(0.1), 96, 384)], [384, step]);
     }
 }
