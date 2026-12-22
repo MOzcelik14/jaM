@@ -2066,7 +2066,6 @@ impl LoopcraftApp {
     fn keyboards(&mut self, ctx: &egui::Context) {
         self.forget_said();
         let capturing = settings::capture(self, ctx);
-        self.piano.fit_range_pressed = !capturing && self.session.view.piano_roll && piano::fit_range_pressed(self, ctx);
         if !capturing {
             self.shortcuts(ctx);
             focus::keys(self, ctx);
@@ -2173,7 +2172,12 @@ impl LoopcraftApp {
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
-        self.playlist.take_quantize(ctx, self.settings.capture.is_some());
+        self.spare_ids.extend(self.last_widgets.drain(..).map(|(id, _)| id));
+        std::mem::swap(&mut self.last_widgets, &mut self.widgets);
+        let capturing = self.settings.capture.is_some();
+        // Over the roll, its ruler shortcut takes precedence over the focused Playlist grid.
+        self.piano.fit_range_pressed = !capturing && self.session.view.piano_roll && piano::fit_range_pressed(self, ctx);
+        self.playlist.take_quantize(ctx, capturing);
         self.focus.begin(ctx);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {
@@ -2184,8 +2188,6 @@ impl LoopcraftApp {
             theme::install(ctx);
             self.styled = true;
         }
-        self.spare_ids.extend(self.last_widgets.drain(..).map(|(id, _)| id));
-        std::mem::swap(&mut self.last_widgets, &mut self.widgets);
         self.last_clipped.clear();
         std::mem::swap(&mut self.last_clipped, &mut self.clipped);
         self.piano_visible_offset = self.piano_visible_offset(ctx);

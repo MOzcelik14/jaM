@@ -4017,6 +4017,35 @@ mod tests {
     }
 
     #[test]
+    fn ruler_fit_and_playlist_quantize_follow_the_pointer_on_a_shared_shortcut() {
+        use crate::rig::Rig;
+        let mut session = loopcraft_engine::Session::default();
+        session.view.layout = loopcraft_engine::views::Layout::Windows;
+        (session.view.playlist, session.view.piano_roll, session.view.channel_rack) = (true, true, false);
+        session.view.floating.piano_roll = true;
+        session.view.frames.piano_roll.rect = Some([20.0, 450.0, 900.0, 400.0]);
+        let mut rig = Rig::windows(session, 1.0 / 60.0, |app| app);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 22}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("note.add", json!({"start": 24, "len": 120, "key": 80}));
+        rig.run("options.shortcut", json!({"command": TIME_OF_NOTES, "shortcut": "Shift+Q"}));
+        rig.h.state_mut().piano.selected = vec![0];
+        rig.h.state_mut().playlist.selected = vec![0];
+        let grid = egui::Id::unique("playlist.grid");
+        rig.h.ctx.memory_mut(|m| m.request_focus(grid));
+        let piano = rig.rect("piano.note0").center();
+        let playlist = rig.rect("playlist.grid").left_top() + vec2(8.0, 8.0);
+        for (point, start) in [(piano, 22), (playlist, 24)] {
+            rig.h.event(egui::Event::PointerMoved(point));
+            rig.frames(3);
+            assert!(rig.h.ctx.memory(|m| m.has_focus(grid)));
+            rig.send("ui.key", json!({"key": "Q", "shift": true}));
+            assert_eq!(rig.app().session.view.piano.range, Some((24, 144)));
+            assert_eq!(rig.app().session.project.clips[0].start, start);
+        }
+    }
+
+    #[test]
     fn duplicate_repeats_the_notes_at_the_width_of_the_ruler_selection() {
         let mut h = harness();
         for start in [480, 528] {
