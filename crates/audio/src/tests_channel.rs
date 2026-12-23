@@ -192,6 +192,44 @@ fn a_layer_that_cannot_play_the_note_keeps_no_room_from_the_others() {
 }
 
 #[test]
+fn echoes_pitched_past_the_last_key_keep_no_room_from_the_other_layers() {
+    // Eight layers after the first with as many echoes as there are, each an octave pair higher:
+    // of the 17 a strike could be, only the note and two echoes land on a key (60, 84, 108; 64,
+    // 88, 112). The 26 events each key makes fit, so the parent and first layer play both keys.
+    let mut channels: Vec<Channel> =
+        (1..=10).map(|id| Channel { id, ..channel(if id > 2 { &[("echoes", 16.0), ("echo_pitch", 24.0)] } else { &[] }) }).collect();
+    channels[0].settings.layer = (2..=10).collect();
+    let notes = [at(0, 1, 60), at(0, 1, 64)];
+    let starts = |events: &[(usize, u8)], key: u8| [0, 1].map(|ch| events.contains(&(ch, key)));
+    // Written, from the start of the note and from a tick into it (a clip sliced through it).
+    for into in [0.0, 1.0] {
+        let (mut chord, mut out) = (Vec::with_capacity(16), Vec::with_capacity(MAX_EVENTS));
+        for n in &notes {
+            out.clear();
+            channel::written(
+                &channels,
+                0,
+                (notes.iter(), n),
+                into,
+                &mut chord,
+                |m| Tone::of(m.key),
+                |index, instrument, chord, len, room| {
+                    channel::own_within(instrument, index, &note(n.key, len), chord, len, &mut out, room);
+                },
+            );
+            let played: Vec<_> = out.iter().map(|e| (e.channel, e.key)).collect();
+            assert_eq!(played.len(), 26, "into {into}, key {}: {played:?}", n.key);
+            assert_eq!(starts(&played, n.key), [true, true], "into {into}: the parent or first layer lost {}", n.key);
+        }
+    }
+    // Played live.
+    for key in [60, 64] {
+        let live: Vec<_> = expanded(&channels, &note(key, 24.0), &[]).iter().map(|e| (e.channel, e.key)).collect();
+        assert_eq!((live.len(), starts(&live, key)), (26, [true, true]), "live {key}: {live:?}");
+    }
+}
+
+#[test]
 fn a_notes_chord_is_looked_up_among_the_notes_that_start_with_it() {
     let notes = vec![at(4, 1, 67), at(0, 1, 60), at(4, 1, 64), at(2, 1, 62), at(4, 2, 60)];
     let p = project(vec![(tone(&[]), notes.clone())]);

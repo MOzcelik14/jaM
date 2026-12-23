@@ -130,9 +130,9 @@ pub fn cuts(channels: &[Channel], by: usize, of: usize) -> bool {
 /// shifts of the note written on it; empty for the note alone) and echoed as the channel's settings say, and the same again on every channel layered
 /// under it. Nothing is allocated while `out` has room for [`MAX_EVENTS`].
 pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone], out: &mut Vec<Event>) {
-    let mut room = Room::of(channels, channel, |ch| in_range(ch, note.key));
+    let mut room = Room::of(channels, channel, note.key, |ch| in_range(ch, note.key));
     layers(channels, channel, |index, ch| {
-        let room = room.next(ch, in_range(ch, note.key));
+        let room = room.next(ch, note.key, in_range(ch, note.key));
         own_within(ch, index, note, chord, note.len * f64::from(ch.settings.gate()), out, room);
     });
 }
@@ -140,33 +140,42 @@ pub fn expand(channels: &[Channel], channel: usize, note: &Played, chord: &[Tone
 /// How the [`MAX_EVENTS`] a note can become are shared by the instruments it reaches: each leaves
 /// room for the first strike (the note and its echoes) of every instrument after it that plays
 /// the note (`plays`), so one that arpeggiates or echoes past the limit cannot keep the others
-/// from playing it at all, and one that stays silent keeps no room from them.
+/// from playing it at all, and one that stays silent keeps no room from them. Only the echoes
+/// that land on a key are kept room for: an echo pitched past the last key plays nothing.
 struct Room {
     /// The events kept for the instruments not yet visited.
     kept: usize,
 }
 
 impl Room {
-    fn of(channels: &[Channel], channel: usize, plays: impl Fn(&Channel) -> bool) -> Room {
+    fn of(channels: &[Channel], channel: usize, key: u8, plays: impl Fn(&Channel) -> bool) -> Room {
         let mut kept = 0usize;
         layers(channels, channel, |_, ch| {
             if plays(ch) {
-                kept = kept.saturating_add(Room::strike(ch));
+                kept = kept.saturating_add(Room::strike(ch, key));
             }
         });
         Room { kept }
     }
 
-    /// The events a note's first strike becomes on `ch`.
-    fn strike(ch: &Channel) -> usize {
-        1 + usize::from(ch.settings.echoes())
+    /// The events the first strike of `key` becomes on `ch`: the note and each echo that lands on
+    /// a key, as [`own_within`] places them. An arpeggio's first step may be another key of the
+    /// chord, so on an instrument that arpeggiates every echo counts.
+    fn strike(ch: &Channel, key: u8) -> usize {
+        let s = &ch.settings;
+        let echoes = i32::from(s.echoes());
+        if s.arp() != 0 {
+            return 1 + echoes as usize;
+        }
+        let first = i32::from(key) + i32::from(s.coarse());
+        (0..=echoes).filter(|e| (0..128).contains(&(first + e * i32::from(s.echo_pitch())))).count()
     }
 
-    /// The most events the buffer may hold once `ch`, the next instrument, has played (`plays`
-    /// as [`Room::of`] had it).
-    fn next(&mut self, ch: &Channel, plays: bool) -> usize {
+    /// The most events the buffer may hold once `ch`, the next instrument, has played `key`
+    /// (`plays` as [`Room::of`] had it).
+    fn next(&mut self, ch: &Channel, key: u8, plays: bool) -> usize {
         if plays {
-            self.kept = self.kept.saturating_sub(Room::strike(ch));
+            self.kept = self.kept.saturating_sub(Room::strike(ch, key));
         }
         MAX_EVENTS.saturating_sub(self.kept)
     }
@@ -252,9 +261,9 @@ pub fn written<'a>(
             && left(ch, n, into) > 0.0
             && (ch.settings.arp() == 0 || held(notes.clone(), n.start, ch, into).next().is_some_and(|m| std::ptr::eq(m, n)))
     };
-    let mut room = Room::of(channels, channel, plays);
+    let mut room = Room::of(channels, channel, n.key, plays);
     layers(channels, channel, |index, instrument| {
-        let room = room.next(instrument, plays(instrument));
+        let room = room.next(instrument, n.key, plays(instrument));
         let s = &instrument.settings;
         let left = |m: &Note| left(instrument, m, into);
         let mut remaining = left(n);
