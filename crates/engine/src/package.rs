@@ -422,6 +422,13 @@ fn samplers(project: &mut Project) -> impl Iterator<Item = &mut String> {
     project.plugins_mut().flat_map(Plugin::files_mut)
 }
 
+/// Points at `target` each sample that named the member `name` in the packaged project. It goes by
+/// what the samples were, not what they are now: with a relative package path, a sample already
+/// pointed at its unpacked file can read like a later member's name.
+fn point<'a>(samples: impl Iterator<Item = &'a mut String>, packaged: &[String], name: &str, target: &str) {
+    samples.zip(packaged).filter(|(_, was)| *was == name).for_each(|(sample, _)| *sample = target.to_owned());
+}
+
 fn export_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
     let mut path = path_of(p)?.to_string();
     if Path::new(&path).extension().is_none() {
@@ -517,10 +524,10 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
     let mut unpack: Option<Unpack> = None;
     let mut unpacked = 0;
     let names: Vec<String> = archive.names().iter().filter(|name| name.starts_with(SAMPLES)).cloned().collect();
+    let packaged: Vec<String> = samplers(&mut project).map(|sample| sample.clone()).collect();
     let written = names.iter().try_for_each(|name| -> Result<()> {
         // Only unpack samples the project uses.
-        let mut users = samplers(&mut project).filter(|sample| **sample == *name).peekable();
-        if users.peek().is_none() {
+        if !packaged.contains(name) {
             return Ok(());
         }
         let data = archive.read(name).map_err(|e| io(&e))?.unwrap_or_default();
@@ -529,7 +536,7 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
             None => unpack.insert(Unpack::new(Path::new(path), stem).map_err(|e| io(&format_args!("cannot make a folder to unpack into: {e}")))?),
         };
         let target = into.write(name, &data).map_err(|e| io(&format_args!("cannot unpack {name}: {e}")))?;
-        users.for_each(|sample| *sample = target.to_string_lossy().into_owned());
+        point(samplers(&mut project), &packaged, name, &target.to_string_lossy());
         unpacked += 1;
         Ok(())
     });
@@ -825,6 +832,16 @@ mod tests {
             assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sample_is_pointed_at_by_what_it_named_in_the_package() {
+        // Unpacked beside a relative package, the first sample's new path is also a later member's name.
+        let packaged = ["samples/a.wav", "samples/song_unpacked/samples/a.wav"].map(String::from);
+        let mut samples = packaged.to_vec();
+        point(samples.iter_mut(), &packaged, "samples/a.wav", "samples/song_unpacked/samples/a.wav");
+        point(samples.iter_mut(), &packaged, "samples/song_unpacked/samples/a.wav", "samples/song_unpacked/samples/song_unpacked/samples/a.wav");
+        assert_eq!(samples, ["samples/song_unpacked/samples/a.wav", "samples/song_unpacked/samples/song_unpacked/samples/a.wav"]);
     }
 
     #[test]
