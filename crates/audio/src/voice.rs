@@ -19,6 +19,9 @@ use crate::{SampleBank, cutoff_hz, key_ratio};
 
 /// The furthest a glide bends a voice from its own key, in semitones.
 const MAX_BEND: f32 = 48.0;
+/// The furthest the channel's pitch moves a held note from the pitch it started at: from one end
+/// of the channel's range (48 semitones either way) to the other.
+const MAX_HELD_MOVE: f32 = 96.0;
 /// The furthest a portamento note starts from its own key ([`Voice::glide_in`]): from one end
 /// of the keyboard to the other, with the fine pitch of both notes. Its pitch stays on the keyboard.
 const MAX_GLIDE_IN: f32 = 130.0;
@@ -901,7 +904,7 @@ impl Voice {
         const SPREAD: [f32; 7] = [-0.11, -0.063, -0.02, 0.0, 0.02, 0.063, 0.11];
         if HeldPitch::of(ch.plugin.kind) == HeldPitch::Speeds {
             let moved = ch.pitch - self.started_pitch;
-            self.retune = if moved.is_finite() { key_ratio(moved.clamp(-MAX_BEND, MAX_BEND)) } else { 1.0 };
+            self.retune = if moved.is_finite() { key_ratio(moved.clamp(-MAX_HELD_MOVE, MAX_HELD_MOVE)) } else { 1.0 };
         }
         let heard = Heard::of(ch);
         if heard.is_some() && heard == self.heard {

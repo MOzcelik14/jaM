@@ -159,8 +159,11 @@ recorded: then they are part of the pass's step.
 
 ## Known limits
 
-- Instrument knobs, channel pitch and channel note settings under automation change from note to
-  note, not inside a held note.
+- Channel pitch under automation moves a held note of every built-in synth, once per audio block;
+  the sample players and the drum synths keep the pitch a note started at. Instrument knobs move
+  inside a held note only for the oscillator synths (Triple Osc, Bass Line, FM, SuperSaw and the
+  Wavetable's position, LFO and filter); other knobs and channel note settings change from note
+  to note.
 - Automation is read once per audio block.
 - An installed plugin is sent its automated parameters as each audio block starts, while the song
   plays, in the blocks it processes: switched off, or held by its editor, it is sent nothing. Where

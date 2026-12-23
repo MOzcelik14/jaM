@@ -617,6 +617,51 @@ fn a_key_struck_after_a_seek_starts_at_the_pitch_there() {
 }
 
 #[test]
+fn a_held_note_follows_its_channels_pitch_from_one_end_of_its_range_to_the_other() {
+    use super::voice::HeldPitch;
+    const RATE: f32 = 48000.0;
+    // Struck with the channel 26 semitones down, then taken 26 up: 52 semitones in all.
+    let held = |kind: PluginKind, key: u8, from: f32, to: f32| {
+        let mut p = Project::default();
+        let mut plugin = Plugin { sample: "kit".into(), samples: vec!["kit".into(); 16], ..Plugin::new(kind) };
+        if kind == PluginKind::ToneGen {
+            plugin.set(loopcraft_project::tone_gen::SIGNAL, 3.0);
+        }
+        let ch = p.add_channel(Channel { plugin, ..Channel::default() }).unwrap();
+        let target = Target::ChannelPitch { channel: p.channels[ch].id };
+        p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, from)], ..Default::default() }];
+        let source = ClipSource::Automation { index: 0 };
+        p.clips = vec![Clip { track: 0, start: 0, len: 16 * 384, offset: 0, source, muted: false, group: 0, audio: Default::default() }];
+        let mut r = Renderer::new(Arc::new(p.clone()), Arc::new(super::tests::kit()), RATE);
+        r.mode = PlayMode::Song;
+        r.play();
+        r.render(&mut vec![0.0f32; 2 * 500]);
+        r.note_on(ch, key, 1.0);
+        r.render(&mut vec![0.0f32; 2 * 500]);
+        p.automation[0].points = vec![loopcraft_project::AutoPoint::at(0, to)];
+        r.set_project(Arc::new(p));
+        let mut out = vec![0.0f32; 2 * 4000];
+        out.chunks_mut(2 * 250).for_each(|block| r.render(block));
+        out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>()
+    };
+    let pitch = |x: &[f32]| {
+        let matched = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>();
+        let lags = 24..800;
+        let best = lags.clone().map(matched).fold(0.0f32, f32::max);
+        lags.into_iter().find(|&lag| best > 1e-6 && matched(lag) >= 0.95 * best).map_or(0.0, |lag| RATE / lag as f32)
+    };
+    // (The curve's middle is the channel's own pitch; its ends are 48 semitones either way.)
+    let (down, up) = (0.5 - 26.0 / 96.0, 0.5 + 26.0 / 96.0);
+    // (The string of the Pluck, read many steps a frame this far above the key it was struck at,
+    // has no pitch this measure finds; the test below measures it up to two octaves.)
+    let speeds = |kind: &&PluginKind| kind.is_generator() && HeldPitch::of(**kind) == HeldPitch::Speeds && **kind != PluginKind::Pluck;
+    for &kind in PluginKind::ALL.iter().filter(speeds) {
+        let (struck, moved) = (pitch(&held(kind, 76, 0.5, 0.5)), pitch(&held(kind, 50, down, up)));
+        assert!(struck > 0.0 && (moved - struck).abs() <= 0.1 * struck, "{kind:?}: {moved} Hz, not {struck}");
+    }
+}
+
+#[test]
 fn every_built_in_instrument_takes_a_wheel_written_over_a_held_note_as_the_take_plays_it_back() {
     use super::voice::HeldPitch;
     // (Fine enough that a lag of whole frames tells an octave from a seventh.)
