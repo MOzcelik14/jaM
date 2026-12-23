@@ -8,7 +8,7 @@ use loopcraft_project::{
 };
 use serde_json::{Value, json};
 
-use crate::package::{EXPORT_PARAMS, Format, Split, export};
+use crate::package::{EXPORT_PARAMS, Format, Split, export, export_as_named};
 use crate::steps::{MANY, each, is_step};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, midiio, prefs, templates};
 
@@ -78,7 +78,7 @@ pub const CORE: &[Command] = &[
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
     cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
     cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save_as),
-    cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", EXPORT_PARAMS, |s, p| export(s, p, Format::Wav, Split::Single)),
+    cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", EXPORT_PARAMS, export_as_named),
     cmd("file.saveNewVersion", "Save new version", "File/Save new version", "Ctrl+Alt+S", "", file_save_new_version),
     no_history(cmd("file.revert", "Revert to saved", "File/Revert to saved", "", "", file_revert)),
     cmd("file.importMidi", "MIDI file…", "File/Import/MIDI file…", "", midiio::IMPORT_PARAMS, midiio::import_midi),

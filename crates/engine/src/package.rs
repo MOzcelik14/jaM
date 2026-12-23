@@ -18,7 +18,7 @@ use crate::jobs::{self, Part, RenderJob, Source};
 use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
-pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
+pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi; file.export goes by the extension of path without it), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), channels? (WAV: stereo|mono|left|right), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
      insert_fx? (false bypasses the effects of every insert but the master), \
@@ -51,6 +51,21 @@ pub enum Format {
     Ogg,
     /// The notes rather than the sound: of the options only `mode` applies.
     Midi,
+}
+
+impl Format {
+    /// The format whose extension the file name `path` ends in.
+    fn named_by(path: &str) -> Option<Self> {
+        let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        Some(match extension.as_str() {
+            "wav" => Format::Wav,
+            "flac" => Format::Flac,
+            "mp3" => Format::Mp3,
+            "ogg" => Format::Ogg,
+            "mid" | "midi" => Format::Midi,
+            _ => return None,
+        })
+    }
 }
 
 /// What of the project is exported.
@@ -310,6 +325,14 @@ pub(crate) fn check_length(s: &Session, secs: f64, rate: u32) -> Result<()> {
         secs / 60.0,
         limit / 60.0
     )))
+}
+
+/// `file.export`: without a `format`, a single file is what its extension says, and WAV when that
+/// says nothing. The path of a split export is a folder, so its name decides nothing.
+pub(crate) fn export_as_named(s: &mut Session, p: &Value) -> Result<Value> {
+    let single = choice(p, "split", Split::Single)? == Split::Single;
+    let format = Format::named_by(path_of(p)?).filter(|_| single).unwrap_or_default();
+    export(s, p, format, Split::Single)
 }
 
 /// Every export of sound or notes; `format` and `split` are what the command exports when its
@@ -949,6 +972,38 @@ mod tests {
 
     fn read(path: &str) -> AudioBuffer {
         loopcraft_audiofile::decode(std::fs::read(path).unwrap(), path.rsplit('.').next()).unwrap()
+    }
+
+    #[test]
+    fn a_file_exported_without_a_format_is_what_its_name_says() {
+        let (mut s, dir) = demo();
+        let options = json!({"mode": "pattern", "sample_rate": 32000, "tail_mode": "cut"});
+        let mut start_of = |name: &str, extra: Value| {
+            export(&mut s, "file.export", &dir.join(name), &[options.clone(), extra]);
+            std::fs::read(dir.join(name)).unwrap()[..4].to_vec()
+        };
+        let mp3 = start_of("named.mp3", json!({"format": "mp3"}));
+        assert_ne!(mp3, b"RIFF");
+        for (name, start) in [
+            ("a.wav", b"RIFF".as_slice()),
+            ("a.flac", b"fLaC"),
+            ("a.mp3", &mp3),
+            ("A.MP3", &mp3),
+            ("a.ogg", b"OggS"),
+            ("a.mid", b"MThd"),
+            ("a.midi", b"MThd"),
+            ("a.take2", b"RIFF"),
+            ("mp3", b"RIFF"),
+        ] {
+            assert_eq!(start_of(name, json!({})), start, "{name}");
+            assert_eq!(start_of(name, json!({"format": null, "split": null})), start, "{name}, with nulls");
+        }
+        assert_eq!(start_of("b.mp3", json!({"format": "wav"})), b"RIFF", "a format given wins over the name");
+        // A split export's path is a folder, whatever it is called.
+        let stems = export(&mut s, "file.export", &dir.join("stems.mp3"), &[options, json!({"split": "channels"})]);
+        let files = stems["files"].as_array().unwrap();
+        assert!(!files.is_empty() && files.iter().all(|f| f.as_str().unwrap().ends_with(".wav")), "{stems}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
