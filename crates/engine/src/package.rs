@@ -1007,6 +1007,19 @@ mod tests {
     }
 
     #[test]
+    fn a_midi_export_replaces_the_file_whole() {
+        let (mut s, dir) = demo();
+        let (path, kept) = (dir.join("song.mid"), dir.join("kept.mid"));
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::hard_link(&path, &kept).unwrap();
+        s.execute("file.export", &json!({"path": path})).unwrap();
+        // A new file took the name: a write that failed would have left the old one.
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old");
+        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"MThd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn invalid_midi_background_leaves_no_export() {
         let (mut s, dir) = demo();
         let path = dir.join("song.mid");
