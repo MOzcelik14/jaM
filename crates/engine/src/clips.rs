@@ -7,8 +7,10 @@
 use std::sync::Arc;
 
 use loopcraft_audio::ticks_to_secs;
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, CurveMode, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
+use loopcraft_dsp::{AudioBuffer, MAX_RATIO};
+use loopcraft_project::{
+    AudioProps, AutoPoint, AutomationClip, CLIP_STRETCH, Clip, ClipSource, CurveMode, FadeCurve, MAX_POINTS, MAX_TICK, PluginKind, STEP, Target, Tick, sampler,
+};
 use serde_json::{Value, json};
 
 use crate::arrange::{Sound, clip_at, clip_list, cut, named_clips, pieces, playhead};
@@ -116,7 +118,20 @@ impl Session {
                 // That copy is as long as the sample's beats at the song's tempo.
                 let (own, tempo) = (f64::from(p.get(sampler::TEMPO)), f64::from(self.project.tempo));
                 let time = if stretching && own > 0.0 && tempo > 0.0 { own / tempo } else { 1.0 };
-                (if semis.is_finite() { (semis / 12.0).exp2() } else { 1.0 }, if time.is_finite() { time } else { 1.0 })
+                let time = if time.is_finite() { time } else { 1.0 };
+                // A copy is made at most `MAX_RATIO` times as long (or short) before it is read at
+                // its pitch: one asked for more plays shorter (or longer) than its stretch says.
+                let pitch = if stretching { (f64::from(p.get(sampler::PITCH)) / 12.0).exp2() } else { 1.0 };
+                let (asked, pitch) = match clip.audio.stretched() && p.kind == PluginKind::Sampler {
+                    true => {
+                        (time * f64::from(clip.audio.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1)) * pitch * clip.audio.pitch(), pitch * clip.audio.pitch())
+                    }
+                    false => (time * pitch, pitch),
+                };
+                let made = asked.clamp(1.0 / MAX_RATIO, MAX_RATIO);
+                let time =
+                    if (stretching || clip.audio.stretched()) && asked.is_finite() && pitch.is_finite() && asked > 0.0 { time * made / asked } else { time };
+                (if semis.is_finite() { (semis / 12.0).exp2() } else { 1.0 }, time)
             }),
             _ => (1.0, 1.0),
         }
@@ -585,6 +600,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_clip_stretched_past_what_a_copy_can_be_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Made for 120 BPM, then four times as long again and two octaves up: 32 times its length
+        // at 4 times its pitch, where a copy is made at most 16 times as long. So it plays for
+        // 768 ticks (eight seconds at 60 BPM), not 1,536: backwards, four loud, four quiet, then silence.
+        let plugin = &mut s.edit().channels[i].plugin;
+        assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 120.0));
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 1536}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "stretch": 4.0, "transpose": 24}));
+        let whole: Vec<f32> = levels(&s, 16, second).into_iter().flatten().collect();
+        assert!(whole.len() == 16 && whole[1] > 0.2 && whole[5] > 0.01 && whole[5] < 0.05 && whole[9] < 0.001, "loud, quiet, silent: {whole:?}");
+        assert_eq!(s.sound(&s.project.clips[0]).heard, 768);
+        slices_keep_levels(&mut s, &[384, 768, 1152], 16, second);
+    }
+
+    #[test]
     fn a_reversed_clip_of_a_reversing_sampler_cut_in_two_plays_what_it_played() {
         let second = RATE as usize;
         let (mut s, i) = session(quiet_then_loud());
@@ -621,8 +653,9 @@ mod tests {
         // Loud, quiet, then silent, fading out over its last two seconds.
         run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 288}));
         run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "fade_out": 192, "curve_out": "linear"}));
-        // Cut before the fade begins, the sounding part fades as the clip did.
-        slices_keep_levels(&mut s, &[48], 12, second / 4);
+        // Cut before the fade begins, the sounding part fades as the clip did; cut where the sound
+        // ends or in the silence after it, the part before the cut keeps the fade where it was.
+        slices_keep_levels(&mut s, &[48, 192, 240], 12, second / 4);
         run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 48}));
         assert_eq!(s.project.clips.iter().map(Clip::end).max(), Some(288), "{:?}", shapes(&s));
         // Its fade, asked for again, ends at its own end.

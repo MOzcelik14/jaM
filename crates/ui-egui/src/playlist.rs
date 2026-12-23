@@ -190,7 +190,8 @@ impl LoopcraftApp {
         let result = self.exec(command, params)?;
         // New clips go to the end of the list, so the selected indexes still hold.
         self.playlist.held.keep(&self.session.project);
-        if let Some(made) = result["clips"].as_array() {
+        // (A slice names the parts it made, but leaves the selection where it was.)
+        if let Some(made) = result["clips"].as_array().filter(|_| command != "playlist.sliceClip") {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
         }
         Some(result)
@@ -2531,6 +2532,24 @@ mod tests {
         // Shift alone still drags a copy that shares the pattern.
         let (clips, patterns, ..) = send("ui.drag", drag);
         assert_eq!((clips.len(), patterns, &clips[2].source), (3, 1, &ClipSource::Pattern { index: 0 }));
+    }
+
+    #[test]
+    fn slicing_a_clip_keeps_the_clips_selected() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for track in [0, 1] {
+            rig.run("playlist.addClip", json!({"track": track, "start": 0}));
+        }
+        rig.click("playlist.tool.select");
+        rig.click("playlist.clip0");
+        assert_eq!(rig.app().playlist.selected, [0]);
+        // Ctrl-click slices the other clip: the selection stays on the first.
+        rig.send("ui.click", json!({"id": "playlist.clip1", "ctrl": true}));
+        assert_eq!(rig.app().session.project.clips.len(), 3, "the clip was not sliced");
+        assert_eq!(rig.app().playlist.selected, [0], "the slice took the selection");
+        // The command still answers with every part it made.
+        let made = rig.run("playlist.sliceClip", json!({"clip": 1, "tick": 96}));
+        assert_eq!(made["clips"].as_array().map(Vec::len), Some(1), "{made}");
     }
 
     #[test]

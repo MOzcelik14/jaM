@@ -1418,10 +1418,12 @@ mod tests {
             assert!(s.execute("playlist.clipProps", &bad).is_err(), "{bad}");
         }
 
-        // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the cut is inside.
+        // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the
+        // cut is inside. Played backwards, the short sample is silent long before the cut: the first
+        // half keeps the whole fade, which reaches silence past its end where the clip's did.
         s.execute("playlist.sliceClip", &json!({"clip": 0, "tick": 96})).unwrap();
         let halves = [s.project.clips[0].audio, s.project.clips[2].audio];
-        assert_eq!(halves.map(|a| (a.fade_in, a.fade_out, a.reversed)), [(48, 96, true), (0, 384, true)]);
+        assert_eq!(halves.map(|a| (a.fade_in, a.fade_out, a.fade_out_past, a.reversed)), [(48, 384, 288, true), (0, 384, 0, true)]);
         for _ in 0..3 {
             s.execute("edit.undo", &json!({})).unwrap();
         }

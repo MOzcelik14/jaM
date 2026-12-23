@@ -378,6 +378,20 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
     if end <= start {
         return None;
     }
+    // What a reversed part leaves off at its end is silence: its fade goes on past its end, to
+    // reach silence where the clip's did (none, if all of it lay in that silence).
+    let silent_after = clip.audio.reversed && end >= heard && end < clip.end();
+    let past = clip.audio.fade_out_past.saturating_add(clip.end().saturating_sub(end));
+    let (fade_out, fade_out_past) = if silent_after {
+        if past < clip.audio.fade_out { (clip.audio.fade_out, past) } else { (0, 0) }
+    } else {
+        // (A fade that reached silence past the clip's end, cut short, ends at the part's end.)
+        let fade_out = match clip.end().saturating_sub(end) {
+            0 => clip.audio.fade_out,
+            cut => clip.audio.fade_out.saturating_sub(cut.saturating_add(clip.audio.fade_out_past)),
+        };
+        (fade_out, if end < clip.end() { 0 } else { clip.audio.fade_out_past })
+    };
     let audio = AudioProps {
         automation_trimmed: if matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end()) {
             Some(true)
@@ -385,12 +399,8 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
             clip.audio.automation_trimmed
         },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
-        // (A fade that reached silence past the clip's end, cut short, ends at the part's end.)
-        fade_out: match clip.end().saturating_sub(end) {
-            0 => clip.audio.fade_out,
-            cut => clip.audio.fade_out.saturating_sub(cut.saturating_add(clip.audio.fade_out_past)),
-        },
-        fade_out_past: if end < clip.end() { 0 } else { clip.audio.fade_out_past },
+        fade_out,
+        fade_out_past,
         ..clip.audio
     };
     let skipped = start - clip.start;
