@@ -533,6 +533,7 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
         unpacked += 1;
         Ok(())
     });
+    let written = written.and_then(|()| unpack.as_ref().map_or(Ok(()), |into| into.check().map_err(|e| io(&e))));
     if let Err(e) = written {
         // Take back what this open made, so a failed open leaves nothing behind.
         let left = unpack.map(Unpack::take_back).unwrap_or_default();

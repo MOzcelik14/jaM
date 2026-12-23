@@ -19,6 +19,11 @@ const TRIES: u32 = 1000;
 /// this bounds the files it keeps open; a package LoopCraft exports has one (`samples`).
 const MAX_FOLDERS: usize = 256;
 
+/// The error for one folder more than [`MAX_FOLDERS`] below the open's own.
+fn too_many() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("the package's samples are in more than {MAX_FOLDERS} folders"))
+}
+
 /// The longest name of one file or folder most file systems take, in bytes (255 UTF-16 units on
 /// NTFS, 255 bytes on ext4, APFS and UFS).
 const NAME_MAX: usize = 255;
@@ -107,10 +112,6 @@ impl Unpack {
             // Which of the folders on the way this open made, by any case: only those may be gone into.
             let key = candidate.to_lowercase();
             let ours: Vec<bool> = key.match_indices('/').map(|(at, _)| self.used.get(&key[..at]) == Some(&true)).collect();
-            let folders = self.used.values().filter(|folder| **folder).count() + ours.iter().filter(|ours| !**ours).count();
-            if folders > MAX_FOLDERS {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the package's samples are in more than {MAX_FOLDERS} folders")));
-            }
             match self.made.file(&parts, &ours, data) {
                 // Taken on disk though not by this open's names: a file system that also folds
                 // names this does not (Unicode normalisation on macOS), or a folder on the way that
@@ -128,10 +129,7 @@ impl Unpack {
                         at += 1;
                     }
                     self.used.insert(key, false);
-                    let path = parts.iter().fold(self.folder.clone(), |path, part| path.join(part));
-                    // Written through the folders held open, so the path given back is checked.
-                    self.made.still_at(&path)?;
-                    return Ok(path);
+                    return Ok(parts.iter().fold(self.folder.clone(), |path, part| path.join(part)));
                 }
             }
         }
@@ -143,6 +141,13 @@ impl Unpack {
         let key = candidate.to_lowercase();
         let folders_free = key.match_indices('/').all(|(at, _)| self.used.get(&key[..at]).is_none_or(|folder| *folder));
         folders_free && !self.used.contains_key(&key)
+    }
+
+    /// Checks that every path [`write`](Self::write) gave back still names the file it wrote: on
+    /// Unix the files are written through the folders held open, so one moved meanwhile leaves a
+    /// path that names nothing, or something else.
+    pub(crate) fn check(&self) -> io::Result<()> {
+        self.made.check(&self.folder)
     }
 
     /// Takes away the files and folders this open made, newest first, and then its folder. Returns
@@ -161,6 +166,8 @@ mod imp {
     use std::path::{Path, PathBuf};
 
     use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, lstat, mkdirat, open, openat, statat, unlinkat};
+
+    use super::{MAX_FOLDERS, too_many};
 
     const FOLDER: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
@@ -233,6 +240,9 @@ mod imp {
                     at = known;
                     continue;
                 }
+                if self.folders.len() > MAX_FOLDERS {
+                    return Err(too_many());
+                }
                 let made = match mkdirat(&self.folders[at], *part, Mode::from_raw_mode(0o777)) {
                     Ok(()) => true,
                     // A folder this open made under another case of the name, or not this open's.
@@ -259,13 +269,14 @@ mod imp {
             std::fs::File::from(fd).write_all(data)
         }
 
-        /// Whether `path` still names the file written last: not if a folder on the way was moved.
-        pub(super) fn still_at(&self, path: &Path) -> io::Result<()> {
-            let Some(written) = self.entries.last() else { return Ok(()) };
-            match lstat(path) {
-                Ok(now) if same(&now, &written.stat) => Ok(()),
-                _ => Err(io::Error::other(format!("{} was moved while it was being unpacked", path.display()))),
+        pub(super) fn check(&self, folder: &Path) -> io::Result<()> {
+            for entry in self.entries.iter().filter(|entry| !entry.folder) {
+                let path = folder.join(&entry.shown);
+                if !lstat(&path).is_ok_and(|now| same(&now, &entry.stat)) {
+                    return Err(io::Error::other(format!("{} was moved while it was being unpacked", path.display())));
+                }
             }
+            Ok(())
         }
 
         pub(super) fn take_back(self, folder: &Path) -> Vec<String> {
@@ -296,6 +307,8 @@ mod imp {
     use std::fs::File;
     use std::io::{self, Write};
     use std::path::{Path, PathBuf};
+
+    use super::{MAX_FOLDERS, too_many};
 
     pub(super) struct Made {
         top: PathBuf,
@@ -347,6 +360,10 @@ mod imp {
             for (part, ours) in folders.iter().zip(ours.iter().chain(std::iter::repeat(&false))) {
                 path.push(part);
                 let at = self.top.join(&path);
+                // A folder made by this name is held already; any other would be held too.
+                if self.held.len() > MAX_FOLDERS && !self.entries.iter().any(|(made, folder)| *folder && *made == path) {
+                    return Err(too_many());
+                }
                 match std::fs::create_dir(&at) {
                     Ok(()) => {
                         self.entries.push((path.clone(), true));
@@ -363,8 +380,8 @@ mod imp {
             out.write_all(data)
         }
 
-        /// The folders this open made are held, so none on the way to `path` can have moved.
-        pub(super) fn still_at(&self, _path: &Path) -> io::Result<()> {
+        /// The folders this open made are held, so none on the way to a sample can have moved.
+        pub(super) fn check(&self, _folder: &Path) -> io::Result<()> {
             Ok(())
         }
 
@@ -476,6 +493,9 @@ mod tests {
         let error = unpack.write(&format!("samples/{MAX_FOLDERS}/x.wav"), b"x").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(!dir.join(format!("song_unpacked/samples/{MAX_FOLDERS}")).exists());
+        // Nor past it by a name that differs from a folder made only by case: where case counts, that is another folder.
+        let error = unpack.write("SAMPLES/x.wav", b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         // A folder already made still takes more samples.
         unpack.write("samples/1/y.wav", b"y").unwrap();
         drop(unpack);
@@ -484,13 +504,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_sample_written_after_its_folder_moved_is_an_error_not_a_path_that_is_gone() {
+    fn a_sample_whose_folder_moved_while_unpacking_fails_the_check() {
         let dir = temp("moved");
         let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
-        unpack.write("samples/a.wav", b"a").unwrap();
-        std::fs::rename(dir.join("song_unpacked"), dir.join("moved")).unwrap();
-        let error = unpack.write("samples/b.wav", b"b").unwrap_err();
-        assert!(error.to_string().contains("moved while it was being unpacked"), "{error}");
+        unpack.write("samples/a/x.wav", b"a").unwrap();
+        unpack.check().unwrap();
+        // A folder above a sample written earlier moves while a later one is written.
+        std::fs::rename(dir.join("song_unpacked/samples/a"), dir.join("song_unpacked/samples/moved")).unwrap();
+        unpack.write("samples/b/y.wav", b"b").unwrap();
+        let error = unpack.check().unwrap_err();
+        assert!(error.to_string().contains("x.wav was moved while it was being unpacked"), "{error}");
         drop(unpack);
         std::fs::remove_dir_all(dir).unwrap();
     }
