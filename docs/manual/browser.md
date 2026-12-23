@@ -23,6 +23,12 @@ Click a folder to open or close it.
   folder shows once the project has one.
 - A **history** entry: click to go back (or forward) to that step.
 - A **channel**: click to select it.
+- A **preset** (PLUGINS tab, shown as "Plugin: name"): click it, or right-click ▸ **Load into
+  selected channel** for an instrument's preset or **Load into selected mixer track** for an
+  effect's. An instrument's preset loads into the selected channel; an effect's into the first
+  effect of that plugin on the selected mixer track. When the selected channel holds another
+  instrument, or the track has no such effect, nothing changes and the status bar says why: a
+  preset only ever loads into its own plugin, even where another plugin has one of the same name.
 
 ## Your folders
 
@@ -38,7 +44,11 @@ folders and removes them. The browser shows audio files, SoundFonts and MIDI fil
   20,000-note limit or one-second limit on held notes affects playback. Hover over the hint bar
   to read the full warning.
 - Right-click it for **Preview**, **Load into selected channel**, **Add as new channel**,
-  **Add to favourites** and **Show in file manager**.
+  **Add to favourites** and **Show in file manager**. A file found by a search, a tag or in the
+  favourites also has **Open containing folder**: the search and the tags are cleared, its folder
+  opens in the tree with the file selected and in view, and the sounds beside it are a click away.
+  If a tagged or favourite file is more than eight folders below your nearest added folder, add its
+  containing folder with **Add a folder…** on the FILES tab and try again.
 - Right-click a folder to **Rescan** it, or to **Process…** its audio files: trim, mix to mono,
   convert or normalise every one into another folder ([audio editor](audio-editor.md#processing-a-folder)).
 
@@ -56,7 +66,9 @@ wherever they are. **Clear** shows everything again.
 
 The title bar's keys: the **options** arrow (which tab shows, and the rest of this list), the up
 arrow (**Collapse all**: every open folder closes) and **Back** (to the row selected before this
-one). With a file selected, a panel over the footer shows its title, date (in UTC), size and path;
+one). The options menu's **Reread all folders** reads every open folder again, so files and
+folders made or removed since show as they are now (a folder that has gone closes), and a search
+looks through your folders again. With a file selected, a panel over the footer shows its title, date (in UTC), size and path;
 the folder key in the footer shows it in your file manager.
 
 ## Search
