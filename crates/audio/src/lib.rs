@@ -507,6 +507,8 @@ pub struct RecordingMove {
     pub wrapped: bool,
     /// A wrap that came before a seek in the same move: where it left and landed.
     pub lap: Option<(f64, f64)>,
+    /// A seek that came before a wrap in the same move: where it left and landed.
+    pub seek: Option<(f64, f64)>,
 }
 
 pub struct Renderer {
@@ -1372,11 +1374,15 @@ impl Renderer {
             // Moved during the lead-in: the take begins where playback will.
             self.recording_start = Some(to);
         } else if self.playing && self.recording && from != to {
-            let movement = self.recording_move.get_or_insert(RecordingMove { from, to, wrapped, lap: None });
-            // A seek after a wrap keeps the wrap: the lap was played before the playhead moved on.
+            let movement = self.recording_move.get_or_insert(RecordingMove { from, to, wrapped, lap: None, seek: None });
             if movement.wrapped && !wrapped && movement.lap.is_none() {
+                // A seek after a wrap keeps the wrap: the lap was played before the playhead moved on.
                 movement.lap = Some((movement.from, movement.to));
                 movement.from = from;
+            } else if !movement.wrapped && wrapped && movement.lap.is_none() && movement.seek.is_none() {
+                // A wrap after a seek keeps the seek: the playhead landed there, then went round.
+                movement.seek = Some((movement.from, movement.to));
+                (movement.from, movement.wrapped) = (from, true);
             }
             movement.to = to;
             movement.wrapped &= wrapped;
