@@ -116,10 +116,12 @@ by case (`Kick.wav` and `kick.wav`) are one file name on Windows and macOS, so t
 unpacked with a number in front (`2_kick.wav`), and each sampler still plays its own. A numbered
 name that would pass 255 bytes (fewer characters when they are not plain ASCII) is shortened before its extension. A package whose samples are in more than 256 folders does not open. A sample whose full path
 would be longer than the system can open (4096 bytes on Linux, 1024 on macOS and FreeBSD) is not unpacked, and
-the open fails. If the open
-fails after some samples were unpacked, it takes them and its folder away again; anything that has
-since taken their place, or that was put into the folder meanwhile, is left, and the message names
-what was left and why.
+the open fails. On Linux, macOS and FreeBSD, opening a package with samples also needs leave to
+list the zip's folder, not only to write in it. If the open
+fails after some samples were unpacked, it takes them and its folder away again, as a last tidy-up
+rather than a guarantee: it removes only names it still finds as what it made, and leaves a folder
+that is not empty, but a file swapped in at that very moment may be removed in its place. What was
+left is named in the message, with why.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,
