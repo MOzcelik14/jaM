@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 /// How many names a sample, or the folder, may try before the open gives up.
 const TRIES: u32 = 1000;
 
+/// How many folders below its own one open may make. Each is held open until the open is done, so
+/// this bounds the files it keeps open; a package LoopCraft exports has one (`samples`).
+const MAX_FOLDERS: usize = 256;
+
 /// The longest name of one file or folder most file systems take, in bytes (255 UTF-16 units on
 /// NTFS, 255 bytes on ext4, APFS and UFS).
 const NAME_MAX: usize = 255;
@@ -103,6 +107,10 @@ impl Unpack {
             // Which of the folders on the way this open made, by any case: only those may be gone into.
             let key = candidate.to_lowercase();
             let ours: Vec<bool> = key.match_indices('/').map(|(at, _)| self.used.get(&key[..at]) == Some(&true)).collect();
+            let folders = self.used.values().filter(|folder| **folder).count() + ours.iter().filter(|ours| !**ours).count();
+            if folders > MAX_FOLDERS {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the package's samples are in more than {MAX_FOLDERS} folders")));
+            }
             match self.made.file(&parts, &ours, data) {
                 // Taken on disk though not by this open's names: a file system that also folds
                 // names this does not (Unicode normalisation on macOS), or a folder on the way that
@@ -120,7 +128,10 @@ impl Unpack {
                         at += 1;
                     }
                     self.used.insert(key, false);
-                    return Ok(parts.iter().fold(self.folder.clone(), |path, part| path.join(part)));
+                    let path = parts.iter().fold(self.folder.clone(), |path, part| path.join(part));
+                    // Written through the folders held open, so the path given back is checked.
+                    self.made.still_at(&path)?;
+                    return Ok(path);
                 }
             }
         }
@@ -149,7 +160,7 @@ mod imp {
     use std::os::fd::OwnedFd;
     use std::path::{Path, PathBuf};
 
-    use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, mkdirat, open, openat, statat, unlinkat};
+    use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, lstat, mkdirat, open, openat, statat, unlinkat};
 
     const FOLDER: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
 
@@ -248,6 +259,15 @@ mod imp {
             std::fs::File::from(fd).write_all(data)
         }
 
+        /// Whether `path` still names the file written last: not if a folder on the way was moved.
+        pub(super) fn still_at(&self, path: &Path) -> io::Result<()> {
+            let Some(written) = self.entries.last() else { return Ok(()) };
+            match lstat(path) {
+                Ok(now) if same(&now, &written.stat) => Ok(()),
+                _ => Err(io::Error::other(format!("{} was moved while it was being unpacked", path.display()))),
+            }
+        }
+
         pub(super) fn take_back(self, folder: &Path) -> Vec<String> {
             let mut left = Vec::new();
             let mut remove =
@@ -341,6 +361,11 @@ mod imp {
             let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(self.top.join(&path))?;
             self.entries.push((path, false));
             out.write_all(data)
+        }
+
+        /// The folders this open made are held, so none on the way to `path` can have moved.
+        pub(super) fn still_at(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
         }
 
         pub(super) fn take_back(mut self, folder: &Path) -> Vec<String> {
@@ -440,6 +465,36 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn samples_in_more_folders_than_the_limit_are_an_error() {
+        let dir = temp("folders");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        // `samples` is one of them.
+        for n in 1..MAX_FOLDERS {
+            unpack.write(&format!("samples/{n}/x.wav"), b"x").unwrap();
+        }
+        let error = unpack.write(&format!("samples/{MAX_FOLDERS}/x.wav"), b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!dir.join(format!("song_unpacked/samples/{MAX_FOLDERS}")).exists());
+        // A folder already made still takes more samples.
+        unpack.write("samples/1/y.wav", b"y").unwrap();
+        drop(unpack);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sample_written_after_its_folder_moved_is_an_error_not_a_path_that_is_gone() {
+        let dir = temp("moved");
+        let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
+        unpack.write("samples/a.wav", b"a").unwrap();
+        std::fs::rename(dir.join("song_unpacked"), dir.join("moved")).unwrap();
+        let error = unpack.write("samples/b.wav", b"b").unwrap_err();
+        assert!(error.to_string().contains("moved while it was being unpacked"), "{error}");
+        drop(unpack);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A sample whose whole path the system could not open again is not written.
     #[cfg(unix)]
     #[test]
@@ -461,11 +516,16 @@ mod tests {
         let dir = temp("bsd-path");
         let mut unpack = Unpack::new(&dir.join("song.zip"), "song").unwrap();
         let deep = format!("samples/{}x.wav", format!("{}/", "d".repeat(200)).repeat(8));
-        let written = unpack.write(&deep, b"x");
-        if cfg!(target_os = "linux") {
-            assert!(std::fs::read(written.unwrap()).is_ok());
-        } else {
-            assert_eq!(written.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let fits = unpack.folder().join(&deep).as_os_str().len() < PATH_MAX;
+        match unpack.write(&deep, b"x") {
+            Ok(path) => {
+                assert!(fits);
+                assert!(std::fs::read(path).is_ok());
+            }
+            Err(error) => {
+                assert!(!fits, "{error}");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            }
         }
         drop(unpack);
         std::fs::remove_dir_all(dir).unwrap();
