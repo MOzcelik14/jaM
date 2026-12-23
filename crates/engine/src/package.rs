@@ -539,12 +539,13 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
         let left = unpack.map(Unpack::take_back).unwrap_or_default();
         return Err(if left.is_empty() { e } else { Error::Io(format!("{e}; and not all it unpacked could be taken back: {}", left.join("; "))) });
     }
-    let folder = unpack.as_ref().map_or_else(|| Path::new(path).with_file_name(format!("{stem}_unpacked")), |into| into.folder().to_path_buf());
+    // Only a folder this open made: with no sample to unpack it makes none.
+    let folder = unpack.as_ref().map(|into| into.folder().to_string_lossy().into_owned());
     drop(archive);
     drop(bytes);
     // Save asks for a place: the package itself is not a project file to overwrite.
     let warnings = s.replace_project(project, None);
-    Ok(json!({"folder": folder.to_string_lossy(), "samples": unpacked, "warnings": warnings}))
+    Ok(json!({"folder": folder, "samples": unpacked, "warnings": warnings}))
 }
 
 #[cfg(test)]
@@ -824,6 +825,20 @@ mod tests {
             assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_package_with_no_sample_to_unpack_names_no_folder() {
+        let dir = temp("no-samples");
+        let mut s = Session::default();
+        run(&mut s, "file.exportZip", json!({"path": dir.join("song.zip").to_str().unwrap()}));
+        // A folder by the name an open would use, made by something else.
+        std::fs::create_dir(dir.join("song_unpacked")).unwrap();
+        let mut t = Session::default();
+        let opened = run(&mut t, "file.openZip", json!({"path": dir.join("song.zip").to_str().unwrap()}));
+        assert!(opened["folder"].is_null() && opened["samples"] == 0, "{opened}");
+        assert!(!dir.join("song_unpacked_2").exists(), "no folder is made");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
