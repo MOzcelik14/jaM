@@ -4,10 +4,12 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use craft::automation::control::{ControlChannel, ControlRequest};
 use craft::host::ScriptedFiles;
 use craft::ui::runtime::egui::access::AccessTree;
+use craft::ui::runtime::egui::repaint::NEXT_FRAME;
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Pos2, Rect, Vec2, ViewportId, vec2};
 use egui_kittest::Harness;
@@ -18,6 +20,12 @@ use crate::LoopcraftApp;
 
 /// The default workspace for a desktop test with no special size requirement.
 const TEST_DESK: Vec2 = vec2(1400.0, 900.0);
+
+/// The frames a control request has, for its input to play back and its effects to settle.
+const REQUEST_FRAMES: usize = 24;
+
+/// Quiet frames in a row before the rest of a wait is skipped.
+const IDLE_FRAMES: usize = 2;
 
 /// The preferences, the browser's library and the user's presets of a test are its own (never the
 /// real user's, never another test's), starting from the defaults. Every app made in a test asks
@@ -132,11 +140,33 @@ impl Rig {
         replies
     }
 
-    /// A control request, then the frames its pointer events take to play back. The reply, whole.
+    /// A control request, then its [`REQUEST_FRAMES`] frames, less the ones skipped while the app
+    /// waits. The reply, whole.
     pub fn request(&mut self, method: &str, params: Value) -> Value {
         let replies = self.post(method, params);
-        self.frames(24);
-        replies.try_recv().unwrap()
+        let (mut reply, mut idle, mut left) = (None, 0, REQUEST_FRAMES);
+        while left > 0 {
+            self.frames(1);
+            left -= 1;
+            reply = reply.or_else(|| replies.try_recv().ok());
+            let unasked = self.unasked_frames();
+            idle = if reply.is_some() && unasked > 0 { idle + 1 } else { 0 };
+            if idle == IDLE_FRAMES {
+                // The last frame always runs, at the time it would have.
+                let skipped = unasked.min(left.saturating_sub(1));
+                self.clock += f64::from(self.step) * skipped as f64;
+                left -= skipped;
+                idle = 0;
+            }
+        }
+        reply.expect("the reply comes within the request's frames")
+    }
+
+    /// The frames before the next one the app asked for: none while it asks for one at once.
+    fn unasked_frames(&self) -> usize {
+        let wait = self.h.output().viewport_output.get(&ViewportId::ROOT).map_or(Duration::ZERO, |window| window.repaint_delay);
+        // Less a nanosecond: a wait is rounded to one, and must not reach past the frame it ends on.
+        (wait.saturating_sub(NEXT_FRAME).as_secs_f64() / f64::from(self.step)) as usize
     }
 
     /// A control request that must succeed: its result.
