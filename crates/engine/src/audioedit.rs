@@ -284,6 +284,13 @@ pub struct State {
     pub batch: Option<Batch>,
 }
 
+impl State {
+    /// The editor open on another sample: its own selection, view and marks, the same settings.
+    fn on(&self, channel: Option<u32>, pad: usize) -> State {
+        State { channel, pad, selection: None, cursor: 0, zoom: 0.0, scroll: 0.0, envelope: Vec::new(), markers: Vec::new(), tempo: None, ..self.clone() }
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         State {
@@ -458,19 +465,21 @@ pub(crate) fn check(s: &mut Session) {
     }
 }
 
-/// Drops the edits and the gain envelope of a sample whose file is in `paths`: they were made to
-/// audio the file no longer holds (a package unpacked again where one was), and [`check`] sees the
-/// same path. The envelope is the editor's own, so it goes by the file the editor is open on.
+/// Starts the editor afresh on a sample whose file is in `paths`, as on another sample, and drops
+/// the edits of any of them: its edits, gain envelope, marks and selection were made on audio the
+/// file no longer holds (a package unpacked again where one was), and [`check`] sees the same path.
 pub(crate) fn forget_files(s: &mut Session, paths: &[String]) {
     let rewritten = |file: &str| paths.iter().any(|path| path == file);
     let editor = &s.view.audio_editor;
     let shown = s.project.channels.iter().find(|c| Some(c.id) == editor.channel).and_then(|c| file_of(&c.plugin, editor.pad));
-    if shown.is_some_and(rewritten) {
-        s.view.audio_editor.envelope.clear();
+    let shown = shown.is_some_and(rewritten);
+    if shown {
+        s.view.audio_editor = editor.on(editor.channel, editor.pad);
     }
-    if s.editing.work.as_ref().is_some_and(|w| rewritten(&w.file)) {
+    if shown || s.editing.work.as_ref().is_some_and(|w| rewritten(&w.file)) {
         s.editing.work = None;
         mirror(s);
+        s.with_renderer(|r| r.preview(None));
     }
 }
 
@@ -506,19 +515,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.project.channels.get(i).map(|c| c.id);
     let editor = &mut s.view.audio_editor;
     if (editor.channel, editor.pad) != (id, pad) {
-        // Another sample: its own selection, view and marks, the same settings.
-        *editor = State {
-            channel: id,
-            pad,
-            selection: None,
-            cursor: 0,
-            zoom: 0.0,
-            scroll: 0.0,
-            envelope: Vec::new(),
-            markers: Vec::new(),
-            tempo: None,
-            ..editor.clone()
-        };
+        *editor = editor.on(id, pad);
         s.editing.work = None;
         mirror(s);
     }
