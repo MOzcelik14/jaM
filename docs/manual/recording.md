@@ -25,8 +25,9 @@ recording was checked against a scripted clock; what needs a device was not.
 
   ![The Touch controller: a four by four grid of pads beside a two-octave piano keyboard](images/touch-controller.png)
 
-- **MIDI keyboards**: switch the port on under **Options ▸ MIDI settings**. Its notes play the
-  selected channel, and the keyboard plays like an instrument:
+- **MIDI keyboards**: when you plug in a keyboard while LoopCraft is running, choose **Enable** on
+  the notification that names it. You can also switch its port on under **Options ▸ MIDI settings**.
+  Its notes play the selected channel, and the keyboard plays like an instrument:
   - **Velocity**: beside each port, a curve for how hard its notes play. **Soft** makes light
     touches louder, **Hard** asks for a firmer strike, **Fixed** plays every note at one velocity;
     the percentage is how far the curve bends (or that one velocity). **Custom** follows points you
@@ -46,6 +47,14 @@ recording was checked against a scripted clock; what needs a device was not.
     bends the notes. Taking over, it lets go of the keys the pedal held and of the bend.
   - **Aftertouch**: channel and key pressure go to a plugin instrument (CLAP; key pressure only for
     VST3). The built-in instruments do not answer to it.
+  - **Rack preview**: pick a MIDI channel under **Rack preview** at the foot of the MIDI settings
+    (kept as `midi_rack_preview`, 1–16, in `options.get`; 0 is off). Keys on that channel play the
+    channel rack's channels in turn instead of the selected one: C4 (note 48) the first channel the
+    rack shows, C#4 the next and so on, each at the pitch its steps play, for as long as the key is
+    held (they sound only, and are not recorded). Handy for a kit spread over sampler channels. Keys on any other MIDI channel still play
+    the selected channel as usual; the [performance pads' channel](performance.md) comes first
+    while performance mode is on. Switching ports on or off, or **Rescan**, connects the ports anew
+    and ends the notes the rack preview holds.
 
 ## Step entry
 
@@ -61,14 +70,18 @@ A click on the piano roll's ruler places the cursor. Nothing has to be playing.
 
 1. Pattern mode, select the channel, arm **Record** (<kbd>Shift</kbd>+<kbd>R</kbd>), press Play (with
    **Record starts playback** on, arming Record plays).
-2. Play. The notes land in the looping pattern, on the grid.
+2. Play. The notes land in the looping pattern, on the grid. With **Record as steps** off, a note
+   that snaps to the pattern's end lands at the start of the next lap, or on the last grid position
+   if there is none (Loop record off, or you stop first). With it on, such a note always lands on
+   the first step of the next lap.
 3. Stop. The take is one undo step. **Tools ▸ Macros ▸ Cancel recording** throws the take away
    instead.
 
 ### Recording into the song
 
 In song mode the notes go into the selected pattern, and the pattern goes into the playlist where
-playback began, on the first free track. To choose the track, place an empty clip of the pattern
+playback began, on a free track (chosen as for an audio take: see
+[Recording audio](#recording-audio)). To choose the track, place an empty clip of the pattern
 there first: the take records into it and the clip grows to fit what you play, with no second clip.
 While **Record** is armed, playback can continue past the last clip. An End marker still sets the
 song boundary. Stop finishes held and sustained notes. If the song loops back before the take’s
@@ -90,7 +103,7 @@ Options that change how a take is made, all in the Options menu:
 
 | Option | What it does |
 |---|---|
-| Metronome (<kbd>Ctrl</kbd>+<kbd>M</kbd>) | A click on every beat while playing |
+| Metronome (<kbd>Ctrl</kbd>+<kbd>M</kbd>) | A click on every beat while playing, higher on the first beat of a bar. Right-click the toolbar metronome or open Settings ▸ General ▸ Metronome sound to choose Beep, Wood, Cowbell or Tick for playback and count-in |
 | Recording precount | Recording starts after a count-in of one to four bars (right-click the switch in the top bar to choose how many) |
 | Start on input | The song waits; the first note or sound starts it. With Record off, the first note starts playback and is not written |
 | Blend recorded notes | On: new notes join what the pattern holds. Off: the pass replaces what it plays over |
@@ -110,8 +123,9 @@ Options that change how a take is made, all in the Options menu:
    press Play. **Tools ▸ One-click audio recording** does all of that at once.
 3. Stop. The take is saved as a WAV file in a `recordings` folder beside the project (in the user
    data folder for a project never saved) and placed in the playlist where the song was, as an
-   audio clip with its own sampler channel: on the armed track, else on the first track with no
-   clips.
+   audio clip with its own sampler channel: on the armed track, else on the first unlocked track
+   that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no clips, else the first unlocked track that plays, else the
+   first unlocked track with no clips, else the first unlocked track.
 
 Audio is recorded into the playlist: in pattern mode the hint bar asks you to switch. With no input
 device the hint bar says so and nothing is recorded; **Tools ▸ Macros ▸ Cancel recording** throws a
@@ -129,9 +143,13 @@ take away without writing a file.
   with none, the loop region) is kept, placed at its start. Start the song before it to hear a
   run-up: that part is not kept.
 - **Takes:** with a loop region set and **Loop record** on, every time the song goes round the loop
-  makes a take of its own, all on the same track, grouped, and all muted but the last. A clip's
+  makes a take of its own, all on the same track, grouped, and all muted but the last. With no loop
+  region or loop marker, a song with an End marker goes round the whole song, and each pass through
+  it is a take the same way. A clip's
   menu then has **Use this take**, **Use next take**, **Use previous take** and **Delete other
-  takes**; the take that plays is drawn on top. With Loop record off only the first pass is kept.
+  takes**; the take that plays is drawn on top. With Loop record off, a loop region or loop marker
+  keeps only its first pass, while going round the whole song keeps the recording whole as one
+  clip, as does a song with no End marker, which plays on.
   A sliver of a pass after the last wrap (under a quarter of a second) is not kept; at most the
   last 32 passes are.
 
@@ -143,6 +161,12 @@ and the next. With **Mono files** on a single channel is kept as a mono file; of
 with it on both sides. An input that runs at another sample rate than the output is resampled to
 the output's rate when the take is kept (a windowed-sinc resampler: some 70 dB down in the stop
 band, flat to near the top of the band), so it plays at the right pitch.
+
+**Take format** picks what kept takes are written in: **16-bit integer**, **24-bit integer** (the
+default) or **32-bit float** (`record_bits` 16, 24 or 32 in `options.set`). It changes only the
+saved file, not the depth the device records at. Integer files clip at full scale; 32-bit float
+keeps the input's full range, peaks above full scale included, so it is the one to choose when in
+doubt. Either way a sample the driver delivers broken (not a number) becomes silence.
 
 ### Latency
 
@@ -208,10 +232,24 @@ forgets them.
 ## MIDI out and sync
 
 **Options ▸ MIDI settings** also picks an output port. **Options ▸ Enable MIDI output** sends the
-notes there, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
+notes there once per UI frame, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
 song position whenever you move the playhead. **Options ▸ Send MIDI time code** sends MIDI time
 code (25 frames a second unless `options.midiTimecode` is given 24 or 30), with a full frame on
 every locate. Both are timed on a thread of their own, so the clock leaves evenly spaced.
+
+**Program change**, in the same settings, switches the sound of the instrument on the output port:
+set its MIDI channel, the bank (**Bank MSB** and **Bank LSB**, controllers 0 and 32, each off
+until you set it) and the program, and turning any of them sends a program change at once, with
+the bank select first when it is set. Programs are counted from 1 there, as instruments print
+them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
+and `lsb?` 0–127), whether or not Enable MIDI output is on. Each change goes to the port selected
+when the command ran, in script order; one for another port goes there beside the selected port,
+which keeps its notes and sync. If a send to the other port fails, the status names the port
+and the rest of that patch is skipped. A failed script discards its pending changes. To send to
+hardware from MCP, start the desktop app with `--control <port>` and connect with
+`loopcraft-cli mcp --bridge <port>`. A headless session warns and queues nothing. The command
+warns if no port is selected or the host has yet to confirm that port opened. If you unplug a
+device after it opens, the warning may only appear after you rescan devices.
 
 **Options ▸ Follow external MIDI clock** lets another device lead: its start, continue, stop and
 song position move the transport, and its tempo, worked out from its clock, becomes the project's.

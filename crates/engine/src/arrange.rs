@@ -3,18 +3,21 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, Project, Tick, Track, TrackGroup, settle_groups};
+use loopcraft_project::{AudioProps, AutomationClip, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, PPQ, Project, Tick, Track, TrackGroup, settle_groups};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, notes_mut, num, rack_full, text, tick, toggle};
-use crate::steps::{MANY, each};
+use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, need_index, notes_mut, num, rack_full, text, tick, toggle};
+use crate::steps::{MANY, each, targets};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
 /// The playlist's time selection and tool, and what the zoom commands ask of the playlist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// Pattern indexes selected together in the picker. None follows the active placement pattern.
+    #[serde(skip)]
+    pub pattern_picks: Option<Vec<usize>>,
     /// The selected stretch of the song (start, end) in ticks: what the time commands work on.
     pub time: Option<(Tick, Tick)>,
     /// The stretch of the song a zoom command wants on screen, until the playlist takes it.
@@ -27,6 +30,8 @@ pub struct State {
     /// Step drawing: the pencil's drag through an automation clip's curve writes a point on each
     /// grid line it crosses (Shift: holds with jumps) instead of moving the clip.
     pub step_draw: bool,
+    /// Stretch mode: dragging either edge of an audio clip stretches it instead of trimming.
+    pub stretch_mode: bool,
     /// The playlist track that is armed for recording: audio takes go to it.
     /// shortcut: a place, not the track itself: inserting, deleting or moving a track above it
     /// leaves the light where it was. Follow the track if arming is ever kept with the project.
@@ -38,7 +43,7 @@ pub struct State {
 impl State {
     /// What is the user's and not the project's or a window's: it stays when those go.
     pub(crate) fn kept(&self) -> State {
-        State { tool: self.tool, tempo_lane: self.tempo_lane, step_draw: self.step_draw, snap: self.snap, ..State::default() }
+        State { tool: self.tool, tempo_lane: self.tempo_lane, step_draw: self.step_draw, stretch_mode: self.stretch_mode, snap: self.snap, ..State::default() }
     }
 }
 
@@ -82,7 +87,8 @@ fn relocate(then: &Project, now: &Project, source: &ClipSource) -> Option<ClipSo
 pub use loopcraft_project::MAX_TRACKS;
 const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 
-pub(crate) const SNAP_PARAMS: &str = "snap (auto|step|halfbeat|beat|bar|none, or null for Main)";
+pub(crate) const SNAP_PARAMS: &str =
+    "snap (auto|sixthstep|quarterstep|thirdstep|halfstep|step|sixthbeat|quarterbeat|thirdbeat|halfbeat|beat|bar|none, or null for Main)";
 
 pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Result<Value> {
     let snap = p.get("snap").ok_or_else(|| Error::BadParam(SNAP_PARAMS.into()))?;
@@ -96,7 +102,7 @@ pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Res
 
 pub const COMMANDS: &[Command] = &[
     cmd("playlist.snap", "Playlist snap", "", "", SNAP_PARAMS, |s, p| set_snap(&mut s.view.arrange.snap, p)),
-    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
+    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip, start? (defaults to its end), track? (defaults to its track)", duplicate_clip),
     cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
     cmd(
         "playlist.moveClips",
@@ -110,8 +116,8 @@ pub const COMMANDS: &[Command] = &[
         "playlist.quantizeClips",
         "Quantize clips",
         "",
-        "",
-        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track)",
+        "Shift+Q",
+        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track); zoom? (the playlist's points a tick, which Line's grid follows; else beats)",
         quantize_clips,
     ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes); alone? (only these, not the rest of their clip groups)", remove_clips),
@@ -123,8 +129,22 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes; the copies land the time selection's length later, else just after the group's span)",
         duplicate_clips,
     ),
-    cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
-    cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (it gets its own copy of its pattern, or of its audio channel)", make_unique),
+    cmd(
+        "playlist.muteClips",
+        "Mute clips",
+        "",
+        "",
+        "clips (indexes), muted? (toggles when omitted), alone? (only these, not the rest of their clip groups)",
+        mute_clips,
+    ),
+    cmd(
+        "playlist.makeUnique",
+        "Make clip unique",
+        "",
+        "",
+        "clip (it gets its own copy of its pattern, its audio channel or its automation curve)",
+        make_unique,
+    ),
     cmd(
         "playlist.duplicateUnique",
         "Duplicate clip as unique",
@@ -220,8 +240,8 @@ pub const COMMANDS: &[Command] = &[
         "Add time marker",
         "",
         "Alt+T",
-        "tick? (the playhead when omitted), name?, kind? (plain|loop|end|signature|jump|pause|stop|record|skip), to? (where a jump marker goes on, in ticks), \
-         numerator?, denominator?",
+        "tick? (the playhead when omitted), name? (a signature marker's is its signature, '7/8'), kind? (plain|loop|end|signature|jump|pause|stop|record|skip), \
+         to? (where a jump marker goes on, in ticks), numerator?, denominator?",
         marker_add,
     ),
     cmd(
@@ -244,6 +264,15 @@ pub const COMMANDS: &[Command] = &[
          song it is the project's own signature",
         marker_signature,
     ),
+    cmd(
+        "playlist.timeSignature",
+        "Time signature for the selection",
+        "",
+        "",
+        "start?, end? (ticks; the time selection when omitted), numerator (1–32), denominator? (1, 2, 4, 8, 16 or 32), or name ('7/8'): the selection, from \
+         and to its nearest bar lines, takes that signature. The preceding signature resumes at the end unless a change is already there.",
+        signature_time,
+    ),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
     cmd("marker.next", "Jump to next marker", "", "Alt+Right", "", |s, _| to_marker(s, &json!({"delta": 1}))),
     cmd("marker.prev", "Jump to previous marker", "", "Alt+Left", "", |s, _| to_marker(s, &json!({"delta": -1}))),
@@ -264,6 +293,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.sort", "Sort channels", "", "", "by (name: then by mixer track | insert: ties keep their order)", sort_channels),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
     cmd("channel.routeToFree", "Route to free mixer track", "", "", MANY, |s, p| each(s, p, false, route_to_free)),
+    cmd(
+        "channel.routeFrom",
+        "Route channels starting from mixer track",
+        "",
+        "",
+        "channel?, channels? (indexes; the rack's selection when neither is given), insert (the first channel's mixer track; the next ones take the tracks after it, one each)",
+        route_from,
+    ),
     cmd("options.project", "Project settings", "", "", "title? (or name), beats_per_bar? (1–32)", project_settings),
     cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
     cmd("view.undoHistory", "Undo history", "View/Undo history", "", "", |s, _| {
@@ -284,6 +321,14 @@ pub const COMMANDS: &[Command] = &[
         "open? (toggles when omitted): the pencil's drag through an automation clip writes a point on each grid line it crosses",
         |s, p| toggle(s, p, |v| &mut v.arrange.step_draw),
     ),
+    cmd(
+        "playlist.stretchMode",
+        "Stretch mode",
+        "",
+        "",
+        "open? (toggles when omitted): dragging either edge of an audio clip stretches it instead of trimming",
+        |s, p| toggle(s, p, |v| &mut v.arrange.stretch_mode),
+    ),
 ];
 
 pub(crate) fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
@@ -293,8 +338,14 @@ pub(crate) fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
 
 fn duplicate_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (_, clip) = clip_at(s, p)?;
+    let start = tick(p, "start").unwrap_or_else(|| clip.end()).min(MAX_TICK);
+    let track = index(p, "track", clip.track)?;
+    if track >= s.project.tracks.len() {
+        return Err(missing("track", track));
+    }
+    fits_track(&s.project, track, &clip.source)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { start: clip.end().min(MAX_TICK), group: 0, ..clip });
+    clips.push(Clip { start, track, group: 0, ..clip });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
@@ -304,28 +355,52 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if at <= clip.start || at >= clip.end() {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
-    // The part that starts at the cut, and every new part (a reversed clip cut in its sound can
-    // leave a silent one after it).
-    let made = cut(s, i, &[at]);
-    Ok(json!({"clip": made.first(), "clips": made}))
+    let automation = matches!(clip.source, ClipSource::Automation { .. });
+    let made = cut(s, &[i], &[at]);
+    // The part that starts at the cut (a reversed clip cut in its sound can leave a silent one after it).
+    let from_cut = made.iter().copied().find(|j| *j != i && s.project.clips.get(*j).is_some_and(|c| c.start == at));
+    // It lists every new part too (a reversed clip cut in its sound can make two).
+    let mut result = json!({"clip": from_cut.or(made.last().copied()), "clips": made.iter().filter(|j| **j != i).collect::<Vec<_>>()});
+    if automation {
+        result["splitAfter"] = json!([i]);
+    }
+    Ok(result)
 }
 
-/// Cuts clip `i` at each of the song ticks `cuts` (ascending) that lies inside it: the first part
-/// stays in the clip's place, the others join the end of the list, where they are returned.
-pub(crate) fn cut(s: &mut Session, i: usize, cuts: &[Tick]) -> Vec<usize> {
-    let Some(clip) = s.project.clips.get(i).cloned() else { return Vec::new() };
-    let sound = s.sound(&clip);
+/// Cut the selection at sorted song ticks and return its new indexes. Both halves
+/// of an automation clip keep its playback priority. Other tails go at the end.
+pub(crate) fn cut(s: &mut Session, list: &[usize], cuts: &[Tick]) -> Vec<usize> {
+    // What each reversed clip plays of its sample, as the parts need it.
+    let sounds: Vec<Option<Sound>> = list.iter().map(|i| s.project.clips.get(*i).map(|c| s.sound(c))).collect();
     let project = s.edit();
-    let inside = cuts.iter().copied().filter(|at| *at > clip.start && *at < clip.end());
-    let mut edges: Vec<Tick> = std::iter::once(clip.start).chain(inside).chain(std::iter::once(clip.end())).collect();
-    edges.dedup();
-    let mut parts = edges.windows(2).flat_map(|edge| pieces(&clip, sound, edge[0], edge[1]));
-    if let (Some(first), Some(head)) = (project.clips.get_mut(i), parts.next()) {
-        *first = head;
+    let mut selected = Vec::new();
+    let mut appended = Vec::new();
+    let mut clips = Vec::with_capacity(project.clips.len() + list.len());
+    for (i, clip) in project.clips.drain(..).enumerate() {
+        let Ok(k) = list.binary_search(&i) else {
+            clips.push(clip);
+            continue;
+        };
+        let sound = sounds.get(k).copied().flatten().unwrap_or_else(|| Sound::whole(&clip));
+        let start = clips.len();
+        let mut from = clip.start;
+        let inside = cuts.iter().copied().filter(|at| clip.start < *at && *at < clip.end());
+        for to in inside.chain([clip.end()]) {
+            for part in pieces(&clip, sound, from, to) {
+                if part.start == clip.start || matches!(clip.source, ClipSource::Automation { .. }) {
+                    clips.push(part);
+                } else {
+                    appended.push(part);
+                }
+            }
+            from = to;
+        }
+        selected.extend(start..clips.len());
     }
-    let made = project.clips.len();
-    project.clips.extend(parts);
-    (made..project.clips.len()).collect()
+    selected.extend(clips.len()..clips.len() + appended.len());
+    clips.extend(appended);
+    project.clips = clips;
+    selected
 }
 
 /// What a reversed audio clip plays of its sample ([`Session::sound`]), as [`pieces`] needs it.
@@ -397,12 +472,9 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
         };
         (fade_out, if end < clip.end() { 0 } else { clip.audio.fade_out_past })
     };
+    let sliced = matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end());
     let audio = AudioProps {
-        automation_trimmed: if matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end()) {
-            Some(true)
-        } else {
-            clip.audio.automation_trimmed
-        },
+        automation_trimmed: if sliced { Some(true) } else { clip.audio.automation_trimmed },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
         fade_out,
         fade_out_past,
@@ -426,25 +498,38 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
 /// clips across its edges are cut there, and everything after it (markers too) follows the change
 /// in length. With `from` equal to `to` nothing goes: the song opens up at that point. `whole`
 /// leaves every clip that starts before `from` as it is, uncut (only for opening up).
-fn ripple(s: &mut Session, from: Tick, to: Tick, gap: Tick, whole: bool) {
+/// Returns the original indexes after which a new automation half was inserted.
+fn ripple(s: &mut Session, from: Tick, to: Tick, gap: Tick, whole: bool) -> Vec<usize> {
     let sounds: Vec<Sound> = s.project.clips.iter().map(|clip| s.sound(clip)).collect();
     let project = s.edit();
     // (What is pushed past the end of time stops there.)
     let land = |at: Tick| at.saturating_sub(to).saturating_add(from).saturating_add(gap).min(MAX_TICK);
-    // A clip that reaches across the whole range leaves two parts: the later ones join the end of
-    // the list, so the clips before them keep their indexes.
     let mut tails = Vec::new();
-    let clips = std::mem::take(&mut project.clips).into_iter().zip(sounds).filter_map(|(clip, sound)| {
+    let mut split = Vec::new();
+    for (i, (clip, sound)) in std::mem::take(&mut project.clips).into_iter().zip(sounds).enumerate() {
         if whole && clip.start < from {
-            return Some(clip);
+            project.clips.push(clip);
+            continue;
         }
-        let tail = pieces(&clip, sound, to, Tick::MAX).into_iter().map(|tail| Clip { start: land(tail.start), ..tail });
-        let mut parts = pieces(&clip, sound, 0, from).into_iter().chain(tail);
-        let first = parts.next();
-        tails.extend(parts);
-        first
-    });
-    project.clips = clips.collect();
+        // (A reversed clip can leave a sounding and a silent part on either side: [`pieces`].)
+        let mut tail = pieces(&clip, sound, to, Tick::MAX).into_iter().map(|tail| Clip { start: land(tail.start), ..tail }).peekable();
+        let mut head = pieces(&clip, sound, 0, from).into_iter();
+        if let Some(first) = head.next() {
+            project.clips.push(first);
+            // As in cut, keep both halves of a curve in playback order.
+            if matches!(clip.source, ClipSource::Automation { .. }) && tail.peek().is_some() {
+                split.push(i);
+                project.clips.extend(head);
+                project.clips.extend(tail);
+            } else {
+                tails.extend(head);
+                tails.extend(tail);
+            }
+        } else {
+            project.clips.extend(tail.next());
+            tails.extend(tail);
+        }
+    }
     project.clips.extend(tails);
     project.markers.retain(|m| m.tick < from || m.tick >= to);
     project.markers.iter_mut().filter(|m| m.tick >= to).for_each(|m| m.tick = land(m.tick));
@@ -452,6 +537,7 @@ fn ripple(s: &mut Session, from: Tick, to: Tick, gap: Tick, whole: bool) {
     project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to >= from).for_each(|m| m.to = if m.to >= to { land(m.to) } else { from });
     // A change of time signature that the move took off its bar line goes on to the next.
     project.settle_signatures();
+    split
 }
 
 /// `start` and `end` when the parameters name a range: both or neither, the end after the start.
@@ -519,7 +605,7 @@ fn take_time(s: &mut Session, p: &Value, copy: bool, remove: bool) -> Result<Val
 /// keep their places below it, as far as there are tracks. Returns the new clips' indexes. A clip
 /// whose pattern, audio or automation clip is gone since it was copied is left out; with all of
 /// them gone, nothing is pasted and the command says so.
-fn place(s: &mut Session, at: Tick, top: Option<usize>, p: &Value) -> Result<Vec<usize>> {
+fn place(s: &mut Session, at: Tick, top: Option<usize>, visible: bool) -> Result<Vec<usize>> {
     let first = s.clips.clips.iter().map(|c| c.track).min().unwrap_or(0);
     let last = s.project.tracks.len().saturating_sub(1);
     let then = s.clips.from.as_ref().unwrap_or(&s.project);
@@ -538,7 +624,7 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>, p: &Value) -> Result<Vec
     }
     for clip in &copies {
         fits_track(&s.project, clip.track, &clip.source)?;
-        in_sight_of(s, p, clip.track)?;
+        in_sight_of(s, visible, clip.track)?;
     }
     let clips = &mut s.edit().clips;
     let from = clips.len();
@@ -558,13 +644,14 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("nothing is copied: copy some time or some clips first".into()));
     }
     let at = tick(p, "at").or(s.view.arrange.time.map(|time| time.0)).unwrap_or_else(|| playhead(s));
+    let visible = in_sight(p)?;
     // (Refused before the song opens up: the clips land on their own tracks.)
     let last = s.project.tracks.len().saturating_sub(1);
     for clip in &s.clips.clips {
-        in_sight_of(s, p, clip.track.min(last))?;
+        in_sight_of(s, visible, clip.track.min(last))?;
     }
     ripple(s, at, at, len, false);
-    let clips = place(s, at, None, p)?;
+    let clips = place(s, at, None, visible)?;
     let end = at.saturating_add(len).min(MAX_TICK);
     s.view.arrange.time = Some((at, end));
     Ok(json!({"start": at, "end": end, "clips": clips}))
@@ -573,15 +660,19 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
 /// Opens a gap as long as the range at its start; `whole` keeps the clips across it uncut.
 fn insert_silence(s: &mut Session, p: &Value, whole: bool) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
-    ripple(s, from, from, to - from, whole);
-    Ok(json!({"start": from, "end": to}))
+    let split = ripple(s, from, from, to - from, whole);
+    let mut result = json!({"start": from, "end": to});
+    if !split.is_empty() {
+        result["splitAfter"] = json!(split);
+    }
+    Ok(result)
 }
 
 /// Every clip that sounds inside the range (with the rest of its group): the playlist selects them.
 fn select_clips_in_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     let inside = s.project.clips.iter().enumerate().filter(|(_, c)| c.start < to && c.end() > from).map(|(i, _)| i).collect();
-    let clips = crate::workspace::grouped(&s.project, inside, in_sight(p));
+    let clips = crate::workspace::grouped(&s.project, inside, in_sight(p)?);
     Ok(select_clips(s, clips))
 }
 
@@ -608,10 +699,11 @@ fn copy_clips(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
     let from = chosen().map(|c| c.start).min().unwrap_or(0);
     let len = chosen().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
-    s.clips = Clipboard { clips: chosen().map(|c| Clip { start: c.start - from, ..c.clone() }).collect(), len, from: Some(s.project.clone()) };
+    let clipboard = Clipboard { clips: chosen().map(|c| Clip { start: c.start - from, ..c.clone() }).collect(), len, from: Some(s.project.clone()) };
     if cut {
         remove_clips(s, p)?;
     }
+    s.clips = clipboard;
     Ok(json!({"copied": list.len()}))
 }
 
@@ -620,7 +712,7 @@ fn paste_clips(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("no clips are copied: cut or copy some first".into()));
     }
     let top = p.get("track").filter(|track| !track.is_null()).map(|_| track_at(s, p)).transpose()?;
-    let clips = place(s, tick(p, "at").unwrap_or_else(|| playhead(s)), top, p)?;
+    let clips = place(s, tick(p, "at").unwrap_or_else(|| playhead(s)), top, in_sight(p)?)?;
     Ok(json!({"clips": clips}))
 }
 
@@ -762,7 +854,7 @@ fn track_group(s: &mut Session, p: &Value) -> Result<Value> {
     let id = group_at(s, p)?;
     let group = s.edit().track_groups.iter_mut().find(|g| g.id == id).ok_or_else(|| Error::NotFound(format!("track group {id}")))?;
     crate::commands::set_common(p, &mut group.name, &mut group.color, &mut group.muted)?;
-    if let Some(folded) = flag(p, "folded") {
+    if let Some(folded) = flag(p, "folded")? {
         group.folded = folded;
     }
     Ok(Value::Null)
@@ -794,11 +886,17 @@ fn clip_span(s: &Session, p: &Value) -> Result<Option<(Tick, Tick)>> {
 
 /// The `clips` parameter: the clips it names and the rest of their groups, each once, in ascending order.
 pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
-    Ok(crate::workspace::grouped(&s.project, named_clips(s, p)?, in_sight(p)))
+    clips_for_edit(s, p, false)
+}
+
+pub(crate) fn clips_for_edit(s: &Session, p: &Value, alone: bool) -> Result<Vec<usize>> {
+    let visible = in_sight(p)?;
+    let clips = named_clips(s, p)?;
+    Ok(if alone { clips } else { crate::workspace::grouped(&s.project, clips, visible) })
 }
 
 /// The clips `clips` names, in order, without the rest of their groups.
-pub(crate) fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
+fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
     let mut clips = list
@@ -816,36 +914,43 @@ pub(crate) fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
 /// `inSight`: the command acts as the playlist shows the tracks. A member of a clip group on a
 /// track folded away in its track group is left out unless named itself, and nothing lands on
 /// such a track.
-pub(crate) fn in_sight(p: &Value) -> bool {
-    p.get("inSight").and_then(Value::as_bool).unwrap_or(false)
+pub(crate) fn in_sight(p: &Value) -> Result<bool> {
+    Ok(flag(p, "inSight")?.unwrap_or(false))
 }
 
 /// Refused, with `inSight`, for a clip landing on a track folded away in its group.
-fn in_sight_of(s: &Session, p: &Value, track: usize) -> Result<()> {
-    if in_sight(p) && s.project.group_of(track).is_some_and(|g| g.folded) {
+fn in_sight_of(s: &Session, visible: bool, track: usize) -> Result<()> {
+    if visible && s.project.group_of(track).is_some_and(|g| g.folded) {
         return Err(Error::BadParam(format!("track {track} is folded away in its group: unfold the group first")));
     }
     Ok(())
 }
 
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
-/// whole at the start of the song and at the first and last track.
+/// whole at the start and the end of the song and at the first and last track.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let delta = |key: &str| crate::commands::delta(p, key);
     let last = i64::try_from(s.project.tracks.len().saturating_sub(1)).unwrap_or(i64::MAX);
     let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
-    let first_start = chosen().map(|c| i64::from(c.start)).min().unwrap_or(0);
+    let (first_start, last_start) = (chosen().map(|c| i64::from(c.start)).min().unwrap_or(0), chosen().map(|c| i64::from(c.start)).max().unwrap_or(0));
     let (top, bottom) = (chosen().map(track).min().unwrap_or(0), chosen().map(track).max().unwrap_or(0));
-    let (dstart, dtrack) = (delta("dstart").max(-first_start), delta("dtrack").min(last.saturating_sub(bottom)).max(-top));
+    let dstart = delta("dstart").min(i64::from(MAX_TICK) - last_start).max(-first_start);
+    let dtrack = delta("dtrack").min(last.saturating_sub(bottom)).max(-top);
     // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
-            for clip in chosen() {
+            let visible = in_sight(p)?;
+            let began = s.gesture_base("playlist.moveClips", p);
+            for (i, clip) in list.iter().filter_map(|i| Some((*i, s.project.clips.get(*i)?))) {
                 let to = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
-                fits_track(&s.project, to, &clip.source)?;
-                in_sight_of(s, p, to)?;
+                // A drag may bring a clip back to the track it took it from, locked or not.
+                let home = began.and_then(|began| began.clips.get(i)).is_some_and(|from| from.track == to && from.source == clip.source);
+                if !home {
+                    fits_track(&s.project, to, &clip.source)?;
+                }
+                in_sight_of(s, visible, to)?;
             }
         }
         let clips = &mut s.edit().clips;
@@ -862,8 +967,13 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = named_clips(s, p)?;
     let bars = s.project.bars();
     let mode = s.view.arrange.snap.unwrap_or(s.view.snap);
+    // Line follows the playlist's zoom when it is given, else it is the beats of its usual zoom.
+    let zoom = match p.get("zoom") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(num(p, "zoom").filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| Error::BadParam("'zoom' is points a tick, above 0".into()))?),
+    };
     let line = |start: Tick| {
-        let (before, after) = bars.grid_lines(start, |s| mode.cell(s.beat, s.beat, s.len));
+        let (before, after) = bars.grid_lines(start, |s| mode.cell(zoom.map_or(s.beat, |z| crate::views::Snap::playlist_line(z as f32, s)), s.beat, s.len));
         // A line past the song's end is out of reach: the one before stays on the grid.
         if start - before < after - start || after > MAX_TICK { before } else { after }
     };
@@ -887,7 +997,7 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let mut at = 0;
     s.edit().clips.retain(|_| {
         at += 1;
@@ -915,9 +1025,9 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Mutes or unmutes a group of clips; with no `muted`, unmutes when all are muted, else mutes.
 fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let all = list.iter().all(|i| s.project.clips.get(*i).is_some_and(|c| c.muted));
-    let muted = flag(p, "muted").unwrap_or(!all);
+    let muted = flag(p, "muted")?.unwrap_or(!all);
     let clips = &mut s.edit().clips;
     for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
         clip.muted = muted;
@@ -925,18 +1035,20 @@ fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"muted": muted}))
 }
 
-/// Gives a pattern clip its own copy of its pattern, or an audio clip its own copy of its channel
-/// (the same file, its own settings), and selects the copy, so editing it leaves the other clips
-/// of that source alone. The clip keeps its place, trim and fades.
+/// Gives a pattern clip its own copy of its pattern, an audio clip its own copy of its channel
+/// (the same file, its own settings), or an automation clip its own copy of its curve, and selects
+/// the pattern or channel copy, so editing it leaves the other clips of that source alone. The
+/// clip keeps its place, trim and fades.
 fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, clip) = clip_at(s, p)?;
     if clip.audio.frozen != 0 {
         return Err(Error::BadParam("unfreeze the track before making its clip unique".into()));
     }
-    if let ClipSource::Audio { channel } = clip.source {
-        return unique_channel(s, i, clip.track, channel);
-    }
-    let ClipSource::Pattern { index } = clip.source else { return Err(Error::BadParam(format!("clip {i} is neither a pattern nor an audio clip"))) };
+    let index = match clip.source {
+        ClipSource::Audio { channel } => return unique_channel(s, i, clip.track, channel),
+        ClipSource::Automation { index } => return unique_curve(s, i, clip.track, index),
+        ClipSource::Pattern { index } => index,
+    };
     let clone = ALL.iter().find(|c| c.id == "pattern.clone").ok_or_else(|| Error::UnknownCommand("pattern.clone".into()))?;
     let made = (clone.run)(s, &json!({"pattern": index}))?;
     let pattern = made["pattern"].as_u64().ok_or_else(|| Error::NotFound("the cloned pattern".into()))? as usize;
@@ -966,6 +1078,30 @@ fn duplicate_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = clips.len() - 1;
     let made = make_unique(s, &json!({"clip": copy}))?;
     Ok(json!({"clip": copy, "pattern": made["pattern"]}))
+}
+
+/// Points automation clip `i` at a copy of curve `index`, added at the end of the automation
+/// list under a numbered name, so its points can change without moving the other clips' curve.
+fn unique_curve(s: &mut Session, i: usize, track: usize, index: usize) -> Result<Value> {
+    let curve = s.project.automation.get(index).ok_or_else(|| missing("automation clip", index))?;
+    let made = s.project.automation.len();
+    let mut number = made + 1;
+    let name = loop {
+        let name = format!("{} #{number}", curve.name);
+        if !s.project.automation.iter().any(|other| other.name == name) {
+            break name;
+        }
+        number += 1;
+    };
+    let copy = AutomationClip { name, favorite: false, ..curve.clone() };
+    let source = ClipSource::Automation { index: made };
+    fits_track(&s.project, track, &source)?;
+    let project = s.edit();
+    project.automation.push(copy);
+    if let Some(clip) = project.clips.get_mut(i) {
+        clip.source = source;
+    }
+    Ok(json!({"automation": made}))
 }
 
 /// Points audio clip `i` at a copy of channel `id`, placed after it in the rack. Unlike
@@ -1031,8 +1167,9 @@ fn marker_kind(p: &Value) -> Result<Option<MarkerKind>> {
 /// takes the signature `p` names (else the one it had, else the one in force there), goes to the
 /// nearest bar line and replaces one already on it; the signature markers after it keep their tick
 /// while that is still a bar line and else move on to the next ([`Project::settle_signatures`]).
-/// At the start of the song it is the project's own signature, and no marker.
-fn place_marker(project: &mut Project, mut marker: Marker, p: &Value) -> Result<Option<usize>> {
+/// One put at the start of the song is the project's own signature, and no marker; one that is the
+/// arrangement's own opening metre already (`opening`) stays its marker.
+fn place_marker(project: &mut Project, mut marker: Marker, p: &Value, opening: bool) -> Result<Option<usize>> {
     let signature = marker.kind == MarkerKind::Signature;
     (marker.numerator, marker.denominator) = if signature {
         let bars = project.bars();
@@ -1053,10 +1190,16 @@ fn place_marker(project: &mut Project, mut marker: Marker, p: &Value) -> Result<
         marker.to = 0;
     }
     let at = marker.tick;
-    project.markers.push(marker);
-    project.markers.sort_by_key(|m| m.tick);
+    if signature && at == 0 && !opening {
+        (project.beats_per_bar, project.beat_unit) = (marker.numerator, marker.denominator);
+    } else {
+        project.markers.push(marker);
+        project.markers.sort_by_key(|m| m.tick);
+    }
     project.settle_signatures();
-    Ok(project.markers.iter().position(|m| m.tick == at && (!signature || m.kind == MarkerKind::Signature)))
+    // The sorts are stable, so the marker pushed last is the last of its sort on its tick (a
+    // signature marker may have settled onto it since).
+    Ok(project.markers.iter().rposition(|m| m.tick == at && (m.kind == MarkerKind::Signature) == signature))
 }
 
 fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1064,9 +1207,11 @@ fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = marker_kind(p)?.unwrap_or_default();
     let project = s.edit();
     let name = text(p, "name").map_or_else(|| format!("Marker {}", project.markers.len() + 1), |n| n.chars().take(64).collect());
-    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator")});
+    // What is typed for a signature marker is its signature ("7/8"), as in marker.set.
+    let typed = p.get("name").filter(|_| kind == MarkerKind::Signature);
+    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
     let to = tick(p, "to").unwrap_or(0);
-    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature)?}))
+    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature, false)?}))
 }
 
 /// A plain marker at each end of the range, in one step to undo.
@@ -1093,36 +1238,133 @@ fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
         None => tick(p, "tick").unwrap_or_else(|| playhead(s)),
     };
     let project = s.edit();
-    let marker = place_marker(project, Marker { tick: at, kind: MarkerKind::Signature, ..Marker::default() }, p)?;
+    let marker = place_marker(project, Marker { tick: at, kind: MarkerKind::Signature, ..Marker::default() }, p, false)?;
     let (bars, tick) = (project.bars(), marker.and_then(|i| project.markers.get(i)).map_or(0, |m| m.tick));
     let there = bars.at(tick);
     Ok(json!({"marker": marker, "tick": tick, "bar": there.bar_of(tick) + 1, "numerator": there.beats, "denominator": there.unit}))
 }
 
+/// Applies the requested metre to the range and restores the preceding metre at its end.
+/// The changes of signature inside the range go; those after it keep their tick while that is still a bar line. From the start of the
+/// song it is this arrangement's opening metre: the patterns and the other arrangements keep theirs.
+fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
+    // Never the signature in force: a range without one to put in would only lose its changes.
+    if text(p, "name").is_none() {
+        need(p, "numerator")?;
+    }
+    // The shared parser would put the current denominator, or a truncated number, for a bad one.
+    for field in ["numerator", "denominator"] {
+        if p.get(field).is_some_and(|v| v.as_f64().is_none_or(|n| n < 0.0 || n.fract() != 0.0)) {
+            return Err(Error::BadParam(format!("'{field}' is a whole number")));
+        }
+    }
+    let (from, to) = time_range(s, p)?;
+    let bars = s.project.bars();
+    let start = bars.round(from);
+    let current = bars.at(start);
+    let (beats, unit) = crate::views::signature(p, (current.beats, current.unit))?;
+    let before = *bars.at(start.saturating_sub(1));
+    if !(1..=32).contains(&beats) {
+        return Err(Error::BadParam(format!("a bar has 1 to 32 beats, not {beats}")));
+    }
+    // The bar line of the new signature nearest the selection's end, at least a bar on.
+    let len = PPQ * 4 / unit * beats;
+    let end = start.saturating_add((to.saturating_sub(start).saturating_add(len / 2) / len).max(1).saturating_mul(len));
+    if end > MAX_TICK {
+        return Err(Error::BadParam("the selected bars reach beyond the timeline limit".into()));
+    }
+    let signature = |m: &Marker| m.kind == MarkerKind::Signature;
+    // Rounding either boundary and settling the later bars must preserve changes outside the selection.
+    let meter = |m: &Marker| (m.tick, m.numerator, m.denominator);
+    let kept: Vec<_> = s.project.markers.iter().filter(|m| signature(m) && !(from..to).contains(&m.tick)).map(meter).collect();
+    let project = s.edit();
+    project.markers.retain(|m| !signature(m) || m.tick < start || m.tick >= end);
+    // A change of signature at the end is in force after the range already.
+    let ended = project.markers.iter().any(|m| signature(m) && m.tick == end);
+    if start > 0 || (beats, unit) != (project.beats_per_bar, project.beat_unit) {
+        project.markers.push(Marker::signature(start, beats, unit));
+    }
+    if !ended && (beats, unit) != (before.beats, before.unit) {
+        project.markers.push(Marker::signature(end, before.beats, before.unit));
+    }
+    let marker_count = project.markers.len();
+    project.settle_signatures();
+    if project.markers.len() < marker_count {
+        return Err(Error::BadParam("the selected signature would merge later signature changes onto one bar line".into()));
+    }
+    let mut settled = project.markers.iter().filter(|m| signature(m)).map(meter);
+    if let Some(lost) = kept.into_iter().find(|k| !settled.any(|m| m == *k)) {
+        return Err(Error::BadParam(format!("the selected bars would change the signature marker at tick {}", lost.0)));
+    }
+    Ok(json!({"start": start, "end": end, "numerator": beats, "denominator": unit}))
+}
+
+/// The jumps that follow the marker a `marker.set` drag holds, kept for the whole drag: once it
+/// shares a tick with another marker, the tick alone no longer tells which one a jump goes to.
+#[derive(Clone, Debug)]
+pub(crate) struct MarkerDrag {
+    drag: String,
+    /// Where the held marker lies now: an update of the drag that edits another starts afresh.
+    held: usize,
+    /// Places among the markers that are not signatures, the held one aside: no move reorders them.
+    others: Vec<usize>,
+    /// The held marker jumps to itself.
+    itself: bool,
+}
+
+/// The markers that are not signatures, but the one at `held`.
+fn unheld(markers: &mut [Marker], held: usize) -> impl Iterator<Item = &mut Marker> {
+    markers.iter_mut().enumerate().filter(move |(k, m)| *k != held && m.kind != MarkerKind::Signature).map(|(_, m)| m)
+}
+
 fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "marker")? as usize;
     let kind = marker_kind(p)?;
+    let drag = text(p, "drag").map(str::to_string);
+    // The gesture's own record, not its undo step: that ends when the drag comes back to where it began.
+    let going = s.marker_drag.take().filter(|d| Some(&d.drag) == drag.as_ref() && d.held == i);
     let project = s.edit();
-    if i >= project.markers.len() {
+    let Some(was) = project.markers.get(i).map(|m| m.tick) else {
         return Err(missing("marker", i));
-    }
+    };
+    let to = tick(p, "to");
+    // The jumps to where it was follow it, unless another marker is still there to jump to.
+    let mut follow = going.unwrap_or_else(|| {
+        let free = !unheld(&mut project.markers, i).any(|m| m.tick == was);
+        let aimed = |m: &Marker| free && m.kind == MarkerKind::Jump && m.to == was;
+        let others = unheld(&mut project.markers, i).enumerate().filter(|(_, m)| aimed(m)).map(|(k, _)| k).collect();
+        MarkerDrag { drag: drag.clone().unwrap_or_default(), held: i, others, itself: project.markers.get(i).is_some_and(aimed) }
+    });
+    // A target given is the one it keeps.
+    follow.itself &= to.is_none();
     // Taken out and put back: the bar line a signature marker goes to is one of the song without it.
     let mut marker = project.markers.remove(i);
+    // The arrangement's own opening metre stays its own; a signature moved to the start is the project's.
+    let opening = marker.kind == MarkerKind::Signature && marker.tick == 0;
     marker.kind = kind.unwrap_or(marker.kind);
     if let Some(name) = text(p, "name").filter(|_| marker.kind != MarkerKind::Signature) {
         marker.name = name.chars().take(64).collect();
     }
-    let was = marker.tick;
     marker.tick = tick(p, "tick").unwrap_or(marker.tick);
-    marker.to = tick(p, "to").unwrap_or(marker.to);
+    if opening && marker.kind == MarkerKind::Signature && marker.tick != 0 {
+        return Err(Error::BadParam("the arrangement's opening signature stays at tick 0".into()));
+    }
+    marker.to = to.unwrap_or(marker.to);
     // What is typed for a signature marker is its signature ("7/8").
     let typed = p.get("name").filter(|_| marker.kind == MarkerKind::Signature);
     let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
-    let placed = place_marker(project, marker, &signature)?;
-    // The jumps to it follow it to where it went.
-    if let Some(now) = placed.and_then(|i| project.markers.get(i)).map(|m| m.tick).filter(|now| *now != was) {
-        project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to == was).for_each(|m| m.to = now);
+    let placed = place_marker(project, marker, &signature, opening)?;
+    if let Some((at, now)) = placed.and_then(|at| project.markers.get(at).map(|m| (at, m.tick))) {
+        for (k, m) in unheld(&mut project.markers, at).enumerate() {
+            if follow.others.contains(&k) && m.kind == MarkerKind::Jump {
+                m.to = now;
+            }
+        }
+        if let Some(m) = project.markers.get_mut(at).filter(|m| follow.itself && m.kind == MarkerKind::Jump) {
+            m.to = now;
+        }
     }
+    s.marker_drag = drag.and(placed).map(|held| MarkerDrag { held, ..follow });
     Ok(json!({"marker": placed}))
 }
 
@@ -1190,7 +1432,8 @@ fn fill_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let offset = num(p, "offset").unwrap_or(0.0).clamp(0.0, 63.0) as u32;
     let steps = s.project.bar_ticks() / loopcraft_project::STEP;
     let notes = notes_mut(s, p)?;
-    notes.retain(|n| n.start >= steps * loopcraft_project::STEP);
+    // Only steps are replaced: longer notes stay, as Clear and Paste steps keep them.
+    notes.retain(|n| n.start >= steps * loopcraft_project::STEP || !crate::steps::is_step(n));
     notes.extend((offset..steps).step_by(every as usize).map(|step| loopcraft_project::Note { start: step * loopcraft_project::STEP, ..Default::default() }));
     Ok(json!({"steps": (offset..steps).step_by(every as usize).count()}))
 }
@@ -1210,6 +1453,27 @@ fn route_to_free(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.insert = free;
     Ok(json!({"insert": free}))
+}
+
+/// Routes the channels, in rack order, to `insert`, `insert + 1` and on: refused as a whole when
+/// the run would start on the master or pass the last mixer track.
+fn route_from(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = targets(s, p)?;
+    let start = need_index(p, "insert")?;
+    let tracks = s.project.mixer.len();
+    if let Some(gone) = list.iter().find(|i| **i >= s.project.channels.len()) {
+        return Err(missing("channel", *gone));
+    }
+    if start == 0 || start.saturating_add(list.len()) > tracks {
+        return Err(Error::BadParam(format!("{} channels from mixer track {start} need tracks 1 to {}", list.len(), tracks.saturating_sub(1))));
+    }
+    let channels = &mut s.edit().channels;
+    for (k, i) in list.iter().enumerate() {
+        if let Some(ch) = channels.get_mut(*i) {
+            ch.insert = start + k;
+        }
+    }
+    Ok(json!({"channels": list.len(), "insert": start}))
 }
 
 fn project_settings(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1694,7 +1958,8 @@ mod tests {
         let before = s.project.clone();
         // The song opens up at 192: the pattern clip over it leaves a part on each side.
         run(&mut s, "playlist.insertSpace", json!({"tick": 192, "len": 384}));
-        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192), (2, 576, 96, 101)];
+        // Automation halves stay together. The pattern's right half is appended.
+        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (2, 576, 96, 101), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192)];
         assert_eq!((shapes(&s), marks(&s)), (opened.to_vec(), vec![684, 1344]));
         run(&mut s, "edit.undo", json!({}));
         // 192–576 goes, as `playlist.deleteTime` takes it: the audio clip keeps what lay after it.
@@ -1764,6 +2029,17 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_stops_with_clips_held_at_the_end_of_the_song() {
+        let mut s = Session::default();
+        for start in [0, 384] {
+            run(&mut s, "playlist.addClip", json!({"track": 0, "start": start, "pattern": 0}));
+        }
+        let moved = run(&mut s, "playlist.cursorLater", json!({"tick": 0, "track": 0, "clips": [0, 1], "step": MAX_TICK}));
+        assert_eq!(moved["cursor"], json!([MAX_TICK - 384, 0]));
+        assert_eq!(spans(&s), [(0, MAX_TICK - 384), (0, MAX_TICK)]);
+    }
+
+    #[test]
     fn clip_groups_move_duplicate_mute_and_go() {
         let mut s = Session::default();
         for (track, start) in [(0, 0), (1, 384), (2, 768)] {
@@ -1776,10 +2052,24 @@ mod tests {
         let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -5000, "dtrack": -9}));
         assert_eq!((moved["dstart"].as_i64(), moved["dtrack"].as_i64()), (Some(-96), Some(-2)));
         assert_eq!(spans(&s), [(0, 0), (1, 384), (2, 768)]);
+        // And at the end of the song, reporting how far it went.
+        let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": MAX_TICK}));
+        assert_eq!(moved["dstart"].as_i64(), Some(i64::from(MAX_TICK) - 384));
+        assert_eq!(spans(&s), [(0, MAX_TICK - 384), (1, MAX_TICK), (2, 768)]);
+        run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1e12}));
         let last = s.project.tracks.len() - 1;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1e12}));
         assert_eq!(spans(&s), [(last - 1, 0), (last, 384), (2, 768)]);
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": -1e12}));
+        // A drag brings a clip back to the locked track it left, which takes nothing else, and leaves no undo step.
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": true}));
+        let steps = s.undo.len();
+        let drag = |dtrack: i32, key: &str| json!({"clips": [0], "dtrack": dtrack, "drag": key});
+        run(&mut s, "playlist.moveClips", drag(3, "a"));
+        assert!(s.execute("playlist.moveClips", &drag(-3, "b")).is_err(), "another drag began elsewhere");
+        run(&mut s, "playlist.moveClips", drag(-3, "a"));
+        assert_eq!((spans(&s)[0].0, s.undo.len()), (0, steps));
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": false}));
         // A move that goes nowhere is not an undo step.
         let revision = s.revision;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1, "dtrack": -1}));
@@ -1869,6 +2159,30 @@ mod tests {
 
         for bad in [json!({}), json!({"clips": []}), json!({"clips": [9]}), json!({"clips": ["a"]})] {
             assert!(s.execute("playlist.quantizeClips", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn quantize_on_line_follows_the_playlist_zoom_in_each_signature() {
+        let mut s = Session::default();
+        for start in [24, 17, 29, 500] {
+            run(&mut s, "playlist.addClip", json!({"start": start}));
+        }
+        let starts = |s: &Session| s.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        // At a point a tick Line is half steps: a clip on one stays, the others take the nearest.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1, 2], "zoom": 1.0}));
+        assert_eq!(starts(&s), [24, 12, 24, 500]);
+        // At the usual zoom it is beats, as without a zoom.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [1], "zoom": 0.165}));
+        assert_eq!(starts(&s), [24, 0, 24, 500]);
+        // Zoomed far out, runs of two bars: in 3/4 from bar 2 (tick 384) those are 576 ticks, and
+        // the 4/4 run before it ends there.
+        run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 3}));
+        s.edit().clips[0].start = 1100;
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 3], "zoom": 0.015}));
+        assert_eq!(starts(&s), [960, 0, 24, 384]);
+        for bad in [json!(0), json!(-1.0), json!("a")] {
+            assert!(s.execute("playlist.quantizeClips", &json!({"clips": [0], "zoom": bad})).is_err(), "{bad}");
         }
     }
 
@@ -1970,7 +2284,8 @@ mod tests {
 
         run(&mut s, "playlist.selectTime", json!({"start": 192, "end": 576}));
         run(&mut s, "playlist.insertSilence", json!({}));
-        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192), (2, 576, 96, 101)];
+        // Automation halves stay together. The pattern's right half is appended.
+        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (2, 576, 96, 101), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192)];
         assert_eq!((shapes(&s), fades(&s, 1), marks(&s)), (opened.to_vec(), (48, 48), vec![684, 1344]));
         assert_eq!(s.view.arrange.time, Some((192, 576)), "the selection is the silence");
         run(&mut s, "edit.undo", json!({}));
@@ -2016,6 +2331,39 @@ mod tests {
             assert!(s.execute("playlist.selectSpan", &bad).is_err(), "{bad}");
         }
         assert_eq!(s.view.arrange.time, Some((384, 1152)), "a refused call keeps the selection");
+    }
+
+    #[test]
+    fn invalid_in_sight_preserves_clips_even_when_alone() {
+        let mut s = song();
+        let before = s.project.clips.clone();
+        for id in ["playlist.removeClips", "playlist.split"] {
+            let result = s.execute(id, &json!({"clips": [0], "tick": 96, "alone": true, "inSight": "yes"}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{id}: {result:?}");
+            assert_eq!(s.project.clips, before);
+        }
+    }
+
+    #[test]
+    fn invalid_cut_preserves_the_clipboard() {
+        let mut s = song();
+        run(&mut s, "playlist.copyClips", json!({"clips": [1]}));
+        assert!(matches!(s.execute("playlist.cutClips", &json!({"clips": [2], "alone": "yes"})), Err(Error::BadParam(_))));
+        run(&mut s, "playlist.pasteClips", json!({"at": 1000}));
+        assert_eq!(shapes(&s)[5..], [(1, 1000, 384, 10)]);
+    }
+
+    #[test]
+    fn invalid_or_folded_destination_preserves_clip_positions() {
+        let mut s = song();
+        let track = s.project.clips[0].track + 1;
+        run(&mut s, "playlist.groupTracks", json!({"from": track, "to": track}));
+        run(&mut s, "playlist.trackGroup", json!({"group": 1, "folded": true}));
+        for sight in [json!(1), json!("yes")] {
+            let result = s.execute("playlist.moveClips", &json!({"clips": [0], "dtrack": 1, "inSight": sight}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{sight}: {result:?}");
+            assert_eq!(s.project.clips[0].track, track - 1);
+        }
     }
 
     #[test]
@@ -2223,13 +2571,13 @@ mod tests {
 
     #[test]
     fn a_script_that_undoes_a_track_step_disarms_when_undone_or_redone() {
-        // A script that undoes a track insert made from the playlist: its own undo and redo put
-        // the inserted track back and take it away again, so each disarms.
+        // A script that undoes a track insert made from the playlist undoes it as by hand: the
+        // redo puts the inserted track back and the undo takes it away again, so each disarms.
         let mut s = Session::default();
         run(&mut s, "playlist.track", json!({"track": 3, "name": "Vox"}));
         run(&mut s, "playlist.insertTrack", json!({"track": 0}));
         script(&mut s, "edit.undo {}").unwrap();
-        for (step, row) in [("edit.undo", 3), ("edit.redo", 4)] {
+        for (step, row) in [("edit.redo", 3), ("edit.undo", 4)] {
             arm(&mut s, row);
             assert_eq!(vox(&s), Some("Vox".into()), "{step}");
             run(&mut s, step, json!({}));
@@ -2366,6 +2714,63 @@ mod tests {
         assert_eq!((&clip.source, clip.offset, clip.len), (&ClipSource::Pattern { index: 1 }, 0, 384));
         s.edit().clips[0].source = ClipSource::Automation { index: 0 };
         assert!(s.execute("playlist.setClip", &swap).is_err());
+    }
+
+    #[test]
+    fn an_automation_clip_gets_its_own_curve() {
+        let mut s = Session::default();
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "filter"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "effect-param", "insert": 1, "slot": 0, "param": 1}, "place": true}));
+        run(&mut s, "automation.points", json!({"automation": 0, "points": [[0, 0.0], [384, 1.0]]}));
+        s.edit().automation[0].favorite = true;
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1536}));
+        s.edit().clips[1].offset = 96;
+        let placed = s.project.clips[1].clone();
+        assert_eq!(placed.source, ClipSource::Automation { index: 0 });
+        let before = s.project.clone();
+
+        assert_eq!(run(&mut s, "playlist.makeUnique", json!({"clip": 1})), json!({"automation": 1}));
+        assert_eq!(s.project.automation.len(), 2);
+        let clip = &s.project.clips[1];
+        assert_eq!((&clip.source, clip.start, clip.len, clip.offset), (&ClipSource::Automation { index: 1 }, placed.start, placed.len, placed.offset));
+        let (a, b) = (&s.project.automation[0], &s.project.automation[1]);
+        assert_eq!((&b.target, &b.points, &b.lfo, b.color), (&a.target, &a.points, &a.lfo, a.color), "the same curve");
+        assert!(b.name != a.name && !b.favorite, "{}", b.name);
+
+        run(&mut s, "automation.points", json!({"automation": 1, "points": [[0, 0.5]]}));
+        assert_eq!(s.project.automation[0], before.automation[0], "the other placement's curve is untouched");
+        assert_eq!((s.project.automation[1].points.len(), &s.project.clips[0]), (1, &before.clips[0]));
+        let dir = std::env::temp_dir().join(format!("loopcraft-unique-curve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.loopproj");
+        run(&mut s, "file.saveAs", json!({"path": path}));
+        let mut opened = Session::default();
+        run(&mut opened, "file.open", json!({"path": path}));
+        assert_eq!((&opened.project.automation, &opened.project.clips), (&s.project.automation, &s.project.clips), "a save and reopen keeps both curves");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "one undo step");
+
+        let track = s.project.clips[1].track;
+        s.edit().tracks[track].locked = true;
+        let refused = s.execute("playlist.makeUnique", &json!({"clip": 1})).unwrap_err();
+        assert!(refused.to_string().contains("locked to its content"), "{refused}");
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "a refusal leaves nothing behind");
+    }
+
+    #[test]
+    fn unique_automation_curve_names_survive_deletion() {
+        let mut s = Session::default();
+        run(&mut s, "automation.add", json!({"name": "Cutoff", "target": {"type": "tempo"}, "place": true}));
+        run(&mut s, "automation.add", json!({"name": "Other", "target": {"type": "tempo"}}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 384}));
+        run(&mut s, "playlist.makeUnique", json!({"clip": 1}));
+        run(&mut s, "automation.remove", json!({"automation": 1}));
+        run(&mut s, "playlist.makeUnique", json!({"clip": 0}));
+        assert_eq!(s.project.automation[1].name, "Cutoff #3");
+        assert_eq!(s.project.automation[2].name, "Cutoff #4");
     }
 
     #[test]
@@ -2597,6 +3002,118 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_set_or_added_onto_another_answers_with_itself() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 0, "tick": 768}))["marker"], 1);
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 1, "tick": 960}))["marker"], 1);
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(768, "B"), (960, "A")]);
+        assert_eq!(run(&mut s, "marker.add", json!({"tick": 768, "name": "C"}))["marker"], 1);
+        assert_eq!(s.project.markers[1].name, "C");
+    }
+
+    #[test]
+    fn a_drag_through_a_marker_leaves_the_jumps_to_it_alone() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1536, "name": "to A", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to B", "kind": "jump", "to": 768}));
+        let mut held = 0;
+        for tick in [768, 960] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "m"}))["marker"].as_u64().unwrap_or(9) as usize;
+        }
+        fn markers(s: &Session) -> Vec<(u32, &str, u32)> {
+            s.project.markers.iter().map(|m| (m.tick, m.name.as_str(), m.to)).collect()
+        }
+        assert_eq!(held, 1);
+        assert_eq!(markers(&s), [(768, "B", 0), (960, "A", 0), (1536, "to A", 960), (1920, "to B", 768)]);
+        run(&mut s, "marker.set", json!({"marker": held, "tick": 384, "drag": "m"}));
+        assert_eq!(markers(&s), [(384, "A", 0), (768, "B", 0), (1536, "to A", 384), (1920, "to B", 768)]);
+    }
+
+    #[test]
+    fn jumps_stay_with_a_marker_still_on_their_tick() {
+        fn targets(s: &Session) -> Vec<u32> {
+            s.project.markers.iter().filter(|m| m.kind == MarkerKind::Jump).map(|m| m.to).collect()
+        }
+        // Moves of their own: once on B's tick, the jumps there are B's.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to B", "kind": "jump", "to": 768}));
+        let held = run(&mut s, "marker.set", json!({"marker": 0, "tick": 768}))["marker"].clone();
+        run(&mut s, "marker.set", json!({"marker": held, "tick": 960}));
+        assert_eq!(targets(&s), [768]);
+        // A drag of a signature marker that moves a later one along.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Verse"}));
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3, "denominator": 4}));
+        run(&mut s, "marker.signature", json!({"tick": 1344, "numerator": 4, "denominator": 4}));
+        run(&mut s, "marker.add", json!({"tick": 3072, "name": "Back", "kind": "jump", "to": 384}));
+        let mut held = 1;
+        for tick in [384, 768] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "sig"}))["marker"].as_u64().unwrap_or(9) as usize;
+        }
+        assert_eq!(targets(&s), [384]);
+    }
+
+    #[test]
+    fn a_drag_keeps_hold_of_one_of_two_jumps_alike() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "Go", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "Go", "kind": "jump", "to": 576}));
+        let mut held = 1;
+        for tick in [672, 480] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "go"}))["marker"].as_u64().unwrap_or(9) as usize;
+        }
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.to)).collect::<Vec<_>>(), [(480, 576), (768, 384)]);
+    }
+
+    #[test]
+    fn a_jump_to_itself_follows_it_until_given_another_target() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Self", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "drag": "a"}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 960, "drag": "a"}));
+        assert_eq!(s.project.markers[0].to, 960);
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "to": 96, "drag": "b"}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 1152, "drag": "b"}));
+        assert_eq!((s.project.markers[0].tick, s.project.markers[0].to), (1152, 96));
+        // Back where the drag began its undo step ends, but not what it set.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Self", "kind": "jump", "to": 384}));
+        let mut held = run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "to": 384, "drag": "c"}))["marker"].clone();
+        for tick in [384, 960] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "c"}))["marker"].clone();
+        }
+        assert_eq!((s.project.markers[0].tick, s.project.markers[0].to), (960, 384));
+    }
+
+    #[test]
+    fn a_drag_key_moving_another_marker_starts_afresh() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to A", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 576, "drag": "k"}));
+        run(&mut s, "marker.set", json!({"marker": 1, "tick": 960, "drag": "k"}));
+        assert_eq!(s.project.markers.iter().map(|m| (m.name.as_str(), m.tick, m.to)).collect::<Vec<_>>(), [("A", 576, 0), ("B", 960, 0), ("to A", 1920, 576)]);
+    }
+
+    #[test]
+    fn a_marker_set_where_a_signature_settles_answers_with_itself() {
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 384, "numerator": 1, "denominator": 4}));
+        run(&mut s, "marker.signature", json!({"tick": 2147483616}));
+        let set = run(&mut s, "marker.set", json!({"marker": 0, "kind": "plain", "name": "Late", "tick": 2147483520}));
+        let i = set["marker"].as_u64().unwrap_or(9) as usize;
+        assert_eq!(s.project.markers[i].name, "Late");
+        assert!(s.project.markers.iter().all(|m| m.tick == 2147483520), "{:?}", s.project.markers);
+    }
+
+    #[test]
     fn markers_sort_rename_and_guide_the_playhead() {
         let mut s = Session::default();
         run(&mut s, "marker.add", json!({"tick": 768}));
@@ -2683,6 +3200,190 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_selection_rejects_colliding_changes_and_out_of_bounds_bars() {
+        let mut s = Session::default();
+        for (tick, name) in [(768, "3/4"), (2208, "1/4"), (2304, "7/8")] {
+            run(&mut s, "marker.signature", json!({"tick": tick, "name": name}));
+        }
+        let original = s.project.clone();
+        assert!(matches!(s.execute("playlist.timeSignature", &json!({"start": 1056, "end": 1920, "name": "4/4"})), Err(Error::BadParam(_))));
+        assert_eq!(s.project, original);
+
+        // A change at the selection's end is not swallowed by rounding the end on to a bar of 5/4,
+        // replaced by rounding the start onto it, or moved by rounding the end back to a bar of 7/4.
+        // Settling can also move a later change, or rounding the start back can replace an earlier one.
+        for (at, signature, start, end, name) in [
+            (384, "3/4", 0, 384, "5/4"),
+            (384, "3/4", 288, 384, "5/4"),
+            (768, "3/4", 0, 768, "7/4"),
+            (1536, "7/8", 384, 1152, "3/4"),
+            (384, "3/4", 400, 672, "4/4"),
+        ] {
+            let mut s = Session::default();
+            run(&mut s, "marker.signature", json!({"tick": at, "name": signature}));
+            let original = s.project.clone();
+            let applied = s.execute("playlist.timeSignature", &json!({"start": start, "end": end, "name": name}));
+            assert!(matches!(applied, Err(Error::BadParam(_))), "{start}–{end} in {name}");
+            assert_eq!(s.project, original);
+        }
+
+        let mut s = Session::default();
+        let original = s.project.clone();
+        assert!(matches!(s.execute("playlist.timeSignature", &json!({"start": 2147483520, "end": MAX_TICK, "name": "3/4"})), Err(Error::BadParam(_))));
+        assert_eq!(s.project, original);
+    }
+
+    #[test]
+    fn a_signature_selection_from_the_start_stays_with_its_arrangement() {
+        let mut s = Session::default();
+        run(&mut s, "arrangement.add", json!({"name": "B"}));
+        run(&mut s, "playlist.timeSignature", json!({"start": 0, "end": 1152, "name": "3/4"}));
+        let bars = s.project.bars();
+        assert_eq!([0, 288, 576, 864, 1152, 1536].map(|tick| bars.locate(tick).0), [0, 1, 2, 3, 4, 5], "four bars of 3/4, then 4/4");
+        assert_eq!((bars.at(0).len, bars.at(1152).len, s.project.bar_ticks(), s.project.pattern_len(0)), (288, 384, 384, 384));
+        let drag = |tick| json!({"marker": 0, "tick": tick, "drag": "opening"});
+        assert!(matches!(s.execute("marker.set", &drag(384)), Err(Error::BadParam(_))));
+        assert_eq!(s.project.markers[0].tick, 0);
+        assert_eq!(run(&mut s, "marker.set", drag(0))["marker"], 0);
+        assert_eq!((s.project.beats_per_bar, s.project.beat_unit), (4, 4));
+        // The other arrangement, its pattern metre and its song all stay in 4/4; this one keeps its 3/4 opening.
+        run(&mut s, "arrangement.select", json!({"arrangement": 0}));
+        assert_eq!((s.project.bars().at(0).len, s.project.markers.len()), (384, 0));
+        run(&mut s, "arrangement.select", json!({"arrangement": 1}));
+        assert_eq!(s.project.bars().at(0).len, 288);
+        // Retyped, the opening stays this arrangement's own.
+        run(&mut s, "marker.set", json!({"marker": 0, "name": "5/4"}));
+        assert_eq!((s.project.bars().at(0).len, s.project.beats_per_bar), (480, 4));
+        // A later change moved to the start is the project's own signature, as ever.
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 0, "tick": 0})), json!({"marker": null}));
+        assert_eq!((s.project.beats_per_bar, s.project.markers.len()), (3, 0));
+    }
+
+    #[test]
+    fn a_signature_for_the_time_selection_gives_the_song_after_it_its_own_back() {
+        let signatures =
+            |s: &Session| s.project.markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| (m.tick, m.name.clone())).collect::<Vec<_>>();
+        let bar_of = |s: &Session, tick: u32| s.project.bars().locate(tick).0 + 1;
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut s, "marker.add", json!({"tick": 1500, "name": "Drop"}));
+        let original = s.project.clone();
+        assert!(matches!(s.execute("playlist.timeSignature", &json!({"name": "4/4"})), Err(Error::BadParam(_))), "no time selected");
+        // Three bars of 4/4 from 1056, then the 3/4 the song was in there.
+        run(&mut s, "playlist.selectTime", json!({"start": 1056, "end": 2208}));
+        assert_eq!(run(&mut s, "playlist.timeSignature", json!({"name": "4/4"})), json!({"start": 1056, "end": 2208, "numerator": 4, "denominator": 4}));
+        let applied = [(768, "3/4".to_string()), (1056, "4/4".into()), (2208, "3/4".into())];
+        assert_eq!(signatures(&s), applied);
+        assert_eq!([768, 1056, 1440, 1824, 2208, 2496].map(|tick| bar_of(&s, tick)), [3, 4, 5, 6, 7, 8]);
+        assert!(s.project.markers.iter().any(|m| (m.tick, m.name.as_str()) == (1500, "Drop")), "the other markers stay");
+        // One step to undo; redone, it is saved and opens again as it was.
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(*s.project, *original);
+        run(&mut s, "edit.redo", json!({}));
+        assert_eq!(signatures(&s), applied);
+        let dir = std::env::temp_dir().join(format!("loopcraft-signature-time-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.loopproj");
+        run(&mut s, "file.saveAs", json!({"path": path}));
+        let mut opened = Session::default();
+        run(&mut opened, "file.open", json!({"path": path}));
+        assert_eq!(signatures(&opened), applied);
+        std::fs::remove_dir_all(&dir).ok();
+
+        // The changes after the range keep their ticks, which are bar lines again once 3/4 is back.
+        let mut later = Session::default();
+        for (tick, name) in [(768, "3/4"), (2496, "1/4"), (2592, "7/8")] {
+            run(&mut later, "marker.signature", json!({"tick": tick, "name": name}));
+        }
+        run(&mut later, "playlist.timeSignature", json!({"start": 1056, "end": 2208, "name": "4/4"}));
+        assert_eq!(signatures(&later), [(768, "3/4".to_string()), (1056, "4/4".into()), (2208, "3/4".into()), (2496, "1/4".into()), (2592, "7/8".into())]);
+        // What comes back is the signature the range began in, not a change inside it; one already at the end stays.
+        let mut inside = Session::default();
+        run(&mut inside, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut inside, "marker.signature", json!({"tick": 1632, "name": "7/8"}));
+        run(&mut inside, "playlist.timeSignature", json!({"start": 1056, "end": 2208, "name": "4/4"}));
+        assert_eq!(signatures(&inside), applied);
+        let mut ending = Session::default();
+        run(&mut ending, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut ending, "marker.signature", json!({"tick": 2208, "name": "5/4"}));
+        run(&mut ending, "playlist.timeSignature", json!({"start": 1056, "end": 2208, "name": "4/4"}));
+        assert_eq!(signatures(&ending), [(768, "3/4".to_string()), (1056, "4/4".into()), (2208, "5/4".into())]);
+
+        // From the start of the song it opens this arrangement, not the patterns; a change inside the range goes.
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut s, "marker.signature", json!({"tick": 1344, "name": "7/8"}));
+        run(&mut s, "playlist.timeSignature", json!({"start": 0, "end": 1344, "name": "2/4"}));
+        assert_eq!(((s.project.beats_per_bar, s.project.beat_unit), signatures(&s)), ((4, 4), vec![(0, "2/4".to_string()), (1344, "7/8".into())]));
+        // Its own signature there again, it opens in the project's once more.
+        run(&mut s, "playlist.timeSignature", json!({"start": 0, "end": 384, "name": "4/4"}));
+        assert_eq!(signatures(&s), [(384, "2/4".to_string()), (1344, "7/8".into())]);
+        // The end rounds to the new signature's bar line, and a change after it stays, at the next bar line of the metre back.
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut s, "marker.signature", json!({"tick": 1920, "name": "1/8"}));
+        assert_eq!(run(&mut s, "playlist.timeSignature", json!({"start": 1056, "end": 1968, "name": "4/4"}))["end"], 1824);
+        assert_eq!(signatures(&s), [(768, "3/4".to_string()), (1056, "4/4".into()), (1824, "3/4".into()), (2112, "1/8".into())]);
+        // Replacing a change at the start restores the signature from the bar before it.
+        let mut on_change = Session::default();
+        run(&mut on_change, "marker.signature", json!({"tick": 768, "name": "3/4"}));
+        run(&mut on_change, "playlist.timeSignature", json!({"start": 768, "end": 1344, "name": "6/8"}));
+        assert_eq!(signatures(&on_change), [(768, "6/8".to_string()), (1344, "4/4".into())]);
+        // Ending on a change keeps it; shorter than a bar, the selection gets one.
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut s, "marker.signature", json!({"tick": 1344, "name": "7/8"}));
+        run(&mut s, "playlist.timeSignature", json!({"start": 768, "end": 1344, "name": "6/8"}));
+        assert_eq!(signatures(&s), [(768, "6/8".to_string()), (1344, "7/8".into())]);
+        // Ending near a change, whose bar line it rounds to, leaves that change as it was.
+        let mut near = Session::default();
+        run(&mut near, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut near, "marker.signature", json!({"tick": 1344, "name": "7/8"}));
+        run(&mut near, "playlist.timeSignature", json!({"start": 768, "end": 1290, "name": "6/8"}));
+        assert_eq!(signatures(&near), [(768, "6/8".to_string()), (1344, "7/8".into())]);
+        assert_eq!(run(&mut s, "playlist.timeSignature", json!({"start": 1344, "end": 1350, "name": "5/4"}))["end"], 1824);
+        assert_eq!(signatures(&s), [(768, "6/8".to_string()), (1344, "5/4".into()), (1824, "6/8".into())]);
+        // Continuing the preceding signature adds nothing after the range; a bad one changes nothing.
+        run(&mut s, "playlist.timeSignature", json!({"start": 1824, "end": 2304, "name": "5/4"}));
+        assert_eq!(signatures(&s).len(), 3);
+        let kept = s.project.clone();
+        for bad in [
+            json!({"start": 0, "end": 384, "numerator": 33}),
+            json!({"start": 0, "end": 384, "name": "waltz"}),
+            json!({"start": 384, "end": 0, "numerator": 3}),
+            // No signature, or none of the right type, is no signature in force by default.
+            json!({"start": 0, "end": 768}),
+            json!({"start": 0, "end": 768, "name": 34}),
+            json!({"start": 0, "end": 768, "numerator": "3"}),
+            json!({"start": 0, "end": 768, "denominator": 8}),
+            // A field given wrong is never the current denominator or a truncated number.
+            json!({"start": 0, "end": 768, "numerator": 3, "denominator": "8"}),
+            json!({"start": 0, "end": 768, "numerator": 3.5}),
+            json!({"start": 0, "end": 768, "numerator": 3, "denominator": 8.5}),
+            json!({"start": 0, "end": 768, "numerator": -3}),
+        ] {
+            assert!(matches!(s.execute("playlist.timeSignature", &bad), Err(Error::BadParam(_))), "{bad}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&kept, &s.project));
+    }
+
+    #[test]
+    fn a_signature_marker_added_with_a_typed_name_takes_that_signature() {
+        // What is typed for a signature marker is its signature, as marker.signature and marker.set read it.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 768, "kind": "signature", "name": "5/4"}));
+        assert_eq!(s.project.markers, [Marker::signature(768, 5, 4)]);
+        let kept = s.project.clone();
+        assert!(matches!(s.execute("marker.add", &json!({"tick": 1536, "kind": "signature", "name": "waltz"})), Err(Error::BadParam(_))));
+        assert!(std::sync::Arc::ptr_eq(&kept, &s.project));
+        // A marker of another kind keeps the name it is given.
+        run(&mut s, "marker.add", json!({"tick": 1536, "name": "5/4"}));
+        assert_eq!((s.project.markers[1].kind, s.project.markers[1].name.as_str()), (MarkerKind::Plain, "5/4"));
+    }
+
+    #[test]
     fn loop_and_end_markers_shape_song_playback() {
         let mut s = Session::default();
         run(&mut s, "playlist.addClip", json!({"start": 0, "len": 3840}));
@@ -2741,6 +3442,31 @@ mod tests {
         let extra = run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp"}))["channel"].as_u64().unwrap();
         assert_eq!(run(&mut s, "channel.routeToFree", json!({"channel": extra}))["insert"], 5);
         assert_eq!((s.project.mixer[5].name.as_str(), s.insert), ("Harp", 5));
+    }
+
+    #[test]
+    fn selected_channels_route_to_one_track_or_a_run_of_tracks() {
+        let mut s = Session::default();
+        let inserts = |s: &Session| s.project.channels.iter().take(3).map(|c| c.insert).collect::<Vec<_>>();
+        run(&mut s, "channel.selectMany", json!({"channels": [0, 1, 2], "channel": 0}));
+        let before = inserts(&s);
+        assert_eq!(run(&mut s, "channel.routeFrom", json!({"insert": 4}))["channels"], 3);
+        assert_eq!(inserts(&s), [4, 5, 6]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(inserts(&s), before, "one undo step");
+        run(&mut s, "channel.set", json!({"insert": 7}));
+        assert_eq!(inserts(&s), [7, 7, 7]);
+        // A run that would pass the last track, or start on the master, changes nothing.
+        let last = s.project.mixer.len() - 1;
+        let project = s.project.clone();
+        for insert in [last, 0] {
+            assert!(matches!(s.execute("channel.routeFrom", &json!({"insert": insert})), Err(Error::BadParam(_))));
+        }
+        assert!(s.execute("channel.routeFrom", &json!({"channels": [0, 99], "insert": 1})).is_err());
+        assert_eq!(s.project, project);
+        // The run fits exactly up to the last track.
+        run(&mut s, "channel.routeFrom", json!({"channels": [2, 0], "insert": last - 1}));
+        assert_eq!(inserts(&s), [last - 1, 7, last]);
     }
 
     #[test]
