@@ -818,6 +818,8 @@ impl Session {
         self.dirty = true;
         midiio::forget_places(self);
         self.live.follow_patterns(&|_| None);
+        // What a control was last written at may be what the step takes back: nothing holds it on.
+        self.live.automation.end();
         true
     }
 
@@ -907,6 +909,7 @@ impl Session {
         {
             self.project = began;
         }
+        autoedit::leaving(self);
         let result = (cmd.run)(self, params);
         if result.is_err() {
             // The selection and the armed track go back with the project: they may name what the

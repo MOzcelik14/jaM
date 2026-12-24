@@ -1664,8 +1664,10 @@ impl LoopcraftApp {
     /// Opens the take now, not on the next frame, when playback started in this frame's input.
     fn open_take(&mut self) {
         // Armed earlier in this frame (the Record shortcut), the take is this frame's too.
-        self.recording |= self.session.live.armed;
-        if self.recording && !self.rolling() {
+        // (One armed while the song already plays opens now too; a pass that ended this frame stays ended.)
+        let armed = self.session.live.armed && !self.recording;
+        self.recording |= armed;
+        if self.recording && (armed || !self.rolling()) {
             let (playing, at, lead) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.leading()));
             if playing && lead == LeadIn::None {
                 (self.transport, self.lead) = (Transport { playing, tick: at }, lead);
@@ -3982,6 +3984,38 @@ mod tests {
         assert!(!app.session.project.automation.is_empty() && !notes(&app).is_empty(), "the take wrote the wheel and the note");
         app.exec("edit.undo", json!({}));
         assert_eq!(app.session.project, before, "one undo takes the wheel back with the take");
+    }
+
+    #[test]
+    fn the_wheel_moved_in_the_frame_record_is_armed_during_playback_is_in_the_take() {
+        for cancel in [false, true] {
+            let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (mut app, _) = app("arm-while-playing-wheel");
+            app.attach_midi_input(Box::new(Queued(queued.clone())));
+            app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+            app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+            app.exec("transport.mode", json!({"mode": "song"}));
+            app.exec("options.recordAutomation", json!({"on": true}));
+            // The song has been playing for a while, not recorded.
+            app.exec("transport.play", json!({}));
+            advance(&mut app, 12000);
+            advance(&mut app, 12000);
+            let before = app.session.project.clone();
+            // Record (as its shortcut runs it) and the wheel in the same frame.
+            app.exec("transport.record", json!({"on": true}));
+            queued.borrow_mut().push(vec![0xE0, 0x7F, 0x7F]);
+            app.midi_input();
+            advance(&mut app, 12000);
+            queued.borrow_mut().extend([vec![0x90, 60, 100], vec![0xE0, 0, 0x40]]);
+            app.midi_input();
+            advance(&mut app, 12000);
+            queued.borrow_mut().push(vec![0x80, 60, 0]);
+            app.midi_input();
+            advance(&mut app, 0);
+            assert!(!app.session.project.automation.is_empty() && !notes(&app).is_empty(), "the take wrote the wheel and the note");
+            app.exec(if cancel { "transport.cancelRecording" } else { "edit.undo" }, json!({}));
+            assert_eq!(app.session.project, before, "cancelled: {cancel}");
+        }
     }
 
     #[test]

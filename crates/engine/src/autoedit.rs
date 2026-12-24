@@ -181,6 +181,9 @@ pub(crate) struct Take {
     wrote: bool,
     /// Moves were being recorded (Record armed with Record automation on) after the last command.
     recording: bool,
+    /// Where the song was as the running command began, while a wheel is held in the pass: after a
+    /// stop or a seek nothing else says how far it was held.
+    left: Option<f64>,
     /// The undo key the pass last wrote under: what it holds up to a stop joins that step.
     key: Option<String>,
 }
@@ -986,6 +989,11 @@ fn resize_placements(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     }
 }
 
+/// Runs before every command: notes where the song is while a wheel is held in the pass ([`Take::left`]).
+pub(crate) fn leaving(s: &mut Session) {
+    s.live.automation.left = if s.live.automation.last.iter().any(|w| w.played) { playhead(s) } else { None };
+}
+
 /// Runs after every command, with the project as it was `before`. A parameter that the command
 /// set is recorded into its curve when automation is being recorded; the editor and the clip
 /// properties follow their clips when clips were added or removed; a move of the transport ends
@@ -995,24 +1003,31 @@ fn resize_placements(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
 pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>) -> (Option<String>, Vec<String>) {
     let mut failed = Vec::new();
     resize_placements(s, id, p, before);
+    // The transport moved (a clock's tempo does not move it, nor does the mode it is in already): the pass ends.
     let clocked = id == "controller.clock" && p["message"] != "tempo";
-    if clocked || matches!(id, "transport.play" | "transport.stop" | "transport.toggle" | "transport.seek") {
-        s.live.automation.end();
-    }
-    // Recording stopped (Record disarmed, or Record automation off), the pass ends: a level held
+    let moved =
+        clocked || matches!(id, "transport.play" | "transport.stop" | "transport.toggle" | "transport.seek") || (id == "transport.mode" && !s.song_mode);
+    // So it does when recording stops (Record disarmed, or Record automation off): a level held
     // then is not carried over what played meanwhile by the next move recorded.
     let recording = s.record.record_automation && s.live.armed;
+    let off = std::mem::replace(&mut s.live.automation.recording, recording) && !recording;
+    let left = s.live.automation.left.take();
     let mut flushed = None;
-    if std::mem::replace(&mut s.live.automation.recording, recording) && !recording {
-        // A wheel still held when it stops holds its level up to there, in the pass's step:
-        // stopped by Record or Record automation going off, or a take closing. (An undo that
-        // takes recording back writes nothing into the project it puts back.)
-        let stops = matches!(id, "transport.record" | "options.recordAutomation" | "record.pass");
-        if let Some(song) = playhead(s).filter(|_| stops) {
+    if moved || off {
+        // A wheel still held when it ends holds its level up to there, in the pass's step: ended by
+        // the transport, by Record or Record automation going off, or by a take closing. (An undo
+        // that takes recording back writes nothing into the project it puts back.)
+        let stops = moved || matches!(id, "transport.record" | "options.recordAutomation" | "record.pass");
+        if let Some(song) = left.filter(|_| stops) {
+            // All of the holds or none: a failed one leaves nothing of those before it.
+            let kept = s.project.clone();
             match flush(s, song) {
                 Ok(true) => flushed = Some(s.live.automation.key.clone()),
                 Ok(false) => {}
-                Err(e) => failed.push(format!("the held level was not recorded up to the stop: {e}")),
+                Err(e) => {
+                    s.project = kept;
+                    failed.push(format!("the held level was not recorded up to the stop: {e}"));
+                }
             }
         }
         s.live.automation.end();
@@ -3031,6 +3046,111 @@ mod tests {
         }
         assert!(heard(&s, &target, 24.0).is_some_and(|level| close(level, 0.5)), "{:?}", heard(&s, &target, 24.0));
         assert!(heard(&s, &target, released + 1.0).is_some_and(|level| !close(level, up)));
+    }
+
+    #[test]
+    fn a_wheel_held_when_the_transport_stops_or_moves_is_written_up_to_there() {
+        for (id, p) in [
+            ("transport.stop", json!({})),
+            ("transport.toggle", json!({})),
+            ("transport.seek", json!({"tick": 0})),
+            ("transport.mode", json!({"mode": "pattern"})),
+        ] {
+            let mut s = Session::default();
+            run(&mut s, "channel.settings", json!({"bend_range": 12}));
+            let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+            first_bar(&mut s, &pitch);
+            record_song(&mut s);
+            let (before, steps) = (s.project.clone(), s.history().0.len());
+            play_to(&s, 48.0);
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+            // Held past the end of its one-bar clip, into bar 3.
+            play_to(&s, 960.0);
+            run(&mut s, id, p);
+            for at in [300.0, 400.0, 1.5 * 384.0, 900.0] {
+                assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, 0.625)), "{id}: at {at} {:?}", heard(&s, &pitch, at));
+            }
+            // It is one step with the bend, and the wheel let go afterwards writes nothing.
+            assert_eq!(s.history().0.len(), steps + 1, "{id}");
+            if id != "transport.seek" {
+                let written = s.project.clone();
+                run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+                assert_eq!(s.project.automation, written.automation, "{id}");
+            }
+            run(&mut s, "edit.undo", json!({}));
+            if id != "transport.seek" {
+                assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wheel_move_undone_is_not_written_back_when_recording_stops() {
+        for off in ["transport.record", "options.recordAutomation", "transport.stop"] {
+            let mut s = Session::default();
+            run(&mut s, "channel.settings", json!({"bend_range": 12}));
+            let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+            first_bar(&mut s, &pitch);
+            record_song(&mut s);
+            let flat = s.project.automation.clone();
+            play_to(&s, 48.0);
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+            assert_ne!(s.project.automation, flat);
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(s.project.automation, flat);
+            let redo = s.history().1.len();
+            // Recording goes on, then stops with the wheel still held: the undone bend stays undone.
+            play_to(&s, 192.0);
+            run(&mut s, off, if off == "transport.record" { json!({"on": false}) } else { json!({}) });
+            assert_eq!((&s.project.automation, s.history().1.len()), (&flat, redo), "{off}");
+            run(&mut s, "edit.redo", json!({}));
+            assert!(heard(&s, &pitch, 60.0).is_some_and(|level| close(level, 0.625)), "{off}: the bend can be redone");
+        }
+    }
+
+    #[test]
+    fn a_hold_that_cannot_be_finished_leaves_none_of_it_behind() {
+        for off in ["transport.record", "transport.stop"] {
+            let mut s = Session::default();
+            run(&mut s, "channel.settings", json!({"bend_range": 12}));
+            let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+            // The first bar's curve has points of its own after the bend.
+            run(&mut s, "automation.add", json!({"target": pitch, "points": [[0, 0.5], [200, 0.4], [300, 0.7], [384, 0.5]]}));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 1, "start": 0, "len": 384}));
+            record_song(&mut s);
+            play_to(&s, 48.0);
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+            for track in 0..s.project.tracks.len() {
+                run(&mut s, "playlist.track", json!({"track": track, "locked": true}));
+            }
+            // Bar 2 has no clip, and with every track locked none can be made there.
+            play_to(&s, 1.5 * 384.0);
+            let (before, steps) = (s.project.clone(), s.history().0.len());
+            let answer = run(&mut s, off, if off == "transport.record" { json!({"on": false}) } else { json!({}) });
+            assert!(answer["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{off}: {answer}");
+            assert_eq!((&s.project, s.history().0.len()), (&before, steps), "{off}: part of the hold was kept");
+        }
+    }
+
+    #[test]
+    fn a_wheel_written_into_curves_with_output_ranges_plays_back_as_bent() {
+        // Bar 1's curve covers half of the range, bar 3's is upside down: each draws the level its own way.
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        run(&mut s, "automation.range", json!({"automation": 0, "min": 0.4, "max": 0.9}));
+        run(&mut s, "automation.add", json!({"target": pitch, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "track": 1, "start": 768, "len": 384}));
+        run(&mut s, "automation.range", json!({"automation": 1, "min": 1, "max": 0}));
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        play_to(&s, 960.0);
+        run(&mut s, "transport.stop", json!({}));
+        for at in [100.0, 300.0, 1.5 * 384.0, 800.0, 940.0] {
+            assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, 0.625)), "at {at}: {:?}", heard(&s, &pitch, at));
+        }
     }
 
     #[test]
