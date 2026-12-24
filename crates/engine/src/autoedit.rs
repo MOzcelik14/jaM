@@ -605,15 +605,21 @@ fn playhead(s: &Session) -> Option<f64> {
 /// twice): the one the renderer plays there (the last of its clips heard), else the last of them
 /// unmuted.
 fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick, (i64, Tick))> {
+    placed_clip(s, target, song).map(|(curve, at, place, _)| (curve, at, place))
+}
+
+/// [`placed`], with the playlist clip that places it: the one the renderer plays there, which
+/// another placement of the same curve at the same start does not stand in for.
+fn placed_clip(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick, (i64, Tick), usize)> {
     let p = &s.project;
-    let under = || p.clips.iter().rev().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end()));
-    let of = |c: &loopcraft_project::Clip| {
+    let under = || p.clips.iter().enumerate().rev().filter(|(_, c)| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end()));
+    let of = |(i, c): (usize, &loopcraft_project::Clip)| {
         let ClipSource::Automation { index } = c.source else { return None };
         let playing = p.automation.get(index).is_some_and(|a| a.target == *target);
         let at = (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick;
-        playing.then(|| (index, at, (i64::from(c.start) - i64::from(c.offset), c.start)))
+        playing.then(|| (index, at, (i64::from(c.start) - i64::from(c.offset), c.start), i))
     };
-    under().filter(|c| p.track_audible(c.track)).find_map(of).or_else(|| under().find_map(of))
+    under().filter(|(_, c)| p.track_audible(c.track)).find_map(of).or_else(|| under().find_map(of))
 }
 
 /// The level of `target` the song plays at song position `song`: read as the renderer reads it,
@@ -681,13 +687,6 @@ fn open(s: &mut Session, target: &Target, flat: f32, song: f64, held: bool) -> R
     placing.map(drop)
 }
 
-/// The playlist clip that places curve `curve` with its start at song tick `origin`, from `start`.
-fn clip_of(p: &Project, curve: usize, (origin, start): (i64, Tick)) -> Option<usize> {
-    p.clips.iter().position(|c| {
-        c.start == start && i64::from(c.start) - i64::from(c.offset) == origin && matches!(c.source, ClipSource::Automation { index } if index == curve)
-    })
-}
-
 /// The curve playlist clip `clip` plays, given to that clip alone first when another clip plays
 /// the same curve over any of its ticks from `from` up to `to`: what is held there is held in this clip only.
 fn own(s: &mut Session, clip: usize, (from, to): (Tick, Tick)) -> Result<usize> {
@@ -695,7 +694,8 @@ fn own(s: &mut Session, clip: usize, (from, to): (Tick, Tick)) -> Result<usize> 
     let gone = || Error::NotFound("the automation clip is gone".into());
     let source = p.clips.get(clip).ok_or_else(gone)?.source.clone();
     let ClipSource::Automation { index } = source else { return Err(gone()) };
-    let shared = p.clips.iter().enumerate().any(|(i, c)| i != clip && c.source == source && c.offset < to && from < c.offset.saturating_add(c.len));
+    // (Another arrangement's placements play it too: `all_clips` lists this one's first.)
+    let shared = p.all_clips().enumerate().any(|(i, c)| i != clip && c.source == source && c.offset < to && from < c.offset.saturating_add(c.len));
     if !shared {
         return Ok(index);
     }
@@ -737,7 +737,7 @@ fn carry(s: &mut Session, target: &Target, level: f32, since: i64, song: f64) ->
         if at >= end {
             break;
         }
-        let Some((curve, _, place)) = placed(s, target, f64::from(at)) else {
+        let Some((_, _, place, clip)) = placed_clip(s, target, f64::from(at)) else {
             let clips = s.project.clips.len();
             open(s, target, level, f64::from(at), true)?;
             if s.project.clips.len() == clips || placed(s, target, f64::from(at)).is_none() {
@@ -745,7 +745,6 @@ fn carry(s: &mut Session, target: &Target, level: f32, since: i64, song: f64) ->
             }
             continue;
         };
-        let Some(clip) = clip_of(&s.project, curve, place) else { break };
         let Some(over) = s.project.clips.get(clip).map(loopcraft_project::Clip::end).filter(|over| *over > at) else { break };
         if over > end {
             // The clip the move is in.
@@ -774,9 +773,7 @@ fn flush(s: &mut Session, song: f64) -> Result<bool> {
         if placed(s, &target, song).map(|(curve, _, (origin, start))| (curve, origin, start)) != Some(clip_at) {
             carry(s, &target, level, since, song)?;
         }
-        if let Some((curve, at, place)) = placed(s, &target, song)
-            && let Some(clip) = clip_of(&s.project, curve, place)
-        {
+        if let Some((_, at, place, clip)) = placed_clip(s, &target, song) {
             let from = Tick::try_from(since.saturating_add(1).max(i64::from(place.1)) - place.0).unwrap_or(at).min(at);
             let curve = own(s, clip, (from, at.saturating_add(1)))?;
             hold(s, curve, (from, at), level, None)?;
@@ -820,8 +817,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         open(s, target, held.unwrap_or(flat), song, held.is_some())?;
     }
     if let Some((.., since)) = carried
-        && let Some((curve, at, place)) = placed(s, target, song)
-        && let Some(clip) = clip_of(&s.project, curve, place)
+        && let Some((_, at, place, clip)) = placed_clip(s, target, song)
     {
         // (What this clip plays of a curve another clip plays too is this clip's alone from here.)
         let from = Tick::try_from(since.saturating_add(1).max(i64::from(place.1)) - place.0).unwrap_or(at).min(at);
@@ -829,9 +825,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     }
     // What this placement plays of a curve another placement plays too is made its own before
     // anything is written there: the move is heard where it was made, not again in the other.
-    if let Some((curve, at, place)) = placed(s, target, song)
-        && let Some(clip) = clip_of(&s.project, curve, place)
-    {
+    if let Some((_, at, _, clip)) = placed_clip(s, target, song) {
         own(s, clip, (at.saturating_sub(1), MAX_TICK))?;
     }
     let Some((clip, at, (origin, start))) = placed(s, target, song) else { return Ok(false) };
@@ -1797,6 +1791,40 @@ mod tests {
         for (at, want) in [(300.0, 0.625), (400.0, 0.625), (500.0, 0.5), (384.0 + 288.0, 0.5), (384.0 + 300.0, 0.5)] {
             assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, want)), "at {at}: {:?}, not {want}", heard(&s, &pitch, at));
         }
+    }
+
+    #[test]
+    fn a_move_is_written_in_the_placement_heard_and_no_other() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        // One flat curve placed twice over bar 1 (the later one listed is heard) and again in bar 2.
+        run(&mut s, "automation.add", json!({"target": pitch, "points": [[0, 0.5], [384, 0.5]]}));
+        for (track, start) in [(1, 0), (2, 0), (1, 384)] {
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "track": track, "start": start, "len": 384}));
+        }
+        record_song(&mut s);
+        play_to(&s, 288.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        play_to(&s, 300.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        assert!(heard(&s, &pitch, 288.0).is_some_and(|level| close(level, 0.625)), "{:?}", heard(&s, &pitch, 288.0));
+        assert!(heard(&s, &pitch, 384.0 + 288.0).is_some_and(|level| close(level, 0.5)), "bar 2 bent too: {:?}", heard(&s, &pitch, 384.0 + 288.0));
+    }
+
+    #[test]
+    fn a_move_into_a_curve_another_arrangement_places_is_written_in_this_one_alone() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        run(&mut s, "arrangement.clone", json!({}));
+        let original = s.project.automation[0].clone();
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        assert!(heard(&s, &pitch, 60.0).is_some_and(|level| close(level, 0.625)), "{:?}", heard(&s, &pitch, 60.0));
+        assert_eq!(s.project.automation[0], original, "the other arrangement's curve was written");
     }
 
     #[test]
