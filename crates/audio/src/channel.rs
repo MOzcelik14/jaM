@@ -160,12 +160,17 @@ impl Room {
 
     /// The events the first strike of `key` becomes on `ch`: the note and each echo that lands on
     /// a key, as [`own_within`] places them. An arpeggio's first step may be another key of the
-    /// chord, so on an instrument that arpeggiates every echo counts.
+    /// chord, an octave or more up, so on an instrument that arpeggiates it is the most echoes
+    /// that land on a key from any first key.
     fn strike(ch: &Channel, key: u8) -> usize {
         let s = &ch.settings;
         let echoes = i32::from(s.echoes());
         if s.arp() != 0 {
-            return 1 + echoes as usize;
+            let all = 1 + echoes as usize;
+            return match i32::from(s.echo_pitch()).unsigned_abs() as usize {
+                0 => all,
+                pitch => all.min(127 / pitch + 1),
+            };
         }
         let first = i32::from(key) + i32::from(s.coarse());
         (0..=echoes).filter(|e| (0..128).contains(&(first + e * i32::from(s.echo_pitch())))).count()
