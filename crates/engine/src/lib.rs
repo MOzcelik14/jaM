@@ -23,6 +23,7 @@ pub mod bounce;
 pub mod catalog;
 mod chansettings;
 mod chanstate;
+mod clipcursor;
 pub mod clips;
 mod commands;
 pub mod composer;
@@ -49,14 +50,16 @@ mod slicer;
 pub mod songs;
 pub mod steps;
 mod stretch;
+pub mod surface;
 pub mod templates;
 pub mod tempolane;
+mod unpack;
 pub mod userpresets;
 pub mod views;
 pub mod workspace;
 
 pub use chanstate::CHANNEL_STATE_EXTENSION;
-pub use commands::Command;
+pub use commands::{Command, PLAYLIST_GRID};
 pub use routing::{MAX_INSERTS, MIXER_STATE_EXTENSION, MixerLayout};
 
 /// Every command, assembled once from the modules that define them. To add a group of commands,
@@ -103,6 +106,8 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         jobs::COMMANDS,
         midiio::COMMANDS,
         perform::COMMANDS,
+        clipcursor::COMMANDS,
+        surface::COMMANDS,
     ]
     .concat()
 });
@@ -161,6 +166,11 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// What the commands of one gesture share: the command and its `drag`.
+fn gesture_key(id: &str, params: &Value) -> Option<String> {
+    params.get("drag").and_then(Value::as_str).map(|drag| format!("{id}:{drag}"))
+}
+
 /// The colour theme. Serde data like the rest of the view, so agents can read and set it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,6 +215,8 @@ pub struct View {
     /// The list of controller links, and the on-screen keyboard and pads.
     pub remote_control: bool,
     pub touch_controller: bool,
+    /// Tools ▸ Control creator: the control surface, where its controls are added, named and linked.
+    pub control_creator: bool,
     /// The pickers and the smaller tool windows.
     pub tools: views::Tools,
     /// The file settings, the plugin manager or the background options: closed, or the one that is open.
@@ -251,6 +263,7 @@ impl Default for View {
             midi_import: None,
             remote_control: false,
             touch_controller: false,
+            control_creator: false,
             tools: views::Tools::default(),
             workspace: None,
             composer: composer::State::default(),
@@ -315,22 +328,91 @@ fn prune(project: &mut Arc<Project>) {
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
+/// Equal-looking tracks and effects can still be different destinations for live audio.
+fn same_project(a: &Arc<Project>, b: &Arc<Project>) -> bool {
+    Arc::ptr_eq(a, b) || (**a == **b && loopcraft_project::same_effects(a, b))
+}
+
+/// Whether the edit from `a` to `b` changed what the channel rack shows, and what the mixer shows. Every field is
+/// named, so a new one has to say here who shows it.
+fn shown_in_panels(a: &Project, b: &Project) -> (bool, bool) {
+    let Project {
+        swing,
+        beats_per_bar,
+        beat_unit,
+        channels,
+        patterns,
+        mixer,
+        tempo,
+        master_pitch,
+        controllers,
+        surface,
+        jumps,
+        play_cut_notes,
+        // The file's own, and the playlist's.
+        version: _,
+        title: _,
+        info: _,
+        tracks: _,
+        track_groups: _,
+        clips: _,
+        automation: _,
+        markers: _,
+        arrangements: _,
+        arrangement: _,
+    } = a;
+    let both = (swing, beats_per_bar, beat_unit, tempo, master_pitch, jumps, play_cut_notes)
+        != (&b.swing, &b.beats_per_bar, &b.beat_unit, &b.tempo, &b.master_pitch, &b.jumps, &b.play_cut_notes)
+        || (channels, controllers, surface) != (&b.channels, &b.controllers, &b.surface);
+    (both || *patterns != b.patterns, both || *mixer != b.mixer || !loopcraft_project::same_effects(a, b))
+}
+
+type HistoryStep = (Arc<Project>, &'static str, bool, Arc<Vec<u64>>);
+
 pub struct Session {
+    /// Checked at dispatch so that a script cannot bypass its caller's restrictions.
+    command_guard: Option<Box<dyn Fn(&str, &Value) -> Result<()> + Send + Sync>>,
     pub project: Arc<Project>,
-    /// Earlier states, oldest first, each with the label of the command that left it.
-    undo: Vec<(Arc<Project>, &'static str)>,
-    redo: Vec<(Arc<Project>, &'static str)>,
+    /// Earlier states, oldest first, each with the label of the command that left it and whether
+    /// that step put playlist tracks elsewhere: an undo or redo of such a step disarms the armed
+    /// track, as the history keeps projects, not where each track went.
+    undo: Vec<HistoryStep>,
+    redo: Vec<HistoryStep>,
+    /// Session-only pattern identities, shared with history until the pattern order changes.
+    pattern_ids: Arc<Vec<u64>>,
+    /// How many times playlist tracks have been put elsewhere: by a command (insert, delete,
+    /// move) or by an undo or redo of such a step. A command or script that changed it is one.
+    pub(crate) track_edits: u64,
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
+    /// How many times audio was registered under each sample name: what is drawn from a sample is
+    /// made again when its audio is replaced under the same name.
+    sample_revisions: std::collections::HashMap<String, u64>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
     pub pattern: usize,
     pub channel: usize,
     pub insert: usize,
+    /// The mixer tracks selected together, whose faders move as one: see [`Session::inserts`].
+    /// Positions, so whatever renumbers the tracks ends it.
+    pub together: Vec<usize>,
+    /// How many times the mixer tracks may have been renumbered: moved, added or deleted, by an
+    /// undo or redo, or by another project. What a UI keeps by a track's place was another's then.
+    pub(crate) mixer_edits: u64,
+    /// The [`Session::mixer_edits`] the renderer's meters were last installed at.
+    metered: u64,
     pub song_mode: bool,
     pub metronome: bool,
+    /// Saved preference and its track instance, retained while deletion can be undone.
+    metronome_insert: Option<(i32, u64)>,
+    monitor_insert: Option<(i32, u64)>,
+    /// The mixer tracks in the order the project's file has them (as opened or last saved), by
+    /// instance: the click's saved slot counts in this order, so a revert finds its track.
+    saved_mixer: Vec<u64>,
+    /// Playback goes at half the project's tempo, which stays as it is. Never saved.
+    pub half_speed: bool,
     /// The region (start, end) in ticks that song-mode playback loops over.
     pub loop_range: Option<(u32, u32)>,
     /// The computer keyboard plays the selected channel.
@@ -350,6 +432,10 @@ pub struct Session {
     pub dirty: bool,
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
+    /// The revision that last changed what the channel rack shows, and the one for the mixer: a clip dragged in the
+    /// playlist moves neither, so neither panel is laid out again for it.
+    pub rack_revision: u64,
+    pub mixer_revision: u64,
     last_drag: Option<String>,
     /// Clock readings of the current run of tempo taps.
     pub(crate) taps: Vec<f64>,
@@ -358,11 +444,13 @@ pub struct Session {
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
     /// The steps of a channel rack row taken by `step.copyRow`.
-    pub(crate) steps: Vec<loopcraft_project::Note>,
+    pub(crate) steps: Option<Vec<loopcraft_project::Note>>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
+    /// The jumps that follow the marker held in the `marker.set` drag going on.
+    pub(crate) marker_drag: Option<arrange::MarkerDrag>,
     /// The effect slot copied in the mixer.
-    pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
+    effect_clip: Option<routing::CopiedEffect>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
     /// What scripts answered, and the macro being recorded (View ▸ Script output).
@@ -390,22 +478,35 @@ impl Default for Session {
 }
 
 impl Session {
-    pub fn new(project: Project) -> Self {
+    pub fn new(mut project: Project) -> Self {
+        autoedit::restore_placement_modes(&mut project);
         let mut project = Arc::new(project);
         prune(&mut project);
+        let saved_mixer = project.mixer.iter().map(|t| t.instance).collect();
         let bank = Arc::new(SampleBank::new());
         let mut s = Session {
+            command_guard: None,
             renderer: Arc::new(Mutex::new(Renderer::new(project.clone(), bank.clone(), DEFAULT_SAMPLE_RATE))),
             project,
+            pattern_ids: Arc::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            track_edits: 0,
             bank,
+            sample_revisions: std::collections::HashMap::new(),
             restretch: Arc::default(),
             pattern: 0,
             channel: 0,
             insert: 0,
+            together: Vec::new(),
+            mixer_edits: 0,
+            metered: 0,
             song_mode: false,
             metronome: false,
+            metronome_insert: None,
+            monitor_insert: None,
+            saved_mixer,
+            half_speed: false,
             loop_range: None,
             typing_keyboard: true,
             record_audio: false,
@@ -417,12 +518,15 @@ impl Session {
             path: None,
             dirty: false,
             revision: 0,
+            rack_revision: 0,
+            mixer_revision: 0,
             last_drag: None,
             taps: Vec::new(),
             autosaved: None,
             clipboard: Vec::new(),
-            steps: Vec::new(),
+            steps: None,
             clips: arrange::Clipboard::default(),
+            marker_drag: None,
             effect_clip: None,
             log: std::collections::VecDeque::new(),
             scripts: scripts::Console::default(),
@@ -470,26 +574,60 @@ impl Session {
         if self.rack_held.stale(&self.project, |then, now| ids(then) == ids(now)) {
             let now = ids(&self.project);
             self.view.rack.selected.retain(|id| now.contains(id));
+            self.live.retain_channels(&now);
         }
         audioedit::check(self);
+        // Audio takes are cut and placed at the real tempo: Record armed to capture audio plays at full speed.
+        let half_speed = self.half_speed_active();
         let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
-        let lead_in = self.lead_in();
+        let (lead_in, count_bars, recording) = (self.lead_in(), self.record.precount_bars, self.live.armed);
+        let start = if self.record.remember_start { self.live.start } else { 0.0 };
         let performing = (self.perform.on, f64::from(self.perform.home));
-        let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
-        let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
-        // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
-        // round by itself past its last loop marker passes the first until the next command.
-        // Follow the playhead from the host's frame if that shows.
-        let (loop_range, staged) = (self.looped(pos), basis.stage(project.clone()));
-        let (stretched, impulses, (hosts, rate), _replaced) = self.with_renderer(|r| {
-            r.metronome = metronome;
-            r.set_monitor(monitor);
-            r.lead_in = lead_in;
-            r.set_loop(loop_range);
-            r.mode = mode;
-            r.perform(performing.0, performing.1);
-            (r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone())))
-        });
+        let (monitor, click) = self.follow_input_routes();
+        let monitor = self.monitor_input.then_some(monitor as usize);
+        let metronome_track = match click {
+            -1 => Some(0),
+            0 => None,
+            insert => usize::try_from(insert).ok(),
+        };
+        let click_sound = prefs::with(|p| p.metronome_sound);
+        // The tracks were renumbered: the peaks the meters gathered by place go with the project
+        // they were heard in, or the next frame shows them on other tracks.
+        let renumbered = std::mem::replace(&mut self.metered, self.mixer_edits) != self.mixer_edits;
+        // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
+        // finished loading, which plan other delays; a device that opened at another rate).
+        let (stretched, impulses, (hosts, rate), _replaced) = loop {
+            let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
+            // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
+            // round by itself past its last loop marker passes the first until the next command.
+            // Follow the playhead from the host's frame if that shows.
+            let (loop_range, mut staged) = (self.looped(pos), Some(basis.stage(project.clone())));
+            let installed = self.with_renderer(|r| {
+                let staged = staged.take_if(|staged| r.current(staged))?;
+                (r.metronome, r.click_sound, r.metronome_track) = (metronome, click_sound, metronome_track);
+                r.set_half_speed(half_speed);
+                r.set_monitor(monitor);
+                if recording != r.recording {
+                    r.recording_end = (!recording && r.playing).then(|| r.pos_ticks());
+                }
+                if recording != r.recording || mode != r.mode {
+                    r.recording_start = (recording && r.playing).then(|| r.pos_ticks());
+                }
+                (r.lead_in, r.count_bars, r.recording, r.start) = (lead_in, count_bars, recording, start);
+                r.set_loop(loop_range);
+                r.mode = mode;
+                r.perform(performing.0, performing.1);
+                if renumbered {
+                    r.forget_peaks();
+                }
+                Some((r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone()))))
+            });
+            if let Some(installed) = installed {
+                break installed;
+            }
+            // (The stale staging goes here, off the renderer's lock.)
+            drop(staged);
+        };
         if !stretched.fits(&project, &bank) || !impulses.fits(&project, &bank) || !hosts.fits(&project, rate) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
         }
@@ -523,7 +661,9 @@ impl Session {
                 if font {
                     loopcraft_audiofile::parse_sf2(&bytes).map(|parsed| self.add_soundfont(path, parsed))
                 } else {
-                    loopcraft_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_sample(path, buf))
+                    // The markers a WAV file holds are where a Slicer in Markers mode cuts it.
+                    let markers = loopcraft_audiofile::wav_markers(&bytes);
+                    loopcraft_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_marked_sample(path, buf, markers))
                 }
                 .map_err(|e| e.to_string())
             });
@@ -558,14 +698,35 @@ impl Session {
 
     /// Registers decoded audio under `name` (the web app and tests have no file system).
     pub fn add_sample(&mut self, name: &str, buf: AudioBuffer) {
+        self.add_marked_sample(name, buf, Vec::new());
+    }
+
+    /// [`Session::add_sample`] with the frames marked in the audio (a WAV file's cue points),
+    /// where a Slicer in Markers mode cuts it.
+    pub fn add_marked_sample(&mut self, name: &str, buf: AudioBuffer, mut markers: Vec<usize>) {
         let bank = Arc::make_mut(&mut self.bank);
         // The Slicer cuts at the transients: they are found here, once, not while notes play.
         bank.onsets.insert(name.to_string(), loopcraft_dsp::onsets(&buf).into());
+        markers.sort_unstable();
+        markers.dedup();
+        if markers.is_empty() {
+            bank.markers.remove(name);
+        } else {
+            bank.markers.insert(name.to_string(), markers.into());
+        }
         bank.insert(name.to_string(), Arc::new(buf));
+        *self.sample_revisions.entry(name.to_string()).or_default() += 1;
     }
 
     pub fn sample(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
         self.bank.get(name)
+    }
+
+    /// The revision of the sample `name`: it changes each time audio is registered under the name
+    /// ([`Session::add_sample`]), so a picture of the sample is redrawn only when the sample
+    /// changes. 0 for a name with no audio.
+    pub fn sample_revision(&self, name: &str) -> u64 {
+        self.sample_revisions.get(name).copied().unwrap_or(0)
     }
 
     /// Registers a parsed SoundFont under `name`, as [`Session::add_sample`] does audio.
@@ -595,15 +756,53 @@ impl Session {
         !self.redo.is_empty()
     }
 
+    /// The selected mixer tracks, ascending: those selected together while the selected insert is
+    /// one of them, else the selected insert alone.
+    pub fn inserts(&self) -> Vec<usize> {
+        if self.together.contains(&self.insert) { self.together.clone() } else { vec![self.insert] }
+    }
+
+    /// Counts the times the mixer tracks may have been renumbered (see [`Session::together`]): a UI
+    /// that keeps something by a track's place forgets it when this changes.
+    pub fn mixer_edits(&self) -> u64 {
+        self.mixer_edits
+    }
+
+    /// The mixer tracks went from `before` to the project now by the command `id`: when they may
+    /// have been renumbered, those selected together are other tracks now, and the selection ends.
+    fn renumbered(&mut self, before: &Project, id: &str) {
+        if id == "mixer.moveInsert" || before.mixer.len() != self.project.mixer.len() {
+            self.together.clear();
+            self.mixer_edits = self.mixer_edits.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn step_history(&mut self, back: bool) -> bool {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some((p, label)) = from.pop() else { return false };
+        let Some((p, label, moves_tracks, ids)) = from.pop() else { return false };
         // The focus is an index: it follows its channel to where the step leaves it.
         let focus = self.project.channels.get(self.channel).map(|c| c.id);
         self.channel = p.channels.iter().position(|c| Some(c.id) == focus).unwrap_or(self.channel);
-        to.push((std::mem::replace(&mut self.project, p), label));
+        // The armed track is an index too, but a step that put tracks elsewhere does not say
+        // where: a take must not land on a track that was not armed. Stepping over it puts tracks
+        // elsewhere again, which a command that undoes or redoes it is told by the count.
+        if moves_tracks {
+            self.view.arrange.armed = None;
+            self.track_edits = self.track_edits.wrapping_add(1);
+        }
+        self.controllers.retain_waiting(|target| routing::same_target(&self.project, &p, target));
+        to.push((std::mem::replace(&mut self.project, p), label, moves_tracks, std::mem::replace(&mut self.pattern_ids, ids)));
+        self.last_drag = None;
+        self.scripts.stepped = self.scripts.stepped.wrapping_add(1);
+        // The step may hold any number of mixer track moves (a script's), and tracks alike look the
+        // same in either order: the tracks selected together may be others now.
+        self.together.clear();
+        self.mixer_edits = self.mixer_edits.wrapping_add(1);
+        // A step can also swap identical patterns and remap their clips.
+        self.view.arrange.pattern_picks = None;
         self.dirty = true;
         midiio::forget_places(self);
+        self.live.follow_patterns(&|_| None);
         true
     }
 
@@ -612,24 +811,38 @@ impl Session {
     pub(crate) fn replace_project(&mut self, mut project: Project, path: Option<String>) -> Vec<String> {
         // Whatever the project came from, it is held to what the commands keep true of it.
         let mut warnings = project.sanitise();
+        autoedit::restore_placement_modes(&mut project);
         self.perform = perform::State::default();
+        self.live.start = 0.0;
         self.with_renderer(|r| {
             r.perform(false, 0.0);
+            r.start = 0.0;
             r.stop();
         });
         self.cancel_placing_jobs();
+        self.metronome_insert = None;
+        self.monitor_insert = None;
         self.project = Arc::new(project);
         prune(&mut self.project);
+        self.saved_mixer = self.project.mixer.iter().map(|t| t.instance).collect();
+        self.pattern_ids = Arc::default();
+        self.view.composer.render = None;
         self.undo.clear();
         self.redo.clear();
         self.path = path;
         self.dirty = false;
+        // The work it replaces was saved or discarded: its recovery copy goes with it.
+        self.clear_autosave();
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
+        self.together.clear();
+        self.mixer_edits = self.mixer_edits.wrapping_add(1);
         // The tool in hand is the user's, not the project's.
         self.view.arrange = self.view.arrange.kept();
         self.view.rack = steps::State::default();
+        self.live.retain_channels(&[]);
         midiio::forget_places(self);
+        self.live.follow_patterns(&|_| None);
         autoedit::forget(self);
         // Its reverbs' impulse responses are checked whether they are read now or were in the bank.
         let reverbs: Vec<Plugin> = self.project.plugins().filter(|p| p.kind == PluginKind::Convolution).cloned().collect();
@@ -637,9 +850,18 @@ impl Session {
         warnings
     }
 
+    /// Apply the host's command policy, including to nested commands in scripts.
+    pub fn with_command_guard(mut self, guard: impl Fn(&str, &Value) -> Result<()> + Send + Sync + 'static) -> Self {
+        self.command_guard = Some(Box::new(guard));
+        self
+    }
+
     /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
     /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if let Some(check) = &self.command_guard {
+            check(id, params)?;
+        }
         let result = self.run(id, params);
         if result.is_ok() {
             controllers::tweaked(self, id, params);
@@ -649,13 +871,33 @@ impl Session {
         result
     }
 
+    /// The project as the gesture in progress found it, the start of its undo step, when command `id` with `params`
+    /// carries that gesture on.
+    pub(crate) fn gesture_base(&self, id: &str, params: &Value) -> Option<&Arc<Project>> {
+        let key = gesture_key(id, params)?;
+        self.undo.last().filter(|_| self.last_drag.as_ref() == Some(&key)).map(|(began, ..)| began)
+    }
+
     fn run(&mut self, id: &str, params: &Value) -> Result<Value> {
         let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
-        let (before, selected) = (self.project.clone(), (self.pattern, self.channel, self.insert));
+        let (before, selected, armed) = (self.project.clone(), (self.pattern, self.channel, self.insert), self.view.arrange.armed);
+        patterns::identify_appended(self);
+        let pattern_ids = self.pattern_ids.clone();
+        let track_edits = self.track_edits;
+        let drag = gesture_key(id, params);
+        // A gesture-relative command applies its totals to the project as the gesture found it: a total clamps once.
+        if cmd.from_gesture_base
+            && cmd.history
+            && let Some(began) = self.gesture_base(id, params).cloned()
+        {
+            self.project = began;
+        }
         let result = (cmd.run)(self, params);
         if result.is_err() {
-            // The selection goes back with the project: it may name what the command made before it failed.
-            (self.project, (self.pattern, self.channel, self.insert)) = (before, selected);
+            // The selection and the armed track go back with the project: they may name what the
+            // command made or moved before it failed.
+            (self.project, (self.pattern, self.channel, self.insert), self.view.arrange.armed) = (before, selected, armed);
+            self.pattern_ids = pattern_ids;
             return result;
         }
         // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.
@@ -663,25 +905,38 @@ impl Session {
         if !Arc::ptr_eq(&before, &self.project) {
             prune(&mut self.project);
             midiio::follow_channel(self);
+            self.renumbered(&before, id);
+            // Before the check below, which takes an edit that left the project as it was for none.
+            pianoroll::follow(self);
         }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the
         // edit made of it anyway, and only as far as the first difference.) Effects that are the
         // same but not the same ones (a paste over its like, a copy moved past its original) are
-        // a change: the renderer tells them apart.
-        if !Arc::ptr_eq(&before, &self.project) && *before == *self.project && loopcraft_project::same_effects(&before, &self.project) {
+        // a change: the renderer tells them apart. So is a track that took the armed one elsewhere
+        // among tracks like it: an undo of the step disarms.
+        if !Arc::ptr_eq(&before, &self.project) && same_project(&before, &self.project) && self.view.arrange.armed == armed && self.pattern_ids == pattern_ids {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {
-            if cmd.history {
-                let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
+            let (rack, mixer) = shown_in_panels(&before, &self.project);
+            self.revision += 1;
+            if rack {
+                self.rack_revision = self.revision;
+            }
+            if mixer {
+                self.mixer_revision = self.revision;
+            }
+            // A recorded pass is one undo step even for linked controller moves.
+            if cmd.history || pass.is_some() {
+                let drag = pass.or(drag);
                 if drag.is_none() || drag != self.last_drag {
-                    self.undo.push((before, cmd.label));
+                    self.undo.push((before, cmd.label, self.track_edits != track_edits, pattern_ids));
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
                     }
                     self.last_drag = drag;
-                } else if self.undo.last().is_some_and(|(began, _)| **began == *self.project) {
+                } else if self.undo.last().is_some_and(|(began, _, _, ids)| same_project(began, &self.project) && ids == &self.pattern_ids) {
                     // The gesture is back where it began: its step would undo nothing. What it
                     // does next starts a step again.
                     self.undo.pop();
@@ -690,7 +945,6 @@ impl Session {
                 self.redo.clear();
                 self.dirty = true;
             }
-            self.revision += 1;
         }
         self.sync();
         result
@@ -709,11 +963,21 @@ impl Session {
             },
             "engine.commands" => Ok(COMMANDS
                 .iter()
-                .map(|c| json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": prefs::shortcut_of(c.id), "params": c.params}))
+                .map(|c| json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": prefs::shortcut_of(c.id), "scope": c.scope, "params": c.params}))
                 .collect()),
             "engine.inspect" => Ok(self.inspect()),
             _ => return None,
         })
+    }
+
+    /// Why a requested half speed is temporarily inactive, if it is.
+    pub fn half_speed_suspended(&self) -> Option<&'static str> {
+        (self.half_speed && self.live.armed && self.record_audio && self.song_mode).then_some("Audio recording is armed in Song mode")
+    }
+
+    /// Whether the transport currently plays at half speed.
+    pub fn half_speed_active(&self) -> bool {
+        self.half_speed && self.half_speed_suspended().is_none()
     }
 
     /// Everything an agent needs to verify its work without a screenshot.
@@ -724,8 +988,8 @@ impl Session {
         let Snapshot { playing, tick: pos, peaks, lanes, load, voices, .. } = heard;
         json!({
             "project": &*self.project,
-            "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert, "inserts": self.inserts()},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "half_speed": self.half_speed, "half_speed_active": self.half_speed_active(), "half_speed_suspended": self.half_speed_suspended(), "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
             "controllers": &self.controllers,
             "view": &self.view,

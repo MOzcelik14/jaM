@@ -1,6 +1,6 @@
 # Instruments
 
-What you can do here: add any of the sixteen built-in instruments to the channel rack, shape its
+What you can do here: add any of the seventeen built-in instruments to the channel rack, shape its
 sound with its knobs, load a factory preset, and automate any knob.
 
 Add one with **+** in the [channel rack](channel-rack.md), from the **Add** menu, from the plugin
@@ -128,14 +128,23 @@ formant, a stretch of the harmonic series and an envelope on the brightness.
 
 ## SoundFont Player
 
-Plays a preset of a SoundFont 2 (`.sf2`) file. Click the bar under the presets to load one; the
-**Preset** knob picks the preset inside it, and **Envelope** chooses between the file's envelope and
-your own. [Parameters](_generated/instruments.md#soundfont-player).
+Click the bar under **Presets** to load a SoundFont 2 (`.sf2`) file. Open **SoundFont preset** to
+choose an instrument by name. The numbers in parentheses give the bank and program. Use the arrow
+keys to move through the menu, Enter to choose or Escape to cancel. Click the file name to load
+another SoundFont.
+
+The **Preset** knob selects the same instruments in file order. **Envelope** chooses between the
+file's envelope and your own. [Parameters](_generated/instruments.md#soundfont-player).
 
 ## Slicer
 
-Cuts a loop into slices, at equal parts or at its hits, and puts one slice on each key. Its window
-shows the loop like the Sampler's. The command *Slices to pattern* (`slicer.toPattern`) writes the
+Cuts a loop into slices, at equal parts, at its hits or at its markers, and puts one slice on each
+key. Its window shows the loop like the Sampler's. *Markers* cuts at the cue points a WAV file holds
+(many audio editors and sample packs write them; the audio editor's **To slicer** does too), and at
+the hits when the file has none. The keys from C5 up hold 68 slices: a file with more markers than
+that plays the rest of the sample, past the 67th marker, as its last slice. Automation curves and
+controllers move *Slice at* between Equal parts and Transients only, so the curves and links of
+older projects pick what they always picked; Markers is chosen in the Slicer's window. The command *Slices to pattern* (`slicer.toPattern`) writes the
 slices into the selected pattern as notes, in order, so the pattern plays the loop and you can
 rearrange it. [Parameters](_generated/instruments.md#slicer).
 
@@ -242,6 +251,20 @@ to check speakers, a room or a chain of effects (put a
 song Rainy Window holds a note of pink noise under its beat for the hiss of a record.
 [Parameters](_generated/instruments.md#noise--tone).
 
+## Piano
+
+An acoustic-style piano for sketching chords and melodies, ready to play as it is added: no
+samples, SoundFonts or downloads. Each note is a struck string: a hammer's knock, then a ring that
+falls fast and lingers on, growing darker as it fades, the way a held piano note does. Low notes
+ring longer than high ones, and a held note ends by itself once it has died away. Play softly and
+the notes are quieter and mellower; strike hard and they are louder and brighter.
+
+**Tone** sets how bright a hard note is, **Velocity tone** how much darker a soft note is (at 0
+velocity changes only the level), **Hammer** how loud the knock is, **Decay** how long a held
+middle C rings (in seconds) and **Release** how long a note takes to fall silent once it is let go,
+as the dampers come down. The presets range from a soft felt piano to a bright pop one and a
+held-pedal wash. [Parameters](_generated/instruments.md#piano).
+
 ## Your own presets
 
 **Save preset…** at the bottom of the PRESETS menu asks for a name and keeps the instrument's (or
@@ -265,16 +288,15 @@ does not know are passed over.
 
 ## Known limits
 
-- No third-party plugins.
-- The Sampler has no factory presets.
+- This page describes the built-in instruments only. In the desktop app, instruments installed on
+  your computer are added from the Add menu, under **Installed**, or from the plugin picker
+  (<kbd>F8</kbd>), under **Installed instruments**: CLAP instruments, and VST3 ones on Windows,
+  Linux and FreeBSD (a VST3 bundle does not load on macOS).
 - The Drum Pads have no samples of their own: LoopCraft ships none. A pad's attack and decay are
   left behind when a kit is split into Sampler channels, and every pad plays through the kit's
-  mixer track. Splitting and collecting kits have no menu entry or button yet.
+  mixer track.
 - The Drum Pads were checked by tests and on screen, with samples made for the purpose; not by ear.
 - A preset keeps the path of its sample, not the audio: move the file and the preset loads without it.
-- Pluck plays sharp, and more so the higher the note: measured at 48 kHz, 7 cents at C5, 10 to 20
-  around the octave above it and nearly half a semitone at C7. The [Tuner](effects.md#loudness-meter-and-tuner)
-  shows it. The demo songs written after First Light use other instruments for their melodies.
 - The Granular was opened and set for this manual without a file loaded.
 - A knob's value is shown as a plain number, in the unit its name gives.
 - The SoundFont Player was not tried with a file for this manual; it has no modulators or filters.

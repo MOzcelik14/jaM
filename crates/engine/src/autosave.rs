@@ -1,8 +1,10 @@
 //! Crash recovery. While a project has unsaved changes, the session keeps a copy in the user's
 //! data folder; a clean save, a clean exit or a new project removes it. If the copy is still there
-//! at start-up, the last session did not end cleanly and its work can be recovered.
+//! at start-up, the last session did not end cleanly and its work can be recovered. Each changed
+//! copy of a project that has a file is also kept among its backups (see [`crate::workspace`]).
 
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use loopcraft_project::Project;
 use serde_json::{Value, json};
@@ -14,6 +16,8 @@ use crate::{Error, Result, Session};
 pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.recover", "Recover unsaved work", "", "", "", |s, _| {
         let project = recovery().ok_or_else(|| Error::NotFound("nothing to recover".into()))?;
+        // The copy being recovered stays on disk, even when this session wrote it.
+        s.autosaved = None;
         let warnings = s.replace_project(project, None);
         // Recovered work has never been saved anywhere the user chose, and its copy is still on disk.
         s.dirty = true;
@@ -58,6 +62,14 @@ pub fn recovery() -> Option<Project> {
     serde_json::from_slice(&crate::read_file(path()?).ok()?).ok()
 }
 
+/// How long ago the recovery copy was written: `None` when there is no copy, or the file system
+/// keeps no time for it, and zero when the clock is behind the copy's time.
+pub fn recovery_age() -> Option<Duration> {
+    // The clock is read only once the file has a time, so a target without files never reads it.
+    let written = std::fs::metadata(path()?).ok()?.modified().ok()?;
+    Some(SystemTime::now().duration_since(written).unwrap_or_default())
+}
+
 /// Removes the recovery copy (after a save, on a clean exit, or when the user declines it).
 pub fn clear() {
     if let Some(path) = path() {
@@ -89,6 +101,15 @@ impl Session {
         let json = serde_json::to_vec(&*self.project).map_err(|e| Error::Io(e.to_string()))?;
         craft_atomic::atomic_write(&path, &json).map_err(io)?;
         self.autosaved = Some(self.revision);
+        // A named project also keeps each changed copy among its backups, stamped with the time it
+        // is written there. From the bytes in hand: another session may replace the shared file.
+        if let Some(project) = &self.path
+            && let Err(e) = crate::workspace::keep_backup(project, None, |part| std::fs::write(part, &json))
+        {
+            // Any revision but this one: the next interval tries again, and a save still clears the copy.
+            self.autosaved = Some(self.revision.wrapping_sub(1));
+            return Err(Error::Io(format!("no backup: {e}")));
+        }
         Ok(true)
     }
 }
@@ -128,6 +149,18 @@ mod tests {
         s.autosave().unwrap();
         s.execute("file.discardRecovery", &json!({})).unwrap();
         assert!(recovery().is_none());
+
+        // Replacing the project (new, template, demo, open, revert) drops the discarded work's copy.
+        s.execute("transport.tempo", &json!({"bpm": 97})).unwrap();
+        assert!(s.autosave().unwrap());
+        s.execute("file.new", &json!({})).unwrap();
+        assert!(recovery().is_none() && s.autosaved.is_none());
+        // Recovering this session's own copy keeps it on disk until the work is saved.
+        s.execute("transport.tempo", &json!({"bpm": 96})).unwrap();
+        assert!(s.autosave().unwrap());
+        s.execute("file.recover", &json!({})).unwrap();
+        assert_eq!(recovery().unwrap().tempo, 96.0);
+        clear();
 
         std::fs::write(dir.join("autosave.loopproj"), b"{ damaged").unwrap();
         assert!(recovery().is_none(), "a damaged copy is ignored, not fatal");

@@ -16,7 +16,7 @@ use crate::analyser::Analyser;
 use crate::hosted::Hosts;
 use crate::impulse::Impulses;
 use crate::more::{Ctx, Envelope, More, Song, run};
-use crate::{cost, cutoff_hz, key_ratio};
+use crate::{cost, cutoff_hz, key_ratio, played_tempo};
 
 enum State {
     Reverb(Box<Reverb>),
@@ -115,6 +115,20 @@ impl State {
         }
     }
 
+    /// Whether a Peak Controller still follows a level down: it brings its target back to its base
+    /// only by hearing the silence, so smart disable does not stand it still before then.
+    fn letting_go(&self) -> bool {
+        matches!(self, State::More(More::Peak(peak)) if peak.level() > SILENT)
+    }
+
+    /// Lets the last of a Peak Controller's level go as it is left out, so its target stands at its
+    /// base while it sleeps rather than a hair off it.
+    fn let_go(&mut self) {
+        if let State::More(More::Peak(peak)) = self {
+            peak.settle(f32::INFINITY);
+        }
+    }
+
     /// Moves an effect at rest on by `frames` of nothing: only where its delay lines write moves.
     fn pass(&mut self, frames: usize) {
         match self {
@@ -172,8 +186,16 @@ fn silent(l: &[f32], r: &[f32]) -> bool {
     l.iter().chain(r).all(|x| x.abs() <= SILENT)
 }
 
-/// Longest delay time kept in memory, in seconds.
-const MAX_DELAY_SECS: f32 = 8.0;
+/// Longest delay time kept in memory, in seconds: twice the 8 a song at its own tempo may set, so
+/// what fits that still fits at half speed ([`crate::Renderer::set_half_speed`]); a beat at the
+/// slowest tempo played (5 BPM: [`crate::played_tempo`]) is 12.
+const MAX_DELAY_SECS: f32 = 16.0;
+
+/// The longest delay time `song` may set, in frames at `sr`: the whole line only at half speed, so
+/// a project keeps the 8 s it has at its own tempo (and in its exports).
+fn longest_delay(song: Song, sr: f32) -> f32 {
+    sr * MAX_DELAY_SECS * if song.slowed { 1.0 } else { 0.5 } - 2.0
+}
 
 /// The most a transient shaper moves the level either way, in dB.
 const SHAPER_DB: f32 = 12.0;
@@ -346,12 +368,17 @@ impl FxChain {
     /// [`FxChain::process_at`] with the song standing still.
     #[cfg(test)]
     pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) -> bool {
-        self.process_at(effects, l, r, key, impulses, &Hosts::default(), sr, tempo, Song::default())
+        self.process_at(effects, l, r, key, impulses, &Hosts::default(), &crate::hosted::Sent::NONE, &[], sr, tempo, Song::default())
     }
 
     /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
     pub fn asleep(&self, effects: &[EffectSlot]) -> usize {
-        self.quiet.iter().zip(effects).filter(|(quiet, slot)| slot.enabled && slot.smart_disable && **quiet >= sleep_after(slot, self.sample_rate)).count()
+        self.quiet
+            .iter()
+            .zip(&self.slots)
+            .zip(effects)
+            .filter(|((quiet, (_, state)), slot)| slot.enabled && slot.smart_disable && **quiet >= sleep_after(slot, self.sample_rate) && !state.letting_go())
+            .count()
     }
 
     /// What the spectrum analyser in `slot` measures: the level of each bin from 0 Hz to half the
@@ -383,8 +410,10 @@ impl FxChain {
 
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
     /// convolution reverbs convolve with, `hosts` the loaded installed effects, `song` where the song is as the block starts, for the
-    /// effects that go by it. Answers whether the chain had to be made first (see
-    /// [`FxChain::new`]): an allocation on the caller's thread.
+    /// effects that go by it. `transports` is where the song is as installed effects are told it,
+    /// at the start of each part of the block, by the frame it starts at ([`crate::hosted::parts`]);
+    /// none noted, standing still at the start at `tempo`. Answers whether the chain had to be made
+    /// first (see [`FxChain::new`]): an allocation on the caller's thread.
     pub fn process_at(
         &mut self,
         effects: &[EffectSlot],
@@ -393,6 +422,8 @@ impl FxChain {
         key: &[Vec<f32>; 2],
         impulses: &Impulses,
         hosts: &Hosts,
+        sent: &crate::hosted::Sent,
+        transports: &[(usize, crate::hosted::Transport)],
         sr: f32,
         tempo: f32,
         song: Song,
@@ -413,7 +444,8 @@ impl FxChain {
             if slot.smart_disable {
                 if !silent(l, r) || (kind == PluginKind::LoFi && crate::lofi::LoFi::sounds(&slot.plugin, &song)) {
                     *quiet = 0;
-                } else if *quiet >= sleep_after(slot, sr) {
+                } else if *quiet >= sleep_after(slot, sr) && !state.letting_go() {
+                    state.let_go();
                     continue;
                 }
             }
@@ -439,14 +471,22 @@ impl FxChain {
                     // One that is not loaded, or that its editor holds this block, passes the sound through.
                     let shared = slot.plugin.hosted.as_deref().and_then(|h| hosts.get(h.uid));
                     let Some(Ok(mut plugin)) = shared.map(|shared| shared.try_lock()) else { continue };
+                    // What automation sends it, for the block it processes now.
+                    // (Only for the plugin they were meant for, as for an instrument.)
+                    let sent = slot.plugin.hosted.as_deref().filter(|h| hosts.plays(h)).map_or(&[][..], |h| sent.of(h.uid));
+                    if !sent.is_empty() {
+                        plugin.automate(sent);
+                    }
                     if mix < 1.0 {
                         for (keep, side) in dry.iter_mut().zip([&*l, &*r]) {
                             keep.clear();
                             keep.extend_from_slice(side);
                         }
                     }
-                    for (bl, br) in l.chunks_mut(crate::hosted::MAX_BLOCK).zip(r.chunks_mut(crate::hosted::MAX_BLOCK)) {
-                        plugin.process(&[], bl, br);
+                    let still = crate::hosted::Transport { tempo: f64::from(tempo), ..Default::default() };
+                    for (start, end, transport) in crate::hosted::parts(transports, l.len(), &still) {
+                        let (Some(bl), Some(br)) = (l.get_mut(start..end), r.get_mut(start..end)) else { break };
+                        plugin.process(&[], transport, bl, br);
                     }
                     if mix < 1.0 {
                         for (side, keep) in [&mut *l, &mut *r].into_iter().zip(dry.iter()) {
@@ -464,7 +504,7 @@ impl FxChain {
                     });
                 }
                 (PluginKind::Delay, State::Delay(lines)) => {
-                    let samples = (p(0) * 60.0 / tempo.clamp(10.0, 999.0) * sr).min(sr * MAX_DELAY_SECS - 2.0);
+                    let samples = (p(0) * 60.0 / played_tempo(tempo) * sr).min(longest_delay(song, sr));
                     let (feedback, wet, ping_pong) = (p(1), p(2), p(3) >= 0.5);
                     let [dl, dr] = lines.as_mut();
                     run(l, r, mix, |_, l, r| {
@@ -634,7 +674,7 @@ impl FxChain {
                     // trails the left, in cycles (half a cycle is a pan, none a tremolo).
                     let (rate, depth, shape, offset) = if kind == PluginKind::AutoPan {
                         let beats = auto_pan::SYNC_BEATS.get(p(auto_pan::SYNC) as usize).copied().unwrap_or(0.0);
-                        let rate = if beats > 0.0 { tempo.clamp(10.0, 999.0) / 60.0 / beats } else { p(auto_pan::RATE) };
+                        let rate = if beats > 0.0 { played_tempo(tempo) / 60.0 / beats } else { p(auto_pan::RATE) };
                         (rate, p(auto_pan::DEPTH), p(auto_pan::SHAPE) as usize, p(auto_pan::PHASE) / 360.0)
                     } else {
                         (p(0), p(1), 0, if p(2) >= 0.5 { 0.5 } else { 0.0 })
@@ -821,10 +861,10 @@ fn sleep_after(slot: &EffectSlot, sr: f32) -> usize {
 /// The frames by which `slot` delays what passes through it, as it is set: what the mixer makes
 /// up for on the paths beside it ([`crate::pdc`]). Only an effect that looks ahead has any, and
 /// an installed effect the delay it reports.
-pub(crate) fn latency(slot: &EffectSlot, sr: f32) -> usize {
+pub(crate) fn latency(slot: &EffectSlot, sr: f32, hosts: &crate::Hosts) -> usize {
     match slot.plugin.kind {
         PluginKind::Maximizer if slot.enabled => crate::meter::lookahead(&slot.plugin, sr),
-        PluginKind::HostedEffect if slot.enabled => slot.plugin.hosted.as_deref().map_or(0, |h| crate::hosted::delay(h.uid)),
+        PluginKind::HostedEffect if slot.enabled => slot.plugin.hosted.as_deref().map_or(0, |h| hosts.delay(h.uid)),
         _ => 0,
     }
 }

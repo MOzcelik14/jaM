@@ -34,8 +34,8 @@ fn chain_run(plugin_at: impl Fn(usize) -> Plugin, [left, right]: [&[f32]; 2], ke
     for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
         let effects = [EffectSlot { plugin: plugin_at(at), ..EffectSlot::default() }];
         let bus = key.map_or_else(|| vec![0.0; l.len()], |key| key[at..at + l.len()].to_vec());
-        let song = Song { pos: at as f64 * tps, tps, bar: 384.0, stopped: tps == 0.0 };
-        chain.process_at(&effects, l, r, &[bus.clone(), bus], &Impulses::default(), &crate::Hosts::default(), SR, 120.0, song);
+        let song = Song { pos: at as f64 * tps, tps, bar: 384.0, stopped: tps == 0.0, slowed: false };
+        chain.process_at(&effects, l, r, &[bus.clone(), bus], &Impulses::default(), &crate::Hosts::default(), &crate::hosted::Sent::NONE, &[], SR, 120.0, song);
         at += l.len();
     }
     ([l, r], chain)
@@ -461,7 +461,7 @@ fn loudness_meter_reads_the_reference_levels_and_gates_what_is_too_quiet() {
     let mut chain = fx::FxChain::default();
     let mut pass = |audio: &[f32], tps: f64| {
         for (n, block) in audio.chunks(441).enumerate() {
-            let song = Song { pos: n as f64 * 441.0 * tps, tps, bar: 384.0, stopped: tps == 0.0 };
+            let song = Song { pos: n as f64 * 441.0 * tps, tps, bar: 384.0, stopped: tps == 0.0, slowed: false };
             chain.process_at(
                 &slot,
                 &mut block.to_vec(),
@@ -469,6 +469,8 @@ fn loudness_meter_reads_the_reference_levels_and_gates_what_is_too_quiet() {
                 &Default::default(),
                 &Impulses::default(),
                 &crate::Hosts::default(),
+                &crate::hosted::Sent::NONE,
+                &[],
                 SR,
                 120.0,
                 song,
@@ -883,8 +885,20 @@ fn batch3_cost() {
         let (started, mut worst) = (std::time::Instant::now(), std::time::Duration::ZERO);
         for (n, (l, r)) in l.chunks_mut(256).zip(r.chunks_mut(256)).enumerate() {
             let block = std::time::Instant::now();
-            let song = Song { pos: n as f64 * 256.0 * TPS, tps: TPS, bar: 384.0, stopped: false };
-            chain.process_at(&effects, l, r, &Default::default(), &Impulses::default(), &crate::Hosts::default(), SR, 120.0, song);
+            let song = Song { pos: n as f64 * 256.0 * TPS, tps: TPS, bar: 384.0, stopped: false, slowed: false };
+            chain.process_at(
+                &effects,
+                l,
+                r,
+                &Default::default(),
+                &Impulses::default(),
+                &crate::Hosts::default(),
+                &crate::hosted::Sent::NONE,
+                &[],
+                SR,
+                120.0,
+                song,
+            );
             worst = worst.max(block.elapsed());
         }
         println!("{kind:?} {set:?}: {:.2} ms per second of stereo audio at 44.1 kHz, worst block of 256 {worst:?}", started.elapsed().as_secs_f64() * 100.0);

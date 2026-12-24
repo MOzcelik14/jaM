@@ -1,8 +1,8 @@
 //! The file library behind the browser: folders the user has added, listed and searched on
-//! demand, the files they marked as favourites, and audio files auditioned straight to the output
-//! (never through the mix).
+//! demand, the files they marked as favourites, and audio and MIDI files auditioned straight to the
+//! output (never through the mix).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use loopcraft_project::PluginKind;
@@ -43,7 +43,7 @@ pub const COMMANDS: &[Command] = &[
         tag,
     ),
     cmd("browser.tags", "List browser tags", "", "", "", |_, _| Ok(json!(tags()))),
-    cmd("browser.preview", "Preview audio file", "", "", "path", preview),
+    cmd("browser.preview", "Preview audio or MIDI file", "", "", "path (a MIDI file plays through a plain preview tone)", preview),
     cmd("browser.stopPreview", "Stop preview", "", "", "", |s, _| {
         s.with_renderer(|r| r.preview(None));
         Ok(Value::Null)
@@ -170,13 +170,13 @@ fn favorite(_: &mut Session, p: &Value) -> Result<Value> {
         if automation_row(item) {
             return Err(Error::BadParam(format!("{item} is an automation clip: star it with automation.favorite, which keeps the star in the project")));
         }
-        let on = flag(p, "on").unwrap_or(!favorite_items().iter().any(|f| f == item));
+        let on = flag(p, "on")?.unwrap_or(!favorite_items().iter().any(|f| f == item));
         edit(|l| keep(&mut l.items, item, on))?;
         return Ok(json!(favorite_items()));
     }
     let path = path_of(p)?;
     let marked = favorites().iter().any(|f| f == path);
-    let on = flag(p, "on").unwrap_or(!marked);
+    let on = flag(p, "on")?.unwrap_or(!marked);
     // A favourite that has since gone missing can still be taken off the list.
     if on && !Path::new(path).is_file() {
         return Err(Error::NotFound(format!("file {path}")));
@@ -197,7 +197,7 @@ fn tag(_: &mut Session, p: &Value) -> Result<Value> {
         .chars()
         .take(MAX_TAG)
         .collect();
-    let on = flag(p, "on").unwrap_or(!tags().get(key).is_some_and(|had| had.contains(&tag)));
+    let on = flag(p, "on")?.unwrap_or(!tags().get(key).is_some_and(|had| had.contains(&tag)));
     edit(|l| {
         let had = l.tags.entry(key.to_string()).or_default();
         keep(had, &tag, on);
@@ -267,8 +267,12 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
 /// the top first, and whether the walk stopped before it had seen everything.
 fn find_files(query: &str, limit: usize) -> (Vec<Value>, bool) {
     let mut queue: VecDeque<(PathBuf, usize)> = folders().into_iter().map(|f| (PathBuf::from(f), 0)).collect();
-    let (mut found, mut budget) = (Vec::new(), MAX_WALK);
+    let (mut found, mut budget, mut seen) = (Vec::new(), MAX_WALK, HashSet::new());
     while let Some((dir, depth)) = queue.pop_front() {
+        // A folder added twice, inside another added one or reached again by a link is read once.
+        if !seen.insert(std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())) {
+            continue;
+        }
         // A folder that cannot be read (gone, or not ours to read) has nothing to offer.
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
@@ -316,6 +320,12 @@ fn search(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
+    s.with_renderer(|r| r.preview(None));
+    if kind_of(Path::new(path)) == "midi" {
+        let (audio, info) = crate::midiio::preview(path)?;
+        s.with_renderer(|r| r.preview(Some(std::sync::Arc::new(audio))));
+        return Ok(info);
+    }
     let size = std::fs::metadata(path).map_err(|e| Error::Io(format!("{path}: {e}")))?.len();
     if size > MAX_PREVIEW_BYTES {
         return Err(Error::BadParam(format!("{path} is too large to preview ({} MB)", size / (1024 * 1024))));
@@ -431,6 +441,30 @@ mod tests {
         }
         s.execute("browser.removeFolder", &json!({"path": path})).unwrap();
         assert!(!s.can_undo(), "searching and starring are not edits");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_lists_a_file_once_when_added_folders_overlap() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-library-overlap-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for file in ["qxoverlap kick.wav", "sub/qxoverlap snare.wav"] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        let (path, sub) = (dir.to_string_lossy().into_owned(), dir.join("sub").to_string_lossy().into_owned());
+        let added = [path.clone(), sub, format!("{path}{}", std::path::MAIN_SEPARATOR)];
+
+        let mut s = Session::default();
+        for folder in &added {
+            s.execute("browser.addFolder", &json!({"path": folder})).unwrap();
+        }
+        let found = s.execute("browser.search", &json!({"query": "qxoverlap"})).unwrap();
+        let mut names: Vec<_> = found["matches"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["qxoverlap kick.wav", "qxoverlap snare.wav"], "each file once");
+        for folder in &added {
+            s.execute("browser.removeFolder", &json!({"path": folder})).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

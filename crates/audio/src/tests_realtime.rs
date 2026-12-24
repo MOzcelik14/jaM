@@ -95,9 +95,16 @@ fn played(r: &mut Renderer, block: usize, frames: usize) -> AudioBuffer {
 /// trigger), and its convolution reverb takes its mix where the sound goes in, not where it comes
 /// out (`sent` in the reverb's arm of the effect chain). With those two left as they were, the
 /// values before still held: 0x5cd5_00f1_3bf1_b4b8 offline, 0xd790_5486_34b9_fea9,
-/// 0x89d7_d067_5f42_af7b and 0x2462_ef14_6298_1110 looping.
-pub(super) const OFFLINE: u64 = 0xbab3_8349_f743_db98;
-const LOOPING: [(usize, u64); 3] = [(64, 0xc2cb_b066_a0b4_9bad), (256, 0x9015_2b26_9fe0_1610), (1024, 0x59ae_1712_be93_c5e3)];
+/// 0x89d7_d067_5f42_af7b and 0x2462_ef14_6298_1110 looping. The looping ones were re-taken once
+/// more when a wrap inside a block began to end the block there (`Renderer::turn`), so that what
+/// plays after it reads its automation and tempo where the loop starts: the offline render, which
+/// does not loop, still held, and so did 0xc2cb_b066_a0b4_9bad, 0x9015_2b26_9fe0_1610 and
+/// 0x59ae_1712_be93_c5e3 looping with the block left whole. All were re-taken when the Delay's
+/// line grew from 8 s to 16 s for half speed (the song has a Delay): where it reads between two
+/// samples is rounded to a longer line. With the 8 s line, 0xbab3_8349_f743_db98 offline and
+/// 0xc062_0f48_4bd9_c4b6, 0x9dec_cc72_d073_a93f and 0x3127_d875_9e41_cdb2 looping still hold.
+pub(super) const OFFLINE: u64 = 0x863c_bad4_64b5_3e80;
+const LOOPING: [(usize, u64); 3] = [(64, 0xe59b_b090_9efc_3c50), (256, 0xe135_ea4d_5916_29ae), (1024, 0x055a_9599_3f6c_f1b6)];
 /// Sines, exponentials and powers come from the platform's maths library, so the last bit is
 /// only the same where the fingerprints were taken.
 pub(super) const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));

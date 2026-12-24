@@ -183,7 +183,7 @@ Plugin id `slicer`.
 
 | Parameter | Id | Range | Unit | Default |
 |---|---|---|---|---|
-| Slice at | `mode` | Equal parts, Transients |  | Equal parts |
+| Slice at | `mode` | Equal parts, Transients, Markers |  | Equal parts |
 | Slices | `slices` | 1 to 64 |  | 16 |
 | Sensitivity | `sensitivity` | 0 to 1 |  | 0.5 |
 | Fade | `fade` | 0 to 50 | ms | 2 |
@@ -319,3 +319,17 @@ Plugin id `drum-pads`.
 Pads 2 to 16 have the settings of pad 1, under `pad2_` to `pad16_`.
 
 Factory presets: Hats Choke, Tight Kit, Wide Kit.
+
+## Piano
+
+Plugin id `piano`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Tone | `tone` | 0 to 1 |  | 0.5 |
+| Velocity tone | `touch` | 0 to 1 |  | 0.6 |
+| Hammer | `hammer` | 0 to 1 |  | 0.4 |
+| Decay | `decay` | 0.5 to 20 |  | 8 |
+| Release | `release` | 0.02 to 4 |  | 0.3 |
+
+Factory presets: Grand, Soft Felt, Bright Pop, Held Pedal, Staccato Keys.

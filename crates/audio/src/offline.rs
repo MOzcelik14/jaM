@@ -8,8 +8,9 @@ use loopcraft_dsp::AudioBuffer;
 use loopcraft_project::{EffectSlot, Project, Tick};
 
 use crate::fx::{FxChain, latency};
+use crate::hosted::Place;
 use crate::more::Song;
-use crate::{Hosts, Impulses, MAX_RENDER_FRAMES, PlayMode, Renderer, SampleBank};
+use crate::{Hosts, Impulses, MAX_RENDER_FRAMES, PlayMode, Renderer, SampleBank, Unloaded};
 
 const BLOCK: usize = 1024;
 
@@ -17,7 +18,7 @@ const BLOCK: usize = 1024;
 const QUIET: f32 = 1e-5;
 
 /// An effect chain run over a buffer offline, as the mixer runs the effects of an insert (the
-/// same [`FxChain`]): what the audio editor applies to a selection. Like [`Offline`], it can be
+/// same `FxChain`): what the audio editor applies to a selection. Like [`Offline`], it can be
 /// put down and picked up again, a block at a time.
 pub struct FxRender {
     slots: Vec<EffectSlot>,
@@ -47,12 +48,13 @@ impl FxRender {
         if let Some(insert) = project.mixer.first_mut() {
             insert.effects = slots.clone();
         }
-        let late: usize = slots.iter().map(|slot| latency(slot, sr)).sum();
+        let hosts = Hosts::build(&project, sr, &Hosts::default());
+        let late: usize = slots.iter().map(|slot| latency(slot, sr, &hosts)).sum();
         let tail = (tail_secs.clamp(0.0, 60.0) * sr) as usize;
         FxRender {
             chain: FxChain::new(&slots, sr),
             impulses: Impulses::build(&project, bank, sr, &Impulses::default()),
-            hosts: Hosts::build(&project, sr, &Hosts::default()),
+            hosts,
             total: input.frames().saturating_add(late).saturating_add(tail).min(MAX_RENDER_FRAMES),
             slots,
             input,
@@ -87,7 +89,7 @@ impl FxRender {
             }
             let (l, r) = (&mut l[..n], &mut r[..n]);
             // The song's clock stands still, but nothing is stopped: a Lo-Fi's tape runs ([`Song::stopped`]).
-            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, sr, self.tempo, Song::default());
+            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, &crate::hosted::Sent::NONE, &[], sr, self.tempo, Song::default());
             let cut = self.late.min(n);
             self.late -= cut;
             for (side, block) in self.out.iter_mut().zip([&*l, &*r]) {
@@ -158,6 +160,7 @@ impl Offline {
         let mut r = Renderer::new(project, bank, sample_rate as f32);
         r.mode = mode;
         r.looping = false;
+        r.unloaded = Some(Unloaded::default());
         let tail = (max_tail_secs.max(0.0) * sample_rate as f32) as usize;
         Offline { late: r.latency(), r, out: AudioBuffer { sample_rate, channels: vec![Vec::new(), Vec::new()] }, body: 0, tail, phase: Phase::Body }
     }
@@ -179,6 +182,22 @@ impl Offline {
         o.r.set_loop(span);
         o.r.seek(span.map_or(0.0, |(start, _)| f64::from(start)));
         o.r.play();
+        o
+    }
+
+    /// Renders the selected mixer's post-fader output over the same range as [`Self::span`].
+    pub fn span_output(
+        project: Arc<Project>,
+        bank: Arc<SampleBank>,
+        sample_rate: u32,
+        mode: PlayMode,
+        span: Option<(Tick, Tick)>,
+        max_tail_secs: f32,
+        insert: usize,
+    ) -> Self {
+        let mut o = Self::span(project, bank, sample_rate, mode, span, max_tail_secs);
+        o.r.output_insert = Some(insert);
+        o.late = o.r.latency();
         o
     }
 
@@ -219,6 +238,11 @@ impl Offline {
                 };
                 // (A stop marker may have ended it first.)
                 if left < 1.0 || !self.r.playing {
+                    // Run to its end, it keeps the tempo it last played at through its tail
+                    // ([`Renderer::ended_tempo`]), not the one past where its last block stopped.
+                    if self.r.playing && self.body > 0 {
+                        self.r.ended_tempo = Some(self.r.block_tempo);
+                    }
                     self.r.playing = false;
                     // Nothing played (an empty song): nothing rings out either.
                     if self.body == 0 {
@@ -226,7 +250,7 @@ impl Offline {
                     }
                     Phase::Held(if self.body == 0 { 0 } else { self.r.latency() })
                 } else {
-                    let frames = (left as usize).min(BLOCK);
+                    let frames = self.r.turn((left as usize).min(BLOCK));
                     self.more(frames);
                     self.body += frames;
                     Phase::Body
@@ -241,7 +265,10 @@ impl Offline {
             Phase::Tail(0) | Phase::Done => Phase::Done,
             Phase::Tail(tail) => {
                 let frames = tail.min(BLOCK);
-                if self.more(frames) && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
+                let quiet = self.more(frames);
+                // An insert may receive an echo from upstream after several quiet blocks.
+                // Render through its bounded tail and trim only the silence after the last output.
+                if self.r.output_insert.is_none() && quiet && !self.r.sounds_within(tail - frames) { Phase::Done } else { Phase::Tail(tail - frames) }
             }
         };
     }
@@ -256,6 +283,15 @@ impl Offline {
         !matches!(self.phase, Phase::Done)
     }
 
+    /// The installed plugins that did not load where this render would have heard them so far:
+    /// each place once, in the order first missed, with why it did not load ([`Hosts::failure`]).
+    /// An instrument is missed where it held notes, an effect where it was switched on, as
+    /// automation had it, on a mixer track whose sound reaches the output.
+    pub fn unloaded(&self) -> impl Iterator<Item = (Place, &str)> {
+        let places = self.r.unloaded.iter().flat_map(|unloaded| &unloaded.places);
+        places.filter_map(|(place, uid)| Some((*place, self.r.hosts.failure(*uid)?)))
+    }
+
     /// Frames made so far: what tells how far along the render is.
     pub fn rendered(&self) -> usize {
         self.out.frames()
@@ -263,7 +299,14 @@ impl Offline {
 
     /// The audio, and how many of its frames are the span itself (all of them, where the render
     /// was of the whole).
-    pub fn finish(self) -> (AudioBuffer, usize) {
+    pub fn finish(mut self) -> (AudioBuffer, usize) {
+        if self.r.output_insert.is_some() {
+            let tail = self.out.channels.iter().filter_map(|c| c.get(self.body..)?.iter().rposition(|s| *s != 0.0)).max();
+            let frames = self.body + tail.map_or(0, |last| last + 1);
+            for channel in &mut self.out.channels {
+                channel.truncate(frames);
+            }
+        }
         (self.out, self.body)
     }
 

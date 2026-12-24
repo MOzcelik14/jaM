@@ -67,7 +67,14 @@ fn everything() -> (Project, Arc<SampleBank>) {
         Target::ChannelVolume { channel: 4242 },
     ];
     for (i, target) in targets.into_iter().enumerate() {
-        let point = |tick, value| AutoPoint { tick, value, tension: [-1.0, 0.0, 1.0][i % 3], mode: CurveMode::ALL[i % 6], steps: [0, 1, 255][i % 3] };
+        let point = |tick, value| AutoPoint {
+            tick,
+            value,
+            tension: [-1.0, 0.0, 1.0][i % 3],
+            mode: CurveMode::ALL[i % 6],
+            steps: [0, 1, 255][i % 3],
+            ..AutoPoint::default()
+        };
         let lfo = Lfo { on: i % 4 != 0, shape: LfoShape::ALL[i % 5], sync: i % 2 == 0, beats: 0.03125, hz: 40.0, depth: 1.0, phase: 0.5, multiply: i % 3 == 0 };
         // (The points of one are out of order, and those of another share a tick.)
         let points = if i == 3 { vec![point(96, 1.0), point(0, 0.0)] } else { vec![point(0, 0.0), point(10, 1.0), point(10, 0.0), point(300, 1.0)] };
@@ -82,7 +89,7 @@ fn everything() -> (Project, Arc<SampleBank>) {
             group: 0,
             audio: AudioProps::default(),
         });
-        p.controllers.push(ControllerLink { channel: 0, cc: i as u8, target });
+        p.controllers.push(ControllerLink { channel: 0, cc: i as u8, target, mapping: Default::default() });
     }
     let clip = |track, start, len, source| Clip {
         track,
@@ -254,6 +261,37 @@ fn no_tick_count_or_index_in_a_project_makes_the_renderer_panic_or_shout() {
         poison(&mut hostile, 6, f32::NAN);
         safe(&hostile, &bank, PlayMode::Song, 0.0, 8000.0, &format!("everything set to {value} and NaN"));
     }
+}
+
+/// The Piano at both ends of every knob and with knobs no file can hold, from the lowest key to
+/// the highest, struck softer than soft and harder than hard and bent as far as a voice goes:
+/// finite and inside full scale. Every note after the first takes the partials the last one left.
+#[test]
+fn the_piano_stays_finite_and_bounded_at_every_extreme_and_reuses_its_voices() {
+    let kind = PluginKind::Piano;
+    let all = |pick: fn(&loopcraft_project::ParamDesc) -> f32| kind.params().iter().map(pick).collect::<Vec<_>>();
+    let mut settings = vec![all(|d| d.default), all(|d| d.min), all(|d| d.max), vec![f32::NAN; 5], vec![f32::INFINITY; 5], vec![-1e30; 5]];
+    for (i, d) in kind.params().iter().enumerate() {
+        for end in [d.min, d.max] {
+            let mut one = all(|d| d.default);
+            one[i] = end;
+            settings.push(one);
+        }
+    }
+    let (bank, mut spare) = (SampleBank::new(), voice::Spare::new(4));
+    for params in settings {
+        let ch = Channel { plugin: Plugin { params: params.clone(), ..Plugin::new(kind) }, ..Channel::default() };
+        for (key, sr, vel, bend) in
+            [(0, 8000.0, 1.5, -48.0), (21, 44100.0, 0.0, 0.0), (60, 44100.0, f32::NAN, 12.0), (108, 48000.0, 1.0, 48.0), (127, 384_000.0, 0.01, 48.0)]
+        {
+            let mut v = voice::Voice::start(0, &ch, &bank, None, sr, key, vel, 0.0, 0, 3000.0, 0.0, &mut spare).unwrap();
+            v.glide(100, bend, 500.0);
+            let out: Vec<(f32, f32)> = std::iter::from_fn(|| v.next()).take(4000).collect();
+            assert!(out.iter().all(|(l, r)| l.is_finite() && r.is_finite() && l.abs() <= 1.0 && r.abs() <= 1.0), "{params:?}: key {key} at {sr} Hz");
+            v.reclaim(&mut spare);
+        }
+    }
+    assert_eq!(spare.made, 1, "one set of partials, reused by every note after the first");
 }
 
 #[test]
