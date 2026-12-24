@@ -3818,6 +3818,23 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_window_during_a_take_keeps_the_take_and_asks_about_it() {
+        let dir = rig::sandbox("take-closed");
+        let mut app = LoopcraftApp::new(Session::default());
+        app.session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
+        app.attach_audio_recorder(Box::new(Input(true, Default::default(), None)));
+        (app.session.song_mode, app.session.record_audio) = (true, true);
+        frame(&mut app, true);
+        assert!(app.take.is_some() && !app.session.dirty, "capturing, and nothing else to save: {}", app.status);
+
+        let held = matches!(dialogs::close_requested(&mut app), craft::ui::shell::embed::CloseDecision::Hold);
+        assert!(held && app.dialogs.shows_modal(), "the window waits for an answer");
+        assert!(app.take.is_none() && app.session.project.clips.len() == 1 && app.session.dirty);
+        assert_eq!(app.session.project.channels.last().unwrap().name, "Take 1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
         let dir = rig::sandbox("drops");
         // `file.save` writes into a folder that is there; the sandbox is only a name.
