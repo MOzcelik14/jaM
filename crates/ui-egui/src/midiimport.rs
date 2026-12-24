@@ -15,6 +15,7 @@ use craft::ui::layout_components::Grid;
 use craft::ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState};
 use craft::ui::runtime::env::Label;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
 use egui::Ui;
 use loopcraft_engine::midiio::{Dialog, Mode, Patterns, Split};
 use serde_json::{Value, json};
@@ -138,7 +139,7 @@ pub(crate) fn report(out: &serde_json::Value) -> Option<String> {
 
 /// The dialog's rows; what is clicked is applied to its options.
 fn body(ui: &mut Ui, dialog: &mut Dialog, can_pick: bool, choose: &mut bool, reveal: Option<usize>) {
-    Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
+    Text::new(dialog.summary.clone()).role(TypeRole::MessageBody).shade(Shade::Faint).show(ui);
     let (o, parts) = (&mut dialog.options, &dialog.parts);
     form(ui, "Import options", |ui, _| {
         let modes =
@@ -719,9 +720,7 @@ mod tests {
             rig.set_size(egui::vec2(width, 900.0));
             rig.frames(3);
             let (well, visible) = rig
-                .h
-                .output()
-                .shapes
+                .painted()
                 .iter()
                 .find_map(|shape| {
                     let egui::Shape::Text(text) = &shape.shape else { return None };
@@ -743,7 +742,7 @@ mod tests {
                 rig.h.hover_at(well.center());
                 rig.frames(20);
                 assert!(
-                    rig.h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                    rig.painted().iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
                     if text.pos.y >= well.bottom() && text.galley.text() == rig.app().status)),
                     "full warning in tooltip"
                 );

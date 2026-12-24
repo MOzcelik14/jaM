@@ -14,16 +14,16 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::{Dismiss, Outside, OverlayFit, layer_room};
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, LeastWidth, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
+    Bind, CollectionEvent, ColumnSpec, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
 };
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Row;
 use craft::ui::list::{CellStatus, List, ListRow, RowEvent, ToggleCell, ToggleFace, ToggleState};
 use craft::ui::runtime::env::{Label, with_env};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::overlay::Backdrop;
-use craft::ui::style::{ModalBackdrop, SurfaceKind};
+use craft::ui::style::ModalBackdrop;
 use craft::ui::text::TextField;
 use egui::{Align2, Ui, vec2};
 use loopcraft_engine::views::{self, Arrange, Picker, Tools};
@@ -34,6 +34,9 @@ use crate::{LoopcraftApp, in_use, mixer, plugin_picker, project_picker, scripts,
 
 /// Where the first tool window opens, from the workspace's top left corner.
 const CASCADE_AT: egui::Vec2 = vec2(36.0, 36.0);
+/// The first size of the script prompt and of the log, in controls.
+const SCRIPTS_SIZE: egui::Vec2 = vec2(24.0, 16.0);
+const LOG_SIZE: egui::Vec2 = vec2(22.0, 12.5);
 /// The share of a read-out line its caption takes; the value has the rest.
 const CAPTION_SHARE: f32 = 0.56;
 
@@ -111,7 +114,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let at = workspace.min + CASCADE_AT + egui::Vec2::splat(step) * n as f32;
         let window = widgets::tool_window(&format!("tool.{}", tool.id()), tool.title(), &mut open).first_place(at, Align2::LEFT_TOP);
         // The script prompt takes the focus as the window opens; the other bodies ask for none.
-        let window = if tool == Tool::Scripts { window.initial_focus(Initial::Field) } else { window };
+        let window = match tool {
+            Tool::Scripts => widgets::opening(window.initial_focus(Initial::Field), ui, SCRIPTS_SIZE),
+            Tool::Log => widgets::opening(window, ui, LOG_SIZE),
+            _ => window,
+        };
         let shown = window.show(ui, |ui, _| body(app, ui, tool));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
@@ -123,17 +130,16 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
     match tool {
-        Tool::Generators | Tool::Effects => in_use::body(app, ui, tool),
+        Tool::Generators | Tool::Effects => {
+            widgets::fine().show(ui, |ui, _| in_use::body(app, ui, tool));
+        }
         Tool::Performance => performance(app, ui),
         Tool::Toolbars => toolbars(app, ui),
         Tool::Log => log(app, ui),
-        Tool::Scripts => scripts::body(app, ui),
+        Tool::Scripts => {
+            widgets::fine().fill().show(ui, |ui, _| scripts::body(app, ui));
+        }
     }
-}
-
-/// The sunken inset a tool window's lists stand in, a dialog's width wide.
-fn inset() -> Stack<'static> {
-    Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::RoleWidth(LeastWidth::Dialog))
 }
 
 /// The lines of a list, keyed by their place.
@@ -212,7 +218,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
     let selection = craft::behavior::Selection::new(current.into_iter().collect(), current, current);
     let mut chosen = None;
     // The load bar, the read-outs and the effects by mixer track, in one inset.
-    inset().show(ui, |ui, _| {
+    widgets::inset().sizing(Sizing::RoleWidth(LeastWidth::Dialog)).show(ui, |ui, _| {
         let _ = LevelMeter::new("Audio load", load.average).range(0.0..=1.0).zones(MeterZones::new(WARN, 1.0)).axis(Axis::X).show(ui);
         let _ = List::<usize>::new("Read-outs")
             .columns(columns.clone())
@@ -295,7 +301,7 @@ fn toolbars(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let columns = vec![ColumnSpec::toggle(SHOWN, Label::Empty, ToggleColumn::default()), ColumnSpec::new(CAPTION, Label::Empty, ColumnWidth::fill(1.0))];
     let mut flipped = None;
-    inset().show(ui, |ui, _| {
+    widgets::inset().sizing(Sizing::RoleWidth(LeastWidth::Dialog)).show(ui, |ui, _| {
         let shown = List::<usize>::new("Toolbars")
             .select(SelectMode::None)
             .header(false)
@@ -340,14 +346,14 @@ fn log(app: &mut LoopcraftApp, ui: &mut Ui) {
     let count = format!("{} command{}, {failed} failed", entries.len(), if entries.len() == 1 { "" } else { "s" });
     let mut clear = false;
     // The lines and, under them, how many there are and Clear at the end, in one inset.
-    inset().show(ui, |ui, _| {
+    widgets::inset().fill().show(ui, |ui, _| {
         let list = List::<usize>::new("Debugging log")
             .columns(columns.clone())
             .empty("No command has run yet.")
             .tooltip("The commands that ran last, newest first")
             .automation_key("log.list");
         let list = if let Some(key) = reveal { list.reveal(key) } else { list };
-        let _ = list.show_items(ui, &Lines(&commands), &mut |key, icx| {
+        let _ = list.sizing(Sizing::Fill).show_items(ui, &Lines(&commands), &mut |key, icx| {
             let Some(entry) = entries.get(*key) else { return ListRow::new("") };
             // The whole of a line that does not fit reads in its tip.
             let outcome = entry.error.clone().unwrap_or_else(|| "ok".to_string());
@@ -399,14 +405,14 @@ fn overlay(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .backdrop(Backdrop::Scrim)
                 .automation_key("picker.panel")
                 .show(ui, |ui, _| match picker {
-                    Picker::Plugin => plugin_picker::show(app, ui),
+                    Picker::Plugin => widgets::plugin_inset(ui).fill().show(ui, |ui, _| plugin_picker::show(app, ui)).inner.flatten(),
                     Picker::Project => {
                         let _ = TextField::new("Search", Bind::bound(&mut app.session.view.tools.search))
                             .placeholder("Search…")
                             .limit(Some(views::MAX_SEARCH))
                             .show(ui);
                         let query = app.session.view.tools.search.trim().to_lowercase();
-                        project_picker::body(app, ui, &query)
+                        widgets::picker_inset(ui).fill().show(ui, |ui, _| project_picker::body(app, ui, &query)).inner.flatten()
                     }
                 })
         },

@@ -856,9 +856,14 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
             let visible = in_sight(p)?;
-            for clip in chosen() {
+            let began = s.gesture_base("playlist.moveClips", p);
+            for (i, clip) in list.iter().filter_map(|i| Some((*i, s.project.clips.get(*i)?))) {
                 let to = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
-                fits_track(&s.project, to, &clip.source)?;
+                // A drag may bring a clip back to the track it took it from, locked or not.
+                let home = began.and_then(|began| began.clips.get(i)).is_some_and(|from| from.track == to && from.source == clip.source);
+                if !home {
+                    fits_track(&s.project, to, &clip.source)?;
+                }
                 in_sight_of(s, visible, to)?;
             }
         }
@@ -1970,6 +1975,15 @@ mod tests {
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1e12}));
         assert_eq!(spans(&s), [(last - 1, 0), (last, 384), (2, 768)]);
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": -1e12}));
+        // A drag brings a clip back to the locked track it left, which takes nothing else, and leaves no undo step.
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": true}));
+        let steps = s.undo.len();
+        let drag = |dtrack: i32, key: &str| json!({"clips": [0], "dtrack": dtrack, "drag": key});
+        run(&mut s, "playlist.moveClips", drag(3, "a"));
+        assert!(s.execute("playlist.moveClips", &drag(-3, "b")).is_err(), "another drag began elsewhere");
+        run(&mut s, "playlist.moveClips", drag(-3, "a"));
+        assert_eq!((spans(&s)[0].0, s.undo.len()), (0, steps));
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": false}));
         // A move that goes nowhere is not an undo step.
         let revision = s.revision;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1, "dtrack": -1}));

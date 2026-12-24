@@ -63,6 +63,8 @@ pub enum Icon {
     Down,
     Star,
     Search,
+    FolderOpen,
+    FolderClosed,
     Pattern,
     Channel,
     Generator,
@@ -101,7 +103,7 @@ macro_rules! glyphs {
         }
 
         /// Each glyph's name and document, in the order of [`Icon`].
-        const DOCUMENTS: [(&str, &[u8]); 54] = [$(($name, svg!($($part),*)),)*];
+        const DOCUMENTS: [(&str, &[u8]); 56] = [$(($name, svg!($($part),*)),)*];
     };
 }
 
@@ -274,16 +276,26 @@ glyphs! {
         r#"<path d="M9.36 9 V3 M14.64 9 V3 M12 16.2 V22.56"/>"#,
     ],
     Up => "loopcraft-up" [r#"<path d="M6 15 L12 9 L18 15"/>"#],
-    Down => "loopcraft-down" [r#"<path d="M6 9 L12 15 L18 9"/>"#],
+    Down => "loopcraft-down" [r#"<path d="M6.5 9 H17.5 L12 15.5 Z" fill="black" stroke="none"/>"#],
     // Five points, every other one drawn in.
     Star => "loopcraft-star" [
         r#"<path d="M12 2.16 L14.68 9.27 L22.27 9.62 L16.34 14.37 L18.35 21.7 L12 17.52 L5.65 21.7 L7.66 14.37 L1.73 9.62 L9.32 9.27 Z"/>"#,
     ],
     // A lens on its handle.
     Search => "loopcraft-search" [r#"<circle cx="10.2" cy="10.2" r="6.6"/>"#, r#"<path d="M15 15 L21.6 21.6"/>"#],
-    // The browser's tree glyphs. A pattern: three staggered bars of notes.
+    // The browser's tree glyphs. A folder with its tab filled, its flap drawn while it is open.
+    FolderOpen => "loopcraft-folder-open" [
+        r#"<path d="M2 5.4 H11 V9 H2 Z" fill="black" stroke="none"/>"#,
+        r#"<rect x="2.9" y="8.4" width="18.2" height="11.6" rx="1.6"/>"#,
+        r#"<path d="M6 13 H18"/>"#,
+    ],
+    FolderClosed => "loopcraft-folder-closed" [
+        r#"<path d="M2 5.4 H11 V9 H2 Z" fill="black" stroke="none"/>"#,
+        r#"<rect x="2.9" y="8.4" width="18.2" height="11.6" rx="1.6"/>"#,
+    ],
+    // A pattern: three staggered bars of notes.
     Pattern => "loopcraft-pattern" [
-        r#"<g fill="black" stroke="none"><rect x="2" y="3.5" width="14" height="4" rx="1"/><rect x="5" y="10" width="9" height="4" rx="1"/><rect x="8" y="16.5" width="14" height="4" rx="1"/></g>"#,
+        r#"<g fill="black" stroke="none"><rect x="2" y="4.2" width="13.7" height="3.4" rx=".8"/><rect x="4.6" y="10.2" width="8.6" height="3.4" rx=".8"/><rect x="6.8" y="16.2" width="17" height="3.4" rx=".8"/></g>"#,
     ],
     // A channel: a ring round its dot.
     Channel => "loopcraft-channel" [r#"<circle cx="12" cy="12" r="9"/>"#, r#"<circle cx="12" cy="12" r="3.6" fill="black" stroke="none"/>"#],

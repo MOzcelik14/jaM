@@ -5,19 +5,22 @@
 //! colour); Dark, the same deeper towards blue-black; Light, cool light greys with dark lettering
 //! and a deeper violet. Nothing is sampled from any other application's screens (AGENTS.md §2).
 
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use craft::audio::ui::meter::MeterLook;
-use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, Rgba, ThemeDef, ThemeId};
+use craft::theme::{AppSizes, ColorToken, ContrastChoice, Mode, ModeChoice, MotionChoice, Pins, Rgba, ThemeDef, ThemeId};
 use craft::timeline::ui::{TimelineLook, TransportLook};
 use craft::ui::buttons::{ActiveLook, PushButtonLook, TextToggleLook};
-use craft::ui::controls::disclosure::SubmenuArrow;
-use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
+use craft::ui::contract::{CaptionInk, MemoKey, MemoProps, ThemeScope};
+use craft::ui::controls::disclosure::{DropdownArrow, SubmenuArrow};
+use craft::ui::dialog::{DialogHeaderLook, DialogTitleAlign};
+use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, SEMIBOLD, UiFonts, emoji_icon_font, noto_emoji, set_weight};
 use craft::ui::list::{ChosenOption, CommandHighlight};
-use craft::ui::menu::{MenuIcons, MenuMnemonics, MenuShortcutType};
+use craft::ui::menu::{MenuGutters, MenuIcons, MenuMnemonics, MenuShortcutType};
 use craft::ui::pickers::PickListWidth;
 use craft::ui::runtime::drag::DragBadgeLook;
-use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::runtime::env::{Env, EnvValue, RootEnv, Scale};
 use craft::ui::style::ModalBackdrop;
 use craft::ui::text::NumberEnter;
 use craft::ui::value_drag::{DialDragAxes, DialDragModifiers, DialDragThreshold, DialLook, DialTravel, SliderCapLook};
@@ -64,19 +67,43 @@ fn sizes() -> Arc<AppSizes> {
 }
 
 /// The font stack with the app face and the craft faces, for `embed::install`. Dense panels need
-/// narrow letters, so Roboto Condensed leads the interface family; the medium weight of headers
-/// and displays comes from the framework's text roles on the same variable face.
+/// narrow letters, so Roboto Condensed leads the interface family, small readouts
+/// (`TypeRole::Mono`) included; the same variable face at its medium weight letters headers and displays.
 // `Emoji` is `#[non_exhaustive]`: outside its crate it is built by assigning fields.
 #[allow(clippy::field_reassign_with_default)]
 pub fn fonts<'a>(scripts: &'a dyn LanguageScripts) -> UiFonts<'a> {
     // The star that marks a favourite, which the app's face lacks: egui's monochrome emoji faces.
     let mut emoji = Emoji::default();
     emoji.monochrome = noto_emoji();
-    let mut fonts = UiFonts::new(scripts).app_face("Roboto Condensed", egui::FontData::from_static(UI_FONT), &[FontRef::proportional()]);
+    let mut medium = egui::FontData::from_static(UI_FONT);
+    set_weight(&mut medium, 500);
+    let mut fonts = UiFonts::new(scripts)
+        .app_face("Roboto Condensed", egui::FontData::from_static(UI_FONT), &[FontRef::proportional(), FontRef::monospace()])
+        .app_face("Roboto Condensed Medium", medium, &[FontRef::named(SEMIBOLD)]);
     if let Some(icons) = emoji_icon_font() {
         fonts = fonts.app_face("emoji-icon-font", icons, &[FontRef::proportional()]);
     }
     fonts.emoji(emoji).craft_faces(CRAFT_FONTS)
+}
+
+/// The theme the root env was made for, which the scopes below take their colours from.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown(Theme);
+
+impl MemoProps for Shown {
+    fn key(&self, key: &mut MemoKey) {
+        (self.0 as u8).key(key);
+    }
+}
+
+impl EnvValue for Shown {
+    fn root() -> Self {
+        Shown(Theme::default())
+    }
+}
+
+fn shown(ui: &egui::Ui) -> Shown {
+    Env::of(ui).get()
 }
 
 /// The motion the preferences ask for: reduced, full, or (left unset) the system's.
@@ -111,6 +138,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     if let Some(theme) = theme {
         env = env.library_theme(Arc::clone(theme));
     }
+    env.values.set(Shown(prefs.theme));
     // Enter in a number field first ends the typing; the next one answers the dialog around it.
     env.values.set(NumberEnter::EndsEdit);
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
@@ -121,11 +149,13 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(DialLook::Knob).set(DialTravel::Fixed(140)).set(SliderCapLook::Ridged);
     // A knob follows only the vertical part of a drag. Shift gives fine pointer control.
     env.values.set(DialDragAxes::VerticalClamped).set(DialDragModifiers::ShiftFine).set(DialDragThreshold::Desktop);
+    // A window's title stands centred in a slim bar across its top, and a form's labels read as its values do.
+    env.values.set(DialogHeaderLook::Flat).set(DialogTitleAlign::Centre).set(CaptionInk::Normal);
     // One accent for what is on: an on key, tool or picked segment is a solid accent tile.
     env.values.set(ActiveLook::Solid);
     // A filled face separates idle actions without boxing every label in a bright outline.
     if prefs.high_contrast != Some(true) {
-        env.values.set(PushButtonLook::Filled).set(TextToggleLook::default().filled());
+        env.values.set(PushButtonLook::Filled).set(TextToggleLook::new(ActiveLook::Solid).filled());
     }
     // Prompts and dialogs stand on their own shadow; the window behind them is not dimmed.
     env.values.set(ModalBackdrop::Clear);
@@ -138,9 +168,122 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
         .set(MenuShortcutType::Slanted)
         .set(MenuMnemonics::Hidden)
         .set(SubmenuArrow::Chevron)
+        .set(DropdownArrow::Triangle)
+        .set(MenuGutters::Both)
         .set(ChosenOption::Radio)
         .set(PickListWidth::Content);
     env
+}
+
+/// `a` moved towards `b` by `t`, both opaque.
+pub(crate) fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let part = |a: u8, b: u8| egui::lerp(f32::from(a)..=f32::from(b), t).round() as u8;
+    let (Rgba([ar, ag, ab, _]), Rgba([br, bg, bb, _])) = (a, b);
+    Rgba::rgb(part(ar, br), part(ag, bg), part(ab, bb))
+}
+
+/// The plugins' rows in the browser's tree, on dark surfaces and on light ones.
+const PLUGINS: Rgba = Rgba::rgb(240, 156, 196);
+const PLUGINS_ON_LIGHT: Rgba = Rgba::rgb(170, 50, 110);
+
+/// A part of the window whose surfaces stand a step from the theme's own: the depth of the desk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Part {
+    /// The desk's upper row: the bar a step lighter.
+    UpperRow,
+    /// A shallow well: the project, the hint, a dropdown.
+    Shallow,
+    /// A raised tile with a key's hairline: the menus.
+    Tile,
+    /// What lies flush in a well that has its own edge: the lanes of a meter, a graph.
+    Flush,
+    /// A value to read at a glance, in the accent itself.
+    Readout,
+    /// Controls that step back: their glyphs and labels in the ink of a caption.
+    Quiet,
+    /// The song position's thin rail, its played part in a softened accent.
+    Rail,
+    /// The panels' title bars, a step lighter than the panels under them.
+    TitleBar,
+    /// Tools at hand: their glyphs in the full ink at rest.
+    Bright,
+    /// The browser's tree, recessed, each section's rows in its own tint.
+    Tree,
+    /// The mixer: a track's sends in the accent.
+    Mixer,
+    /// A list whose picked row is framed and not filled.
+    Framed,
+    /// A picker's lists: the chosen row in the accent.
+    Picker,
+    /// A parameter's cell: its name in the full ink over a quieter value.
+    Cell,
+}
+
+impl Part {
+    /// Moves this part's colours, from the theme's own. High contrast pins its colours over them.
+    fn shade(self, pins: &mut Pins, light: bool) {
+        use ColorToken as T;
+        let color = |token| pins.colors.get(&token).copied();
+        let (chrome, sunken, panel) = (color(T::SurfaceChrome), color(T::SurfaceSunken), color(T::SurfacePanel));
+        let (raised, edge, accent) = (color(T::SurfaceRaised), color(T::LineButtonEdge), color(T::AccentIndicator));
+        let moved: Vec<_> = match self {
+            Part::TitleBar => [T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome].map(|bar| raised.map(|face| (bar, face))).into(),
+            Part::UpperRow => vec![chrome.map(|bar| (T::SurfaceChrome, mix(bar, Rgba::WHITE, 0.03)))],
+            Part::Shallow => {
+                let well = sunken.zip(panel).map(|(deep, face)| mix(deep, face, 0.5));
+                vec![well.map(|well| (T::SurfaceSunken, well)), well.map(|well| (T::LineControlEdge, mix(well, Rgba::BLACK, 0.22)))]
+            }
+            Part::Tile => vec![raised.zip(edge).map(|(face, edge)| (T::LineBorder, mix(face, edge, 0.75)))],
+            Part::Flush => {
+                let line = color(T::LineDivider).map(|line| (T::LineMark, line));
+                [T::LineControlEdge, T::LineBorder].map(|edge| sunken.map(|well| (edge, well))).into_iter().chain([line]).collect()
+            }
+            Part::Readout => vec![accent.map(|ink| (T::AccentText, ink))],
+            Part::Bright => vec![color(T::TextNormal).map(|ink| (T::TextMuted, ink))],
+            Part::Tree => {
+                let ink = if light { PLUGINS_ON_LIGHT } else { PLUGINS };
+                let under = if light { panel } else { sunken };
+                vec![under.map(|under| (T::SurfaceBackground, under)), Some((T::StatusBadText, ink))]
+            }
+            Part::Picker => vec![color(T::SurfaceCanvas).zip(accent).map(|(under, accent)| (T::StateSelected, mix(under, accent, 0.25)))],
+            Part::Cell => vec![color(T::TextNormal).map(|ink| (T::TextMuted, ink)), color(T::TextMuted).map(|ink| (T::TextNormal, ink))],
+            Part::Mixer => vec![accent.map(|ink| (T::StatusGoodSolid, ink))],
+            Part::Framed => vec![color(T::SurfaceCanvas).map(|under| (T::StateSelected, under))],
+            Part::Quiet => vec![color(T::TextMuted).map(|ink| (T::TextNormal, ink))],
+            Part::Rail => {
+                let played = chrome.zip(accent).map(|(bar, accent)| mix(bar, accent, 0.6));
+                vec![color(T::LineDivider).map(|line| (T::LineButtonEdge, line)), played.map(|ink| (T::AccentIndicator, ink))]
+            }
+        };
+        pins.colors.extend(moved.into_iter().flatten());
+    }
+
+    /// The scope a container of this part takes (`Row::theme`).
+    pub(crate) fn scope(self, ui: &egui::Ui) -> ThemeScope {
+        static PARTS: Mutex<BTreeMap<(Part, u8), Arc<ThemeDef>>> = Mutex::new(BTreeMap::new());
+        let Shown(theme) = shown(ui);
+        let Some(def) = library(theme).0 else { return ThemeScope::new() };
+        let mut parts = PARTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let part = parts.entry((self, theme as u8)).or_insert_with(|| {
+            let mut def = ThemeDef::clone(def);
+            for mode in [Mode::Light, Mode::Dark] {
+                self.shade(def.pins.get_mut(mode), mode == Mode::Light);
+            }
+            Arc::new(def)
+        });
+        ThemeScope::new().theme(Arc::clone(part))
+    }
+}
+
+/// `scope` with its body text and labels a step smaller than the desk's (`typography.message_body`): the forms and
+/// lists of the tool windows and pickers, and the desk's snap and scale selectors.
+pub(crate) fn fine(scope: ThemeScope) -> ThemeScope {
+    scope.message_box(true)
+}
+
+/// The scope of the theme's own colours, for what stands inside a [`Part`].
+pub(crate) fn own(ui: &egui::Ui) -> ThemeScope {
+    library(shown(ui).0).0.map_or_else(ThemeScope::new, |def| ThemeScope::new().theme(Arc::clone(def)))
 }
 
 /// The parsed def and dark flag of a theme, for the theme chips.
@@ -174,6 +317,19 @@ fn parsed(bytes: &[u8]) -> Option<Arc<ThemeDef>> {
 mod tests {
     use super::*;
     use craft::ui::fonts::{I18nScripts, SystemFonts};
+
+    /// A host can give its session a theme the saved preferences do not have: the scoped parts follow the session too.
+    #[test]
+    fn scoped_parts_follow_the_theme_of_the_session() {
+        let mut session = loopcraft_engine::Session::default();
+        session.view.theme = Theme::Light;
+        let rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        assert_eq!(loopcraft_engine::prefs::theme(), Theme::Charcoal);
+        // The hint's well, a part in colours of its own, past the end of its text.
+        let at = rig.rect("hint").right_center() - egui::vec2(2.0, 0.0);
+        let well = rig.fill_at(at).unwrap();
+        assert!(well.r() > 128 && well.g() > 128 && well.b() > 128, "{well:?} in the light theme");
+    }
 
     #[test]
     fn every_symbol_the_interface_letters_with_has_a_glyph() {

@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, Mods, Overrides, Platform, Scope, Scopes};
+use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, ModalRule, Mods, Overrides, Platform, Scope, Scopes};
 use craft::ui::contract::Tracked;
 use craft::ui::runtime::commands::{
-    AppCatalog, ClipItem, ClipboardHandle, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand, binds_scoped,
+    AppCatalog, ClipItem, ClipboardHandle, CommandGate, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand,
+    binds_scoped,
 };
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
@@ -41,6 +42,7 @@ mod glyphs;
 mod grid;
 mod in_use;
 mod jobs;
+mod looks;
 mod markerlane;
 mod menus;
 pub mod midi;
@@ -334,7 +336,9 @@ pub(crate) fn clock_time(secs: f64) -> String {
 /// An engine command as the keymap knows it: in its scope, under its menu path, bound to its own
 /// shortcut.
 fn command_def(command: &loopcraft_engine::Command, platform: Platform) -> CommandDef {
-    let mut def = CommandDef::new(CommandRef::new(command.id), command.label, scope_of(command.id));
+    // The tool windows are modeless: the desk's keys and shortcuts work beside an open one. Under a modal dialog the
+    // command gate holds them (`LoopcraftApp::before_input`).
+    let mut def = CommandDef::new(CommandRef::new(command.id), command.label, scope_of(command.id)).with_modal(ModalRule::InDialogs);
     // The roll claims colour commands under the pointer, even when another grid has focus.
     // Leave their bindings available for rebinding and avoid also firing at keyboard focus.
     if command.scope == PIANO_ROLL {
@@ -410,6 +414,8 @@ pub struct LoopcraftApp {
     chrome: bool,
     /// Last command error, shown in the hint well until the next hint.
     pub(crate) status: String,
+    /// The hint of what the pointer is on, as the last pass left it.
+    hovered_hint: Option<Arc<str>>,
     /// Something to tell that is no error (what a controller is waited for, what was last
     /// tweaked): shown in the hint well as plain lettering, until the next command.
     pub(crate) notice: String,
@@ -494,6 +500,8 @@ pub struct LoopcraftApp {
     pub(crate) rack_graph: bool,
     pub(crate) rack_graph_kind: rack::Graph,
     rack_stroke: rack::StepStroke,
+    /// When each channel last changed.
+    rack_stamps: dock::Stamps,
     /// Which player's preset menu was visible, for its button's expanded state.
     pub(crate) soundfont_menu: Option<usize>,
     /// The page each open plugin editor shows.
@@ -576,6 +584,7 @@ impl LoopcraftApp {
             control: None,
             chrome: false,
             status,
+            hovered_hint: None,
             notice: String::new(),
             transport: Transport::default(),
             meters: Vec::new(),
@@ -624,6 +633,7 @@ impl LoopcraftApp {
             jobs: jobs::State::default(),
             rack_graph: false,
             rack_stroke: rack::StepStroke::default(),
+            rack_stamps: dock::Stamps::default(),
             rack_graph_kind: rack::Graph::default(),
             soundfont_menu: None,
             plugin_pages: Default::default(),
@@ -702,7 +712,7 @@ impl LoopcraftApp {
     ) -> Result<Self, craft::ui::InstallError> {
         // The install waits up to a second for the reader's first answer, so the first frame is
         // drawn in the system's contrast, motion and text scale.
-        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), windows).app_id(APP_ID).system(system);
+        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), windows).app_id(APP_ID).system(system).looks(looks::looks());
         let spec = if let Some(decision) = decision { spec.frame(decision) } else { spec };
         // In the browser the page opens links itself.
         #[cfg(not(target_arch = "wasm32"))]
@@ -797,9 +807,12 @@ impl LoopcraftApp {
             if *self.commands != states {
                 self.commands.edit(|held| *held = states);
             }
-            // A picker open over the desk is a modal layer: the runtime's modal rule keeps the
-            // desk's shortcuts from firing under it, with no flag of the app's.
-            let mut commands = CommandInput::new().states(&self.commands).overrides(Arc::new(self.keymap.overrides().clone()));
+            // A picker or a dialog open over the desk is a modal layer: nothing behind it runs.
+            let modal = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Modal);
+            let mut commands = CommandInput::new()
+                .states(&self.commands)
+                .gate(CommandGate::new(modal, |modal, _| !modal))
+                .overrides(Arc::new(self.keymap.overrides().clone()));
             if let Some(catalog) = &self.catalog {
                 commands = commands.catalog(catalog.clone());
             }
@@ -1870,6 +1883,13 @@ impl LoopcraftApp {
                 .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
         });
         let shown = shell.show(ui, self);
+        // The desk's hint well shows before what the pointer is on, so it takes the hint of the pass before: read
+        // there, a hint that changes (a knob's value while it turns) would run every frame twice.
+        let hint = craft::ui::contract::tooltip::hovered_hint(ui.ctx());
+        if hint != self.hovered_hint {
+            self.hovered_hint = hint;
+            ui.ctx().request_repaint();
+        }
         // The OS files dropped on the window that no panel took (`AppShellOutput::dropped_files`,
         // `shell/app_shell.rs:534`): a pass reports only its own drop, so a pass run again opens
         // nothing twice.

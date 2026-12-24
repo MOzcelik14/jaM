@@ -480,7 +480,7 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
 /// Dials and choice buttons share the same top line. A dial's value below its caption
 /// must not push a neighbouring choice button down.
 fn parameter_grid(columns: usize, width: ColumnWidth) -> Grid {
-    Grid::of_columns(vec![width; columns]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::Section)
+    Grid::of_columns(vec![width; columns]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::Stack)
 }
 
 /// The cells of `shown` (indices into the plugin's table) at the column and row `cells` gives each,
@@ -505,7 +505,7 @@ fn knob_grid(
     // its pitch so the five bands do not push the master strip out of view. Longer captions can still grow.
     let tokens = &Env::of(ui).tokens;
     let pitch = LeastWidth::StripLarge.points(tokens);
-    let cell_width = if plugin.kind == PluginKind::ParametricEq { pitch - tokens.space.gap.section } else { pitch };
+    let cell_width = if plugin.kind == PluginKind::ParametricEq { pitch - tokens.space.gap.stack } else { pitch };
     let grid = parameter_grid(columns, width);
     let grid = match named {
         Some(name) => grid.label(name.to_string()),
@@ -586,7 +586,7 @@ const TURN_UNITS: f64 = 1000.0;
 /// for a parameter with choices a button showing the chosen one that steps through them. `whole`
 /// values show and step as whole numbers.
 fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool, width: f32) -> Turned {
-    widgets::built_apart(|| Row::new().least_points(width).align(RowAlign::Center))
+    widgets::built_apart(|| Row::new().theme(crate::theme::Part::Cell.scope(ui)).least_points(width).align(RowAlign::Center))
         .show(ui, |ui, _| parameter(ui, id, d, value, whole))
         .inner
         .unwrap_or_else(|| Turned { response: None, steps: Vec::new() })
@@ -681,7 +681,7 @@ fn channel_settings(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, inde
             if edit.clicked() {
                 app.exec("view.channelSettings", json!({}));
             }
-            Text::new(summary.clone()).elide(Elide::End).show(ui);
+            Text::new(summary.clone()).role(TypeRole::Label).elide(Elide::End).show(ui);
         });
     });
     if !open {
@@ -848,7 +848,7 @@ fn readings(app: &mut LoopcraftApp, ui: &mut Ui, at: (usize, usize), plugin: &Pl
             for (name, text, tone) in &cells {
                 let _ = Stack::new().gap(Gap::None).show(ui, |ui, _| {
                     Text::new(*name).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-                    Text::new(text.clone()).role(TypeRole::Display).tone(*tone).show(ui);
+                    Text::new(text.clone()).role(TypeRole::Title).tone(*tone).show(ui);
                 });
             }
         });

@@ -15,8 +15,8 @@ use craft::theme::{ControlSize, Opacity, Rgba, Srgba, Variant, ensure_contrast, 
 use craft::ui::buttons::{ActiveLook, Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
-    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, Pad, PadEdges, PaintUi, Props as _, Role, Scroll, Show as _,
-    ShowContainer as _, Sizing, Trigger,
+    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, MemoProps, MemoView, Pad, PadEdges, PaintUi, Props as _, Role, Scroll,
+    Show as _, ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::display::{Divider, Elide, Lamp, Picture, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit};
@@ -38,6 +38,7 @@ use loopcraft_project::{Channel, ClipSource, Note, Plugin, PluginKind, Project, 
 use serde_json::{Value, json};
 
 use crate::dialogs::Then;
+use crate::dock::PanelModel;
 use crate::glyphs::Icon;
 use crate::midi::MidiNote;
 use crate::payload::DragPayload;
@@ -485,6 +486,11 @@ fn header_tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     apply(app, ui, acts);
 }
 
+/// The notes channel `id` of `project` has in `pattern`.
+fn notes_of(project: &Project, pattern: usize, id: u32) -> &[Note] {
+    project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id)).map_or(&[], Vec::as_slice)
+}
+
 /// What the rack shows this pass. The controls read the session, then `apply` performs their edits.
 struct RackView<'a> {
     session: &'a Session,
@@ -553,7 +559,7 @@ impl<'a> RackView<'a> {
         RackView {
             session,
             pattern,
-            revision: session.revision,
+            revision: session.rack_revision,
             rows: shown(session),
             name_width: LeastWidth::Points(width as u16),
             name_offset,
@@ -577,7 +583,7 @@ impl<'a> RackView<'a> {
 
     /// The notes channel `id` has in the pattern shown.
     fn notes_of(&self, id: u32) -> &[Note] {
-        self.project.patterns.get(self.pattern).and_then(|pat| pat.notes.get(&id)).map_or(&[], Vec::as_slice)
+        notes_of(&self.project, self.pattern, id)
     }
 }
 
@@ -678,19 +684,34 @@ pub(super) fn layout_key(app: &LoopcraftApp, ui: &Ui) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut state = DefaultHasher::new();
     (shown_count(&app.session), app.session.project.mixer.len()).hash(&mut state);
-    // The loader can finish without a project edit. Only lock the renderer for racks
+    // A file or an instrument can finish loading without a project edit. Only lock the renderer for racks
     // with hosted instruments when checking whether their warnings changed.
     let hosts = std::cell::LazyCell::new(|| app.session.with_renderer(|r| r.hosts()));
-    for hosted in app.session.project.channels.iter().filter_map(|ch| ch.plugin.hosted.as_ref()) {
-        hosts.failure(hosted.uid).hash(&mut state);
+    for plugin in app.session.project.channels.iter().map(|ch| &ch.plugin) {
+        match &plugin.hosted {
+            Some(hosted) => hosts.failure(hosted.uid).hash(&mut state),
+            None => missing_file(&app.session, plugin).hash(&mut state),
+        }
     }
     (app.session.pattern, &rack.filter, &rack.selected, app.rack_graph, app.rack_graph_kind as u8, compact_tools(ui)).hash(&mut state);
     state.finish()
 }
 
 /// The rack's body: the rows, the graph editor when it is open, and the footer that adds a channel.
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
-    let body = Stack::new().fill().show(ui, |ui, _| {
+pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: PanelModel, lights: &[u32]) {
+    let pattern = app.session.pattern;
+    app.rack_stamps.follow(
+        &app.session.project,
+        app.session.project.channels.len(),
+        |p| p.channels.iter().any(|ch| ch.solo),
+        |a, b, i| {
+            let id = b.channels.get(i).map_or(0, |ch| ch.id);
+            a.channels.get(i) == b.channels.get(i) && notes_of(a, pattern, id) == notes_of(b, pattern, id)
+        },
+    );
+    let length = app.session.project.pattern_len(pattern);
+    // The rows bring their own inset, so the footer follows the last one a row's gap below it.
+    let body = Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
         if compact_tools(ui) {
             // Keep one line below the tab. A long user-defined group can scroll sideways.
             built_apart(|| Row::new().fill_width().gap(Gap::Tight).scroll(Scroll::horizontal()).center_line()).show(ui, |ui, _| show_tools(app, ui));
@@ -717,15 +738,34 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
                             ui.allocate_space(egui::vec2(ui.available_width(), height));
                             continue;
                         }
+                        let next = view.rows.iter().skip_while(|row| **row != i).nth(1).copied().unwrap_or(i + 1);
+                        let inputs = RowInputs {
+                            model,
+                            stamp: app.rack_stamps.of(i),
+                            i,
+                            next,
+                            playing: view.lit.contains(&ch.id),
+                            steps: view.steps,
+                            length,
+                            beats: (view.beats.per_beat, view.beats.per_bar),
+                            width: view.name_width.points(&Env::of(ui).tokens),
+                            view: &view,
+                            ch,
+                            stroke: &app.rack_stroke,
+                            lanes: &mut lanes,
+                            acts: &mut acts,
+                        };
                         // A row's pan and volume knobs are icon sized, as small as production's.
-                        let row_acts = with_env(
+                        let lead = with_env(
                             ui,
                             |overrides| {
                                 overrides.values.set(DialSize::Icon);
                             },
-                            |ui| row(ui, &view, i, ch, &mut graph_lead, &app.rack_stroke, &mut lanes),
+                            |ui| MemoView::new(("rack.row", i), inputs, row).shown_out_of_view().layout_version(model.layout).show(ui),
                         );
-                        acts.extend(row_acts);
+                        if let Some(width) = lead.flatten() {
+                            graph_lead = ColumnWidth::Fixed(width);
+                        }
                         if row_height.is_none() {
                             // allocate_space adds the row gap itself when skipping a channel.
                             row_height = Some((ui.cursor().top() - top - gap).max(1.0));
@@ -764,16 +804,39 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
     apply(app, ui, body.inner.unwrap_or_default());
 }
 
-/// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
-fn row(
-    ui: &mut Ui,
-    view: &RackView<'_>,
+/// One row replays until its own channel changes: a knob dragged in one row leaves the others as they are.
+#[derive(MemoProps)]
+struct RowInputs<'a> {
+    model: PanelModel,
+    /// Its channel's own.
+    stamp: u64,
     i: usize,
-    ch: &Channel,
-    graph_lead: &mut ColumnWidth,
-    stroke: &StepStroke,
-    lanes: &mut Vec<(u32, StepLaneOutput)>,
-) -> Vec<Act> {
+    /// The channel of the row below, which a drop on the gap goes before.
+    next: usize,
+    playing: bool,
+    steps: u32,
+    /// The pattern's, which the notes' miniature spans: longer than the steps a row has room for.
+    length: loopcraft_project::Tick,
+    beats: (usize, usize),
+    width: f32,
+    #[memo_props(covered_by = "model", reason = "the layout key tracks the selection, the pattern and the groups' filter; menus run live")]
+    view: &'a RackView<'a>,
+    #[memo_props(covered_by = "stamp", reason = "the stamp moves with the channel, its notes and whether it sounds")]
+    ch: &'a Channel,
+    #[memo_props(covered_by = "model", reason = "a stroke in progress runs every row live")]
+    stroke: &'a StepStroke,
+    #[memo_props(covered_by = "model", reason = "written only: a lane reports in a stroke, which runs live")]
+    lanes: &'a mut Vec<(u32, StepLaneOutput)>,
+    #[memo_props(covered_by = "model", reason = "written only: a row under the pointer or the keyboard runs")]
+    acts: &'a mut Vec<Act>,
+}
+
+/// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature. With the graph open, the width
+/// before the steps, which the graph's bars stand under.
+fn row(inputs: &mut RowInputs<'_>, ui: &mut Ui) -> Option<f32> {
+    let RowInputs { i, next, view, ch, stroke, .. } = *inputs;
+    let lanes = &mut *inputs.lanes;
+    let mut graph_lead = None;
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
@@ -798,7 +861,7 @@ fn row(
                 acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "muted": !ch.muted})));
             }
             // Right-click toggles solo immediately. The Menu key and screen readers get the labelled choice.
-            let solo = craft::ui::contract::overlay::Opener::context_release_at(&mute.response).is_some()
+            let solo = widgets::right_clicked(&mute.response)
                 || Menu::context("Solo", &mute.response)
                     .automation_key(id("mute.menu"))
                     .show(ui, |ui, _| MenuItem::new(if ch.solo { "Unsolo" } else { "Solo" }).automation_key(id("mute.menu.solo")).show(ui).ran)
@@ -979,23 +1042,22 @@ fn row(
         // points. A row may run in either direction or sit partly outside its scroll view.
         if view.graph && steps.output.rect.is_positive() && controls.output.rect.is_positive() {
             let lanes = steps.output.rect;
-            *graph_lead = ColumnWidth::Fixed(controls.output.rect.union(lanes).width() - lanes.width());
+            graph_lead = Some(controls.output.rect.union(lanes).width() - lanes.width());
         }
         acts.extend(steps.inner.unwrap_or_default());
         acts
     });
-    let mut acts = shown.inner.unwrap_or_default();
+    inputs.acts.extend(shown.inner.unwrap_or_default());
     // The row takes drops over its own rect as laid out; a measuring run has no place to take one at.
     if measure::effect(ui.ctx(), "rack::row_drop") {
-        let next = view.rows.iter().skip_while(|row| **row != i).nth(1).copied().unwrap_or(i + 1);
         let rect = shown.output.rect;
         // Each row takes half the gap on either side. Both halves insert at the same
         // boundary, while the middle that replaces an instrument stays the visible row's.
         let reach = rect.expand2(vec2(0.0, ROW_GAP.points(ui) / 2.0)).intersect(ui.clip_rect());
         let target = RowDrop { rect, reach, channel: i, kind: Some(ch.plugin.kind), next };
-        acts.extend(target.offer(ui, &shown.output));
+        inputs.acts.extend(target.offer(ui, &shown.output));
     }
-    acts
+    graph_lead
 }
 
 /// The rows the selector's click picks, or `None` when it was not clicked: right-click picks all the rows on show (again,
@@ -1020,14 +1082,20 @@ fn selection(view: &RackView<'_>, i: usize, select: &ButtonOutput) -> Option<Vec
     Some(vec![i])
 }
 
+/// The first file `plugin` plays that did not load.
+fn missing_file<'a>(session: &Session, plugin: &'a Plugin) -> Option<&'a str> {
+    let missing = |path: &&String| match plugin.kind {
+        PluginKind::SoundFont => session.soundfont(path).is_none(),
+        _ => session.sample(path).is_none(),
+    };
+    plugin.files().find(missing).map(String::as_str)
+}
+
 fn load_problem(session: &Session, plugin: &Plugin) -> Option<String> {
     if let Some(hosted) = &plugin.hosted {
         return session.with_renderer(|r| r.hosts()).failure(hosted.uid).map(str::to_owned);
     }
-    let path = plugin.files().find(|path| match plugin.kind {
-        PluginKind::SoundFont => session.soundfont(path).is_none(),
-        _ => session.sample(path).is_none(),
-    })?;
+    let path = missing_file(session, plugin)?;
     let file = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
     Some(format!("{file} not found"))
 }

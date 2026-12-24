@@ -28,6 +28,8 @@ const CELL: f32 = 32.0;
 const SWATCH_CELL: f32 = 8.0;
 /// Where the remote control opens, from the workspace's top left corner.
 const REMOTE_AT: egui::Vec2 = vec2(60.0, 60.0);
+/// The remote control's first size, in controls.
+const REMOTE_SIZE: egui::Vec2 = vec2(20.5, 10.0);
 /// Where the performance pads open, from the workspace's top left corner.
 const PERFORM_AT: egui::Vec2 = vec2(90.0, 70.0);
 
@@ -118,10 +120,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut open = true;
         let window_shown = widgets::tool_window(key, title, &mut open).first_place(middle, Align2::CENTER_CENTER);
         let window_shown = if window == Window::Plugins { window_shown.least_width(LeastWidth::TableDialog) } else { window_shown };
-        let shown = window_shown.show(ui, |ui, _| match window {
-            Window::Files => file_settings::body(app, ui),
-            Window::Plugins => plugin_manage::body(app, ui),
-            Window::Background => background(app, ui),
+        let shown = window_shown.show(ui, |ui, _| {
+            let body = if window == Window::Plugins { widgets::fine().fill_width() } else { widgets::fine() };
+            body.show(ui, |ui, _| match window {
+                Window::Files => file_settings::body(app, ui),
+                Window::Plugins => plugin_manage::body(app, ui),
+                Window::Background => background(app, ui),
+            })
         });
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         // A body that switched to another window leaves the switch standing.
@@ -136,7 +141,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut open = true;
         let window = widgets::tool_window("remote", "Remote control", &mut open).first_place(room.min + REMOTE_AT, Align2::LEFT_TOP);
         let window = if app.session.controllers.detected().is_some() { window.initial_focus(craft::ui::runtime::focus::Initial::Keep) } else { window };
-        let shown = window.show(ui, |ui, _| controllers::body_remote(app, ui));
+        let shown = widgets::opening(window, ui, REMOTE_SIZE).show(ui, |ui, _| widgets::inset().fill().show(ui, |ui, _| controllers::body_remote(app, ui)));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             app.exec("view.remoteControl", json!({"open":false}));
@@ -157,7 +162,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.perform.on {
         let mut open = true;
         let window = widgets::tool_window("perform", "Performance", &mut open).first_place(room.min + PERFORM_AT, Align2::LEFT_TOP);
-        let shown = window.show(ui, |ui, _| perform::body(app, ui));
+        let shown = window.show(ui, |ui, _| widgets::fine().show(ui, |ui, _| perform::body(app, ui)));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         // Performance mode is the session's: closing its window turns it off, as the menu does.
         if !open {

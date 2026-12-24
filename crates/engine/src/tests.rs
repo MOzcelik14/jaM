@@ -1067,3 +1067,22 @@ fn note_set_and_remove_refuse_a_negative_or_fractional_index() {
     let id = s.project.channels[0].id;
     assert_eq!(s.project.patterns[0].notes[&id].iter().map(|n| n.key).collect::<Vec<_>>(), [72, 60]);
 }
+
+#[test]
+fn an_edit_moves_the_revision_of_the_panels_that_show_it_and_no_other() {
+    let mut s = Session::default();
+    run(&mut s, "file.openDemo", json!({}));
+    let panels = |s: &Session| (s.rack_revision, s.mixer_revision);
+    let opened = panels(&s);
+    run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 9, "start": 0}));
+    assert_eq!(panels(&s), opened, "a clip shows in neither panel");
+    run(&mut s, "mixer.set", json!({"insert": 1, "volume": 0.3}));
+    let faded = panels(&s);
+    assert_eq!((faded.0, faded.1), (opened.0, s.revision), "a fader is the mixer's");
+    run(&mut s, "channel.step", json!({"channel": 0, "step": 1, "on": true}));
+    assert_eq!(panels(&s), (s.revision, faded.1), "a step is the rack's");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.rack_revision, s.revision, "taking an edit back shows where the edit did");
+    run(&mut s, "channel.set", json!({"channel": 0, "name": "Boom"}));
+    assert_eq!(panels(&s), (s.revision, s.revision), "a channel shows in both");
+}

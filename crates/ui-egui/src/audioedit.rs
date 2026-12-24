@@ -36,7 +36,7 @@ use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Shade;
 use craft::ui::display::Text;
 use craft::ui::layout::RowAlign;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PathRow, PathRowLook};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
@@ -249,7 +249,7 @@ fn body(
     // An undo may have brought back a shorter file than the selection was made in.
     state.selection = state.selection.map(|(from, to)| (from.min(frames), to.min(frames))).filter(|(from, to)| from < to);
     state.cursor = state.cursor.min(frames);
-    Stack::new()
+    crate::widgets::fine()
         .command_scope(EditorCommand::SCOPE)
         .show(ui, |ui, cx| {
             let mut taken = Vec::new();

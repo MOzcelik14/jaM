@@ -627,6 +627,36 @@ fn a_bundle_that_crashes_as_its_factory_is_released_says_so_and_stays_loaded() {
 }
 
 #[test]
+#[cfg(guarded)]
+fn a_scan_leaves_out_a_bundle_that_crashes_as_it_is_let_go() {
+    use crate::scan::{read_answer, reply, scan_files, vst3_found};
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("loopcraft-brittle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, cache) = (dir.join("brittle.vst3"), dir.join("plugins.json"));
+    std::fs::write(&file, b"stands for the bundle").unwrap();
+    // What the scanning process does with the file and prints, as the app reads it.
+    let look = |path: &Path| {
+        let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: false, crashes: true }).to_com_ptr().unwrap();
+        let module = Module::with_factory(factory, path, Some(Box::new(Closing)))?;
+        assert!(!module.plugins.is_empty(), "it lists its classes before it goes");
+        read_answer(&reply(vst3_found(module, &path.to_string_lossy())))
+    };
+    let (found, skipped) = scan_files(look, vec![file.clone()], Some(&cache));
+    assert!(found.is_empty(), "{found:?}");
+    assert!(matches!(&skipped[..], [why] if why.contains("crashed")), "{skipped:?}");
+    // And so it is cached: why it was left out, and none of the classes it listed.
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    let entry = &kept["entries"][0];
+    assert_eq!(entry["error"].as_str(), Some(skipped[0].as_str()));
+    assert_eq!(entry["found"].as_array().map(Vec::len), Some(0), "{entry}");
+    // The next scan reports it from the cache, without loading it again.
+    let (found, again) = scan_files(|_| panic!("looked at again"), vec![file], Some(&cache));
+    assert!(found.is_empty() && again == skipped, "{found:?} {again:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_copy_that_goes_lets_its_processor_go_before_its_component() {
     let _module = module();
     let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -638,6 +668,21 @@ fn a_copy_that_goes_lets_its_processor_go_before_its_component() {
     assert!(RELEASED.lock().unwrap().is_empty());
     drop(split);
     assert_eq!(*RELEASED.lock().unwrap(), ["processor", "component"]);
+}
+
+#[test]
+fn the_last_copy_to_go_lets_its_plugin_go_before_its_bundle() {
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    RELEASED.lock().unwrap().clear();
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: true, crashes: false }).to_com_ptr().unwrap();
+    let module = Module::with_factory(factory, Path::new("last.vst3"), None).unwrap();
+    remember(&module);
+    let split = load(Path::new("last.vst3"), &hex(&SPLIT.map(|b| b as std::ffi::c_char)), &[], 48000.0, 512).unwrap();
+    // The copy holds the bundle on its own now.
+    drop(module);
+    assert!(RELEASED.lock().unwrap().is_empty());
+    drop(split);
+    assert_eq!(*RELEASED.lock().unwrap(), ["processor", "component", "factory"]);
 }
 
 #[test]

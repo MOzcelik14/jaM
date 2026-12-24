@@ -11,11 +11,11 @@ use craft::ui::choice::{Segmented, SegmentedLook, Switch, SwitchLook};
 use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::style::SurfaceKind;
+use craft::ui::style::{SurfaceKind, TypeRole};
 use egui::Ui;
 use loopcraft_engine::package::{Channels, Format, Range, RenderOptions, Split, Tail};
 use serde_json::json;
@@ -142,7 +142,7 @@ pub(crate) fn form(ui: &mut Ui, name: &'static str, body: impl FnOnce(&mut Ui, &
 
 fn options_form(ui: &mut Ui, name: &'static str, width: LeastWidth, body: impl FnOnce(&mut Ui, &mut BodyCx<'_>)) {
     let mut body = Some(body);
-    Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
+    widgets::fine().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
         FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidthAtMost(width)).show(ui, |ui, cx| {
             if let Some(body) = body.take() {
                 body(ui, cx);
@@ -308,8 +308,8 @@ fn body(ui: &mut Ui, o: &mut RenderOptions, estimate: &Result<String, &'static s
         lamp(ui, "export", "oneTrack", "One track", &mut o.one_track, hint, !audio);
     });
     match estimate {
-        Ok(text) => Text::new(text.clone()).shade(Shade::Faint).show(ui),
-        Err(why) => Text::new(*why).tone(Tone::Bad).show(ui),
+        Ok(text) => Text::new(text.clone()).role(TypeRole::MessageBody).shade(Shade::Faint).show(ui),
+        Err(why) => Text::new(*why).role(TypeRole::MessageBody).tone(Tone::Bad).show(ui),
     };
 }
 

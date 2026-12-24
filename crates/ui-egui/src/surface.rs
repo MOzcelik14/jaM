@@ -25,6 +25,8 @@ use crate::{LoopcraftApp, gesture, widgets};
 const COLUMNS: usize = 5;
 /// Where the window opens, from the workspace's top left corner.
 const OPEN_AT: egui::Vec2 = vec2(120.0, 90.0);
+/// The window's first size, in controls.
+const OPEN_SIZE: egui::Vec2 = vec2(18.5, 7.5);
 /// What a key moves a control over a parameter that goes smoothly: a hundredth of its travel.
 const SMOOTH_STEP: f64 = 0.01;
 
@@ -43,7 +45,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let room = ui.max_rect();
     let mut open = true;
     let window = widgets::tool_window("surface", "Control creator", &mut open).first_place(room.min + OPEN_AT, Align2::LEFT_TOP);
-    let shown = window.show(ui, |ui, _| body(app, ui));
+    let shown = widgets::opening(window, ui, OPEN_SIZE).show(ui, |ui, _| widgets::inset().fill().show(ui, |ui, _| body(app, ui)));
     open &= !app.escaped(ui.ctx(), shown.output.response.id);
     if !open {
         app.session.view.control_creator = false;

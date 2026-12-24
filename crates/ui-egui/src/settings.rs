@@ -21,7 +21,6 @@ use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
-use craft::ui::contract::overlay::OverlayFit;
 use craft::ui::contract::{Bind, Entry, Gap, LabelScheme, LeastHeight, LeastWidth, Pad, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
@@ -473,35 +472,32 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, middle: egui::Pos2) {
     // Keep the tabs and footer in place when the page changes or the shortcut list is filtered.
     // Reserve space for the audio input controls. Craft limits the window to the room available
     // and lets a longer page scroll inside it.
-    let control = Env::of(ui).tokens.size.control.md;
-    let mut size = egui::vec2(20.0, 22.0) * control;
+    let mut size = egui::vec2(20.0, 22.0);
     // Hosts with recording have one more row for the saved take format.
     if app.recorder.is_some() {
-        size.y += control + Gap::Row.points(ui);
+        size.y += 1.0 + Gap::Row.points(ui) / Env::of(ui).tokens.size.control.md;
     }
-    let window = crate::widgets::tool_window("settings", "Settings", &mut open)
-        .first_place(middle, egui::Align2::CENTER_CENTER)
-        .overlay(|layer| layer.fit(OverlayFit::Resizable).size(size))
-        .footer(|ui, _| {
-            Grid::new(&FOOT).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
-                reset.set(
-                    reset.get()
-                        | (Button::new("Reset to defaults").tooltip("Puts every setting back as it came").automation_key("settings.reset").show(ui).clicks > 0),
-                );
-                empty_cell(ui);
-                close.set(
-                    close.get()
-                        | (Button::new("Close")
-                            .least_width(LeastWidth::DialogButton)
-                            .tooltip("Close the settings")
-                            .automation_key("settings.close")
-                            .show(ui)
-                            .clicks
-                            > 0),
-                );
-            });
+    let window = crate::widgets::tool_window("settings", "Settings", &mut open).first_place(middle, egui::Align2::CENTER_CENTER);
+    let window = crate::widgets::opening(window, ui, size).footer(|ui, _| {
+        Grid::new(&FOOT).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
+            reset.set(
+                reset.get()
+                    | (Button::new("Reset to defaults").tooltip("Puts every setting back as it came").automation_key("settings.reset").show(ui).clicks > 0),
+            );
+            empty_cell(ui);
+            close.set(
+                close.get()
+                    | (Button::new("Close")
+                        .least_width(LeastWidth::DialogButton)
+                        .tooltip("Close the settings")
+                        .automation_key("settings.close")
+                        .show(ui)
+                        .clicks
+                        > 0),
+            );
         });
-    let shown = window.show(ui, |ui, _| body(app, ui));
+    });
+    let shown = window.show(ui, |ui, _| crate::widgets::fine().fill().show(ui, |ui, _| body(app, ui)));
     open &= !app.escaped(ui.ctx(), shown.output.response.id);
     if reset.get() {
         app.exec("options.reset", json!({}));
