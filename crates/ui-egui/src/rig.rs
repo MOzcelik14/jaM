@@ -2,7 +2,6 @@
 //! control channel, and the frames its input takes to play back. What is on screen is read from
 //! the root viewport's access tree, and file dialogs are answered from a scripted file service.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -57,12 +56,6 @@ pub(crate) fn sandbox(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// When the waits of one length end: the first the app asked for, and the last.
-struct Wake {
-    first: f64,
-    last: f64,
-}
-
 /// The app in the harness with its control channel, its file service and the window size it was
 /// given.
 pub(crate) struct Rig {
@@ -78,8 +71,8 @@ pub(crate) struct Rig {
     clock: f64,
     /// Every wait for a frame the app asks for. A frame's output has only its shortest.
     asked: Receiver<Duration>,
-    /// The waits no frame has reached the end of yet, by their length.
-    wakes: BTreeMap<Duration, Wake>,
+    /// The times those waits end at, in seconds, that no frame has reached yet.
+    wakes: Vec<f64>,
 }
 
 impl Rig {
@@ -119,7 +112,7 @@ impl Rig {
         });
         // The clock goes on from the frames the harness ran while it was built.
         let clock = h.ctx.input(|input| input.time) + f64::from(step);
-        let mut rig = Rig { h: Box::new(h), tx, files, size, step, clock, asked, wakes: BTreeMap::new() };
+        let mut rig = Rig { h: Box::new(h), tx, files, size, step, clock, asked, wakes: Vec::new() };
         rig.frames(3);
         rig
     }
@@ -140,19 +133,9 @@ impl Rig {
 
     /// Drops the waits the frame at `now` ended, and adds those asked for since the frame before.
     fn keep_wakes(&mut self, now: f64) {
-        self.wakes.retain(|_, wake| {
-            if wake.first <= now {
-                wake.first = wake.last;
-            }
-            wake.first > now
-        });
-        for wait in self.asked.try_iter() {
-            // A nanosecond less, so that its rounding cannot carry the end past its frame.
-            let end = now + wait.saturating_sub(NEXT_FRAME).as_secs_f64();
-            // Of equal waits the first and the last count: an app that asks for one in every frame
-            // would leave no frame to skip.
-            self.wakes.entry(wait).and_modify(|wake| wake.last = end).or_insert(Wake { first: end, last: end });
-        }
+        self.wakes.retain(|end| *end > now);
+        // A nanosecond less, so that its rounding cannot carry the end past its frame.
+        self.wakes.extend(self.asked.try_iter().map(|wait| now + wait.saturating_sub(NEXT_FRAME).as_secs_f64()));
     }
 
     /// The window at another size, in points; [`Rig::size`] reads it back.
@@ -197,7 +180,7 @@ impl Rig {
 
     /// The frames before the next one the app asked for: none while it asks for one at once.
     fn unasked_frames(&self) -> usize {
-        let next = self.wakes.values().map(|wake| wake.first).fold(f64::INFINITY, f64::min);
+        let next = self.wakes.iter().copied().fold(f64::INFINITY, f64::min);
         ((next - self.clock) / f64::from(self.step)).ceil() as usize
     }
 
@@ -386,7 +369,7 @@ mod tests {
     /// next request if it ends there.
     #[test]
     fn a_request_runs_the_frame_a_wait_ends_on_and_the_one_after() {
-        const ASKS: [&[&[u64]]; 6] = [&[&[80]], &[&[500]], &[&[200], &[80]], &[&[80], &[80]], &[&[80, 200]], &[&[0, 100]]];
+        const ASKS: [&[&[u64]]; 6] = [&[&[80]], &[&[500]], &[&[200], &[80]], &[&[0, 80], &[0, 80], &[80]], &[&[80, 200]], &[&[0, 100]]];
         for asks in ASKS {
             let (frames, ends) = frames_and_ends(asks);
             assert_eq!(ends.len(), asks.concat().len(), "{asks:?}: every wait was asked for");
