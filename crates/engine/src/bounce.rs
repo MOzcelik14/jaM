@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use loopcraft_audio::PlayMode;
 use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{Clip, ClipSource, Pattern, Project};
+use loopcraft_project::{Clip, ClipSource, Insert, Pattern, Project};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history, num, text, tick};
@@ -184,7 +184,7 @@ fn render_pattern(s: &mut Session, p: &Value, id: &'static str, replace: bool, m
         let mut project = (*s.project).clone();
         // Only the render's copy: the audio plays through the master track again.
         if let Some(master) = project.mixer.first_mut() {
-            (master.volume, master.pan, master.width, master.swap, master.invert) = (1.0, 0.0, 1.0, false, false);
+            level(master);
             if !master_fx {
                 master.effects.clear();
             }
@@ -259,6 +259,12 @@ fn sounds(clip: &Clip) -> bool {
     !matches!(clip.source, ClipSource::Automation { .. })
 }
 
+/// Has a mixer track pass its sound on as it comes, but for its effects: in a render's copy of
+/// the project, for a track the audio plays through again.
+fn level(insert: &mut Insert) {
+    (insert.volume, insert.pan, insert.width, insert.swap, insert.invert) = (1.0, 0.0, 1.0, false, false);
+}
+
 /// The clips a bounce works on: those it was started with, when this places what a job rendered.
 fn expected(p: &Value) -> Result<Option<Vec<Clip>>> {
     p.get("expect").map(|expect| serde_json::from_value(expect.clone()).map_err(|e| Error::BadParam(format!("'expect': {e}")))).transpose()
@@ -270,7 +276,7 @@ fn tail(p: &Value) -> f32 {
 
 /// Renders `chosen` clips of the playlist alone, from the first's start to the last's end and on
 /// for `tail(p)` seconds at most while something rings: through their channels and the mixer, but
-/// for the master track's effects and level (the audio plays through them again), and with
+/// for the master track's effects and settings (the audio plays through them again), and with
 /// `effects` off but for every mixer track's. As command `id`, which a render in the background
 /// runs again to place the audio.
 fn bounce(s: &mut Session, p: &Value, id: &'static str, label: String, chosen: &[Clip], effects: bool) -> Result<jobs::Output> {
@@ -288,7 +294,7 @@ fn bounce(s: &mut Session, p: &Value, id: &'static str, label: String, chosen: &
         for (i, insert) in project.mixer.iter_mut().enumerate() {
             if i == 0 || !effects {
                 insert.effects.clear();
-                (insert.volume, insert.pan) = (1.0, 0.0);
+                level(insert);
             }
         }
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Song, span: Some(Some((start, end))), tail: tail(p), seconds }))
@@ -715,6 +721,35 @@ mod tests {
             }
         }
         assert!(heard.iter().all(|(.., off)| *off < 1e-5), "(what, master_fx, peak before, peak after, most apart): {heard:#?}");
+    }
+
+    #[test]
+    fn bounced_clips_play_through_each_mixer_track_once() {
+        let mut heard = Vec::new();
+        // Dry, the audio goes back through the track its clips played through, and the master.
+        for (id, dry) in [("playlist.freezeTrack", false), ("playlist.consolidate", false), ("playlist.consolidate", true)] {
+            let (mut s, dir) = saved_session("bounce-strips");
+            s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+            s.execute("playlist.addClip", &json!({"track": 0, "start": 0})).unwrap();
+            let project = s.edit();
+            project.channels[0].pan = -0.5;
+            // Heard twice, an exchange of the sides or a reversal undoes itself.
+            for insert in &mut project.mixer[..2] {
+                (insert.volume, insert.pan, insert.width) = (0.75, 0.25, 0.5);
+            }
+            (project.mixer[0].swap, project.mixer[1].invert) = (true, true);
+            let play = |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Song, 0.0);
+            let before = play(&s);
+            s.execute(id, &json!({"track": 0, "clips": [0], "effects": !dry})).unwrap();
+            let after = play(&s);
+            // (Past the first millisecond, where a sampler fades in what it plays.)
+            let sides = before.channels.iter().zip(&after.channels);
+            let off = sides.flat_map(|(a, b)| a.iter().zip(b).skip(44)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(before.frames() == after.frames() && before.peak() > 0.05, "{id}: {}", before.peak());
+            heard.push((id, dry, before.peak(), after.peak(), off));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        assert!(heard.iter().all(|(.., off)| *off < 1e-5), "(command, dry, peak before, peak after, most apart): {heard:#?}");
     }
 
     /// The song as it plays, with three seconds for what rings on after it.
