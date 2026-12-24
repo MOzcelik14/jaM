@@ -119,7 +119,8 @@ the export, the random shape included.
 ## Recording automation
 
 1. Switch on **Options ▸ Record automation**.
-2. Arm **Record** and play the song.
+2. Arm **Record** and play the song in **song mode**: automation is not recorded in pattern mode,
+   though notes are.
 3. Move a fader or knob, or play your MIDI keyboard's wheels.
 
 The move is written as a curve for that parameter, thinned to a point a sixteenth, in a new clip if

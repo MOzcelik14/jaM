@@ -180,6 +180,8 @@ pub(crate) struct Take {
     wrote: bool,
     /// Moves were being recorded (Record armed with Record automation on) after the last command.
     recording: bool,
+    /// The undo key the pass last wrote under: what it holds up to a stop joins that step.
+    key: Option<String>,
 }
 
 /// What a pass last wrote of a parameter.
@@ -194,6 +196,8 @@ struct Written {
     moved: Tick,
     /// The level last written.
     level: f32,
+    /// Played (the wheel, a linked controller): held until it moves again, over other clips too.
+    played: bool,
 }
 
 impl Take {
@@ -201,6 +205,7 @@ impl Take {
         self.pass = self.pass.wrapping_add(1);
         self.at = 0.0;
         self.last.clear();
+        self.key = None;
     }
 }
 
@@ -755,6 +760,32 @@ fn carry(s: &mut Session, target: &Target, level: f32, since: i64, song: f64) ->
     Ok(())
 }
 
+/// Recording stops at song position `song`: each control still held (the wheel, a linked
+/// controller) holds the level it was last written at up to there, over the clips and bars it
+/// crossed since ([`carry`]) and in the clip that plays there ([`hold`]). Answers whether it wrote.
+fn flush(s: &mut Session, song: f64) -> Result<bool> {
+    let held: Vec<_> =
+        s.live.automation.last.iter().filter(|w| w.played).map(|w| (w.target.clone(), w.level, w.clip, w.clip.1.saturating_add(i64::from(w.wrote)))).collect();
+    let mut wrote = false;
+    for (target, level, clip_at, since) in held {
+        if since >= song as i64 {
+            continue;
+        }
+        if placed(s, &target, song).map(|(curve, _, (origin, start))| (curve, origin, start)) != Some(clip_at) {
+            carry(s, &target, level, since, song)?;
+        }
+        if let Some((curve, at, place)) = placed(s, &target, song)
+            && let Some(clip) = clip_of(&s.project, curve, place)
+        {
+            let from = Tick::try_from(since.saturating_add(1).max(i64::from(place.1)) - place.0).unwrap_or(at).min(at);
+            let curve = own(s, clip, (from, at.saturating_add(1)))?;
+            hold(s, curve, (from, at), level, None)?;
+        }
+        wrote = true;
+    }
+    Ok(wrote)
+}
+
 /// Writes `level` of `target` into the target's automation clip at song position `song`, thinned
 /// (see the module notes). A target without a clip is given one, lying where the parameter stood
 /// (`before`, else `level`). Answers whether a point was written: not while the level has not
@@ -855,7 +886,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         }
     };
     let take = &mut s.live.automation;
-    let written = Written { target: target.clone(), clip: clip_at, stays, wrote: at, moved: at, level };
+    let written = Written { target: target.clone(), clip: clip_at, stays, wrote: at, moved: at, level, played };
     if let Some(entry) = known.and_then(|i| take.last.get_mut(i)) {
         *entry = written;
     } else if take.last.len() < MAX_TAKES {
@@ -891,7 +922,19 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     // Recording stopped (Record disarmed, or Record automation off), the pass ends: a level held
     // then is not carried over what played meanwhile by the next move recorded.
     let recording = s.record.record_automation && s.live.armed;
+    let mut flushed = None;
     if std::mem::replace(&mut s.live.automation.recording, recording) && !recording {
+        // A control still held when it stops holds its level up to there, in the pass's step:
+        // stopped by Record or Record automation going off, or a take closing. (An undo that
+        // takes recording back writes nothing into the project it puts back.)
+        let stops = matches!(id, "transport.record" | "options.recordAutomation" | "record.pass");
+        if let Some(song) = playhead(s).filter(|_| stops) {
+            match flush(s, song) {
+                Ok(true) => flushed = Some(s.live.automation.key.clone()),
+                Ok(false) => {}
+                Err(e) => failed.push(format!("the held level was not recorded up to the stop: {e}")),
+            }
+        }
         s.live.automation.end();
     }
     if before.automation.len() != s.project.automation.len() {
@@ -948,7 +991,12 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     let take = &mut s.live.automation;
     let (wrote, pass) = (std::mem::take(&mut take.wrote), take.pass);
     // Played along with a take of notes, the pass is part of the take's step.
-    (wrote.then(|| s.live.take_key().map_or_else(|| format!("automation.record:{pass}"), str::to_owned)), failed)
+    let key = wrote.then(|| s.live.take_key().map_or_else(|| format!("automation.record:{pass}"), str::to_owned));
+    if key.is_some() {
+        s.live.automation.key.clone_from(&key);
+    }
+    // What a stop held up to there is part of the step the pass wrote last.
+    (flushed.map_or(key, |last| last.or_else(|| Some(format!("automation.record:{pass}")))), failed)
 }
 
 /// Another project: the editor and the properties were the old one's, and so was the pass.
@@ -1748,6 +1796,28 @@ mod tests {
         run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
         for (at, want) in [(300.0, 0.625), (400.0, 0.625), (500.0, 0.5), (384.0 + 288.0, 0.5), (384.0 + 300.0, 0.5)] {
             assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, want)), "at {at}: {:?}, not {want}", heard(&s, &pitch, at));
+        }
+    }
+
+    #[test]
+    fn a_wheel_held_when_recording_stops_is_written_up_to_there() {
+        for off in ["transport.record", "options.recordAutomation"] {
+            let mut s = Session::default();
+            run(&mut s, "channel.settings", json!({"bend_range": 12}));
+            let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+            first_bar(&mut s, &pitch);
+            record_song(&mut s);
+            play_to(&s, 48.0);
+            run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+            // Held past the end of its clip, through bar 2, and recording stops in bar 3.
+            play_to(&s, 960.0);
+            run(&mut s, off, if off == "transport.record" { json!({"on": false}) } else { json!({}) });
+            for at in [300.0, 400.0, 1.5 * 384.0, 900.0] {
+                assert!(heard(&s, &pitch, at).is_some_and(|level| close(level, 0.625)), "{off}: at {at} {:?}", heard(&s, &pitch, at));
+            }
+            // One undo step takes the whole pass back, the hold up to the stop included.
+            run(&mut s, "edit.undo", json!({}));
+            assert!(heard(&s, &pitch, 400.0).is_none_or(|level| close(level, 0.5)), "{off}: undone {:?}", heard(&s, &pitch, 400.0));
         }
     }
 

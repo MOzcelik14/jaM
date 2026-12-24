@@ -41,7 +41,8 @@ recording was checked against a scripted clock; what needs a device was not.
   - **Pitch wheel**: bends the selected channel by up to its **Bend range** (a channel setting, two
     semitones unless set) either way; it goes back to the middle when you select another channel.
     A plugin instrument is handed the wheel and bends by its own range. With **Options ▸ Record
-    automation** on, Record armed and the song playing, the wheel of a built-in instrument is
+    automation** on, Record armed and the song playing in **song mode** (automation is not
+    recorded in pattern mode, though notes are), the wheel of a built-in instrument is
     written into the channel's pitch curve ([Recording automation](automation.md#recording-automation));
     a linked mod wheel writes the curve of what it is linked to.
   - The pedal and the wheel can be [linked to a parameter](automation.md#midi-controller-links)
