@@ -666,6 +666,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_clip_a_time_edit_only_moves_keeps_its_offset() {
+        // An octave up, 20,925 frames at 9,600 Hz play for 99.6 ticks backwards: a 100-tick clip
+        // whose sound rounds to its whole length.
+        let (mut s, i) = session(vec![0.1; 20_925]);
+        s.edit().channels[i].pitch = 12.0;
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 384, "len": 100}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "offset": 10}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        let before = s.project.clips[0].clone();
+        run(&mut s, "playlist.insertSpace", json!({"tick": 0, "len": 96}));
+        let after = &s.project.clips[0];
+        assert_eq!((after.start, after.len, after.offset, after.audio), (before.start + 96, before.len, before.offset, before.audio));
+    }
+
+    #[test]
     fn time_edits_before_a_reversed_clip_leave_it_whole() {
         let (mut s, i) = session(quiet_then_loud());
         run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 384, "len": 192}));

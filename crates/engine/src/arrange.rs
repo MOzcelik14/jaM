@@ -378,6 +378,11 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
     if end <= start {
         return None;
     }
+    // All of it is the clip as it is: nothing it plays is worked out again (a rounded `heard`
+    // would move a reversed clip's offset).
+    if (start, end) == (clip.start, clip.end()) {
+        return Some(clip.clone());
+    }
     // What a reversed part leaves off at its end is silence: its fade goes on past its end, to
     // reach silence where the clip's did (none, if all of it lay in that silence).
     let silent_after = clip.audio.reversed && end >= heard && end < clip.end();
