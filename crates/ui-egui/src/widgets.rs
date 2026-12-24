@@ -696,15 +696,21 @@ fn span((a, b): (Pos2, Pos2), rect: Rect) -> Option<(f32, f32)> {
     (enter <= leave).then_some((enter, leave))
 }
 
-/// One frame of a middle-button drag that began over an area: its movement, sorted by the
-/// modifier held as the pointer made it.
-pub(crate) struct MiddleDrag {
+/// One movement of a middle-button drag, by the modifier held as the pointer made it.
+#[derive(Clone, Copy)]
+pub(crate) enum MiddleMove {
     /// Movement with neither Ctrl nor Alt held: it pans.
-    pub pan: egui::Vec2,
-    /// Vertical movement with Ctrl held: it zooms vertically.
-    pub height: f32,
+    Pan(egui::Vec2),
+    /// Vertical movement with Ctrl (on macOS, Control or Command) held: it zooms vertically.
+    Height(f32),
     /// Vertical movement with Alt (and not Ctrl) held: it zooms time.
-    pub time: f32,
+    Time(f32),
+}
+
+/// One frame of a middle-button drag that began over an area.
+pub(crate) struct MiddleDrag {
+    /// The frame's movements in input order: a pan before a zoom is measured at the old zoom.
+    pub moves: Vec<MiddleMove>,
     /// Where the button went down.
     pub origin: Pos2,
     /// True in the frame the button went down.
@@ -735,15 +741,20 @@ pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect, layer: egui::LayerId) -
     // ones the last frame ended with.
     let changed = events.iter().any(|event| matches!(event, Event::ModifiersChanged(_)));
     let mut modifiers = held.filter(|_| changed).map_or(now, |held| held.modifiers);
-    let (mut pan, mut height, mut zoom) = (egui::Vec2::ZERO, 0.0_f32, 0.0_f32);
+    let mut moves = Vec::new();
     let (mut started, mut ended) = (false, false);
     let mut travel = |by: egui::Vec2, modifiers: egui::Modifiers| {
-        if modifiers.command {
-            height += by.y;
+        // `command` is the Command key on macOS, so the Control key is asked for by itself.
+        if modifiers.ctrl || modifiers.command {
+            if by.y != 0.0 {
+                moves.push(MiddleMove::Height(by.y));
+            }
         } else if modifiers.alt {
-            zoom += by.y;
-        } else {
-            pan += by;
+            if by.y != 0.0 {
+                moves.push(MiddleMove::Time(by.y));
+            }
+        } else if by != egui::Vec2::ZERO {
+            moves.push(MiddleMove::Pan(by));
         }
     };
     for event in events {
@@ -787,7 +798,7 @@ pub(crate) fn middle_drag(ui: &Ui, id: &str, area: Rect, layer: egui::LayerId) -
             d.insert_temp(slot, held);
         }
     });
-    Some(MiddleDrag { pan, height, time: zoom, origin: held.origin, started, key: held.begun.to_bits() })
+    Some(MiddleDrag { moves, origin: held.origin, started, key: held.begun.to_bits() })
 }
 
 /// The factor a middle-button drag of `dy` points zooms by: up (negative) zooms in, down out.

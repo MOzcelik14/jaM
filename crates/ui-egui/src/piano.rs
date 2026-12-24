@@ -1719,21 +1719,29 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(bounds) = app.piano.grid_bounds
             && let Some(drag) = widgets::middle_drag(ui, "piano.grid", bounds.intersect(app.piano.grid_clip), out.response.layer_id)
         {
-            let key_h = app.session.view.piano.key_height;
-            if drag.height != 0.0 {
-                app.session.view.piano.key_height = (key_h * widgets::drag_zoom(drag.height)).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
-            }
-            if drag.time != 0.0 {
-                let view = &mut app.piano.view;
-                view.zoom_about_within(f64::from(widgets::drag_zoom(drag.time)), view.start, bounds.width(), end);
-            }
-            if drag.pan.x != 0.0 {
-                app.piano.view.scroll_by(-drag.pan.x, end, bounds.width());
-            }
-            // The roll keeps the top key within the rows it has.
-            if drag.pan.y != 0.0 {
-                app.piano.top_key = (app.piano.top_key + drag.pan.y / key_h).clamp(0.0, 127.0);
-                app.session.view.piano.keyboard_range = None;
+            for step in drag.moves {
+                match step {
+                    // A new row height leaves a fitted keyboard range, as the wheel does.
+                    widgets::MiddleMove::Height(dy) => {
+                        let piano = &mut app.session.view.piano;
+                        piano.keyboard_range = None;
+                        piano.key_height = (piano.key_height * widgets::drag_zoom(dy)).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+                    }
+                    widgets::MiddleMove::Time(dy) => {
+                        let view = &mut app.piano.view;
+                        view.zoom_about_within(f64::from(widgets::drag_zoom(dy)), view.start, bounds.width(), end);
+                    }
+                    widgets::MiddleMove::Pan(by) => {
+                        if by.x != 0.0 {
+                            app.piano.view.scroll_by(-by.x, end, bounds.width());
+                        }
+                        // The roll keeps the top key within the rows it has.
+                        if by.y != 0.0 {
+                            app.piano.top_key = (app.piano.top_key + by.y / app.session.view.piano.key_height).clamp(0.0, 127.0);
+                            app.session.view.piano.keyboard_range = None;
+                        }
+                    }
+                }
             }
         }
         let mut right_empty = false;
@@ -2096,6 +2104,43 @@ mod tests {
     }
 
     #[test]
+    fn a_ctrl_middle_drag_leaves_a_fitted_keyboard_range() {
+        let mut rig = rig();
+        rig.h.state_mut().session.view.piano.keyboard_range = Some((21, 108));
+        rig.frames(3);
+        let from = rig.app().piano.grid_bounds.expect("the piano roll has a note grid").center();
+        let row = |rig: &Rig| rig.rect("piano.keys.key80").height();
+        let fitted = row(&rig);
+        middle_drag(&mut rig, from, from + egui::vec2(0.0, -40.0), egui::Modifiers::CTRL);
+        assert!(rig.app().session.view.piano.keyboard_range.is_none());
+        assert!(row(&rig) > fitted, "the rows on screen got taller");
+    }
+
+    #[test]
+    fn a_middle_drag_pans_before_the_zoom_that_follows_it_in_one_frame() {
+        let run = |one_frame: bool| {
+            let mut rig = rig();
+            let from = rig.app().piano.grid_bounds.expect("the piano roll has a note grid").center();
+            middle_drag(&mut rig, from, from + egui::vec2(0.0, -100.0), egui::Modifiers::ALT);
+            let button = |pressed, pos| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+            rig.h.event_modifiers(egui::Event::PointerMoved(from), egui::Modifiers::NONE);
+            rig.h.event_modifiers(button(true, from), egui::Modifiers::NONE);
+            rig.frames(2);
+            let (panned, zoomed) = (from - egui::vec2(60.0, 0.0), from - egui::vec2(60.0, 40.0));
+            rig.h.input_mut().events.push(egui::Event::PointerMoved(panned));
+            if !one_frame {
+                rig.frames(1);
+            }
+            rig.h.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::ALT), egui::Event::PointerMoved(zoomed)]);
+            rig.frames(1);
+            rig.h.event_modifiers(button(false, zoomed), egui::Modifiers::NONE);
+            rig.frames(2);
+            (rig.app().piano.view.start, rig.app().piano.view.points_per_second)
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
     fn middle_button_drag_pans_and_zooms() {
         let mut rig = rig();
         let grid = rig.app().piano.grid_bounds.expect("the piano roll has a note grid");
@@ -2112,9 +2157,11 @@ mod tests {
         middle_drag(&mut rig, from, from + egui::vec2(0.0, -40.0), egui::Modifiers::ALT);
         assert!(view(&rig).2 > zoom);
         let height = key_h(&rig);
-        middle_drag(&mut rig, from, from + egui::vec2(0.0, 40.0), egui::Modifiers::COMMAND);
+        let top_key = view(&rig).1;
+        middle_drag(&mut rig, from, from + egui::vec2(0.0, 40.0), egui::Modifiers::CTRL);
         let shorter = key_h(&rig);
         assert!(shorter < height);
+        assert_eq!(view(&rig).1, top_key, "Ctrl alone zooms and does not pan");
         middle_drag(&mut rig, from, from + egui::vec2(0.0, -40.0), egui::Modifiers::COMMAND);
         assert!(key_h(&rig) > shorter);
         // A press on the ruler is not on the grid, so it pans nothing; one on the grid goes on past its edge.

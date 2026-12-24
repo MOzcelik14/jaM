@@ -1052,21 +1052,27 @@ fn middle_drag(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[Timel
         let start = row.and_then(|row| project.tracks.get(row.track.0 as usize).map(|track| (row.track.0 as usize, track.height, 0.0_f32)));
         ui.ctx().data_mut(|d| d.insert_temp(grabbed, start));
     }
-    if drag.height != 0.0
+    let mut resize = 0.0_f32;
+    for step in drag.moves {
+        match step {
+            widgets::MiddleMove::Height(dy) => resize += dy,
+            widgets::MiddleMove::Time(dy) => {
+                let view = &mut app.playlist.view;
+                view.zoom_about_within(f64::from(widgets::drag_zoom(dy)), view.start, grid.width(), end);
+            }
+            widgets::MiddleMove::Pan(by) => {
+                app.playlist.view.scroll_by(-by.x, end, grid.width());
+                app.playlist.track_scroll.y = (app.playlist.track_scroll.y - f64::from(by.y)).max(0.0);
+            }
+        }
+    }
+    if resize != 0.0
         && let Some((track, from, dragged)) = ui.ctx().data(|d| d.get_temp::<Option<(usize, f32, f32)>>(grabbed)).flatten()
     {
-        let dragged = dragged + drag.height;
+        let dragged = dragged + resize;
         ui.ctx().data_mut(|d| d.insert_temp(grabbed, Some((track, from, dragged))));
         let params = json!({"track": track, "height": from * widgets::drag_zoom(dragged), "drag": format!("trackHeight.middle#{}", drag.key)});
         app.exec("playlist.trackHeight", params);
-    }
-    if drag.time != 0.0 {
-        let view = &mut app.playlist.view;
-        view.zoom_about_within(f64::from(widgets::drag_zoom(drag.time)), view.start, grid.width(), end);
-    }
-    if drag.pan != Vec2::ZERO {
-        app.playlist.view.scroll_by(-drag.pan.x, end, grid.width());
-        app.playlist.track_scroll.y = (app.playlist.track_scroll.y - f64::from(drag.pan.y)).max(0.0);
     }
 }
 
@@ -2460,8 +2466,10 @@ mod tests {
         middle_drag_by(&mut rig, from, vec2(0.0, -40.0), Modifiers::ALT);
         assert!(standing(&rig).2 > zoom);
         let before = track_heights(&rig);
-        middle_drag_by(&mut rig, from, vec2(0.0, 40.0), Modifiers::COMMAND);
+        let start = standing(&rig).0;
+        middle_drag_by(&mut rig, from, vec2(0.0, 40.0), Modifiers::CTRL);
         assert!(track_heights(&rig)[0] < before[0], "the track got shorter");
+        assert_eq!(standing(&rig).0, start, "Ctrl alone resizes and does not pan");
     }
 
     #[test]
@@ -2518,6 +2526,30 @@ mod tests {
         assert!(track_heights(&rig)[0] < before[0], "moving down with Ctrl held shortens the track");
         rig.h.event_modifiers(middle_button(false, to, Modifiers::COMMAND), Modifiers::COMMAND);
         rig.frames(2);
+    }
+
+    #[test]
+    fn a_middle_drag_pans_before_the_zoom_that_follows_it_in_one_frame() {
+        let run = |one_frame: bool| {
+            let mut rig = tall_rig();
+            let from = rig.rect("playlist.grid").left_top() + vec2(300.0, 100.0);
+            middle_drag_by(&mut rig, from, vec2(0.0, -100.0), Modifiers::ALT);
+            rig.h.event_modifiers(egui::Event::PointerMoved(from), Modifiers::NONE);
+            rig.h.event_modifiers(middle_button(true, from, Modifiers::NONE), Modifiers::NONE);
+            rig.frames(2);
+            let (panned, zoomed) = (from - vec2(60.0, 0.0), from - vec2(60.0, 40.0));
+            rig.h.input_mut().events.push(egui::Event::PointerMoved(panned));
+            if !one_frame {
+                rig.frames(1);
+            }
+            rig.h.input_mut().events.extend([egui::Event::ModifiersChanged(Modifiers::ALT), egui::Event::PointerMoved(zoomed)]);
+            rig.frames(1);
+            rig.h.event_modifiers(middle_button(false, zoomed, Modifiers::NONE), Modifiers::NONE);
+            rig.frames(2);
+            let (start, _, zoom) = standing(&rig);
+            (start, zoom)
+        };
+        assert_eq!(run(true), run(false));
     }
 
     /// A handle pinned to the top or bottom of a clip still starts its drag at the clip's actual
