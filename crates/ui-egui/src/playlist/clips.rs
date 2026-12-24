@@ -8,7 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, SelectionChange};
+use craft::behavior::{CancelReason, EditEvent, EditEvents, SelectionChange};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::TrackEvent;
 use craft::timeline::ui::{ClipContent, ClipFace, ClipHandleEdit, ContextTarget, LineOwner, ValueLineEdit};
@@ -372,6 +372,8 @@ pub(super) fn events(
     // over by now: its row's report is applied where it was dropped.
     take_move(app, project, &event.clip, track, rows, ctx);
     if !event.clip.iter().any(|edit| edit.id().is_some() && edit.id() == app.playlist.taken) {
+        // Follow the pointer across visible rows while the source lane keeps the press.
+        // A group header or space off the stack leaves the clips on the last valid row.
         let destination = event.pointer.and_then(|at| rows.iter().find(|row| row.visible.y_range().contains(at.y))).map(|row| row.track);
         clip_edits(app, &event.clip, stretch_min, destination);
     }
@@ -552,7 +554,19 @@ fn take_move(app: &mut LoopcraftApp, project: &Project, edits: &EditEvents<ClipE
 /// per gesture). An edit carries its shift since the press, so each step applies the part not
 /// yet applied (`Playlist::dragged`). STR or Shift on either edge of an audio clip stretches what it plays.
 fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min: u32, destination: Option<TrackId>) {
-    let dropped = destination.filter(|_| edits.committed().is_some());
+    // On Escape the track returns its idle edit, which has no clip IDs. Undo only the
+    // live movement of this press, and never use stale indices after a project change.
+    if let Some(EditEvent::Cancel { id, reason: CancelReason::Escape, .. }) = edits.ended()
+        && let Some(held) = &app.playlist.dragged
+        && held.key == gesture::drag_key("clip", *id)
+        && !held.moving.is_empty()
+        && held.revision == app.session.revision
+    {
+        let params = json!({"clips": held.moving, "dstart": -held.ticks, "dtrack": -held.tracks, "inSight": true, "drag": held.key});
+        app.clip_command("playlist.moveClips", params);
+        app.playlist.dragged = None;
+        return;
+    }
     for (edit, key) in gesture::steps(edits, "clip") {
         let (done_t, done_k, mut stretch_from) = match (&key, &app.playlist.dragged) {
             (Some(now), Some(held)) if now == &held.key => (held.ticks, held.tracks, held.stretch_from),
@@ -560,15 +574,23 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min:
         };
         let at = |t: Tick| grid::app_tick(t).round() as i64;
         let mut params = serde_json::Map::new();
+        let mut moving = Vec::new();
         let (command, total) = match edit {
             ClipEdit::Move { clips, delta, origin_track, track_delta, .. } => {
-                let k = dropped.zip(origin_track).map_or(i64::from(track_delta), |(to, from)| to.0 as i64 - from.0 as i64);
+                let k = match (destination, origin_track) {
+                    (Some(to), Some(from)) => to.0 as i64 - from.0 as i64,
+                    (None, Some(_)) if track_delta == 0 => done_k,
+                    _ => i64::from(track_delta),
+                };
                 let d = at(delta);
-                let clips: Vec<usize> = clips.iter().map(|id| id.0 as usize).filter(|i| app.session.project.clips.get(*i).is_some()).collect();
-                if clips.is_empty() || (d == done_t && k == done_k) {
+                if d == done_t && k == done_k {
                     continue;
                 }
-                params.insert("clips".into(), json!(clips));
+                moving = clips.iter().map(|id| id.0 as usize).filter(|i| app.session.project.clips.get(*i).is_some()).collect();
+                if moving.is_empty() {
+                    continue;
+                }
+                params.insert("clips".into(), json!(moving));
                 params.insert("dstart".into(), json!(d - done_t));
                 params.insert("dtrack".into(), json!(k - done_k));
                 // (Grouped clips on a folded group's tracks stay where they are.)
@@ -629,8 +651,15 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min:
         if let Some(key) = &key {
             params.insert("drag".into(), json!(key));
         }
-        if app.clip_command(command, Value::Object(params)).is_some() {
-            app.playlist.dragged = key.map(|key| ClipDrag { key, ticks: total.0, tracks: total.1, stretch_from });
+        if let Some(result) = app.clip_command(command, Value::Object(params)) {
+            // A group stops as a whole at the first or last track. Keep the distance
+            // actually travelled, or reversing there moves the group back too early.
+            let (ticks, tracks) = if !moving.is_empty() {
+                (done_t.saturating_add(result["dstart"].as_i64().unwrap_or_default()), done_k.saturating_add(result["dtrack"].as_i64().unwrap_or_default()))
+            } else {
+                total
+            };
+            app.playlist.dragged = key.map(|key| ClipDrag { key, ticks, tracks, moving, revision: app.session.revision, stretch_from });
         }
     }
 }
