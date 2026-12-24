@@ -776,6 +776,9 @@ pub struct Renderer {
     live_strikes: Vec<(usize, u32, Tick, u8, bool)>,
     /// Where the time of a tick of the song is read off (as staged with the project: [`TempoMap`]).
     tempos: Arc<TempoMap>,
+    /// The project's notes by start (as staged with the project: [`channel::Onsets`]), where a
+    /// written note's chord is looked up.
+    onsets: Arc<channel::Onsets>,
     /// The song's clock as the hosted plugins are told it: the seconds from the start of the song
     /// to the playhead at `clock_at` in `clock_mode` at half speed or not (`clock_half`). Read off
     /// [`TempoMap`] where the playhead lands (a seek, a wrap, a jump), where the speed changes, and
@@ -986,6 +989,7 @@ impl Renderer {
             live_strikes: Vec::with_capacity(MAX_LIVE_STRIKES),
             // The map of the project it is made with, which staging it then keeps.
             tempos: Arc::new(TempoMap::of(&project)),
+            onsets: Arc::new(channel::Onsets::of(&project)),
             secs: 0.0,
             clock_frames: 0,
             // Read off the map at the first block.
@@ -1684,9 +1688,8 @@ impl Renderer {
     /// arpeggiated chord leads it, and each instrument plays up to its own original note-off.
     fn play_written(&mut self, channels: &[Channel], notes: &[loopcraft_project::Note], written: &Later, tps: f64) {
         let channel = written.channel as usize;
-        let (Some(n), Some(ch)) = (notes.get(written.index as usize), channels.get(channel)) else { return };
-        let grouped = ch.settings.arp() != 0;
-        let tone = |m: &loopcraft_project::Note| Tone { key: m.key, cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta };
+        let Some(n) = notes.get(written.index as usize).filter(|_| channels.get(channel).is_some()) else { return };
+        let tone = |m: &loopcraft_project::Note| Tone { cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta, ..Tone::of(m.key) };
         // The seed of a random arpeggio is where the note is written.
         let note = Played {
             key: n.key,
@@ -1703,12 +1706,18 @@ impl Renderer {
         let clip = written.clip.and_then(|(i, onset)| Some((self.project.clips.get(i)?, onset)));
         self.events.clear();
         let mut chord = std::mem::take(&mut self.chord);
-        channel::written(channels, channel, (notes, n), written.into, &mut chord, tone, |index, instrument, chord, remaining| {
+        let onsets = self.onsets.clone();
+        let together = onsets.with(written.pattern as usize, written.id, notes, n);
+        channel::written(channels, channel, (together, n), written.into, &mut chord, tone, |index, instrument, chord, remaining, room| {
             let duration = remaining + written.into;
+            // What the note's other instruments filled the events with leaves none for this one,
+            // but it still plays the note: a piece after a cut carries it on rather than start it.
+            // An arpeggio whose steps land off the keyboard plays the chord too, silently: a cut
+            // carries that silence on rather than start the keys it still holds.
             let mut emit = || {
                 let before = self.events.len();
-                channel::own(instrument, index, &note, chord, remaining, &mut self.events);
-                self.events.len() > before
+                channel::own_within(instrument, index, &note, chord, remaining, &mut self.events, room);
+                self.events.len() > before || before >= room || instrument.settings.arp() != 0
             };
             let Some((clip, onset)) = clip else {
                 emit();
@@ -1719,7 +1728,8 @@ impl Renderer {
                 channel: written.id,
                 instrument: instrument.id,
                 start: n.start,
-                key: (!grouped).then_some(n.key),
+                // An arpeggio's chord, which any of its keys leads, is carried as one.
+                key: (instrument.settings.arp() == 0).then_some(n.key),
                 origin: i64::from(clip.start) - i64::from(clip.offset),
             };
             // Each scheduled note can continue into one matching piece. Keep its note-off bound

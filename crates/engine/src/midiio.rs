@@ -1963,6 +1963,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     // Swing delays every second sixteenth by up to a third of a step, as playback does.
     let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(STEP) / 3.0;
     let (mut events, mut chord) = (Vec::with_capacity(channel::MAX_EVENTS), Vec::new());
+    // A written note's chord is looked up among the notes that start with it, as playback does.
+    let onsets = channel::Onsets::of(project);
     for &(index, from, to, shift, clip) in &spans {
         let resume = clip.is_some_and(|c| resumes && c.offset > 0);
         let Some(pattern) = project.patterns.get(index) else { continue };
@@ -1972,7 +1974,6 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                 continue;
             }
             let sounds = |n: &&Note| !n.muted && !n.slide;
-            let grouped = live.settings.arp() != 0;
             for (i, n) in written.iter().enumerate() {
                 let at = if expand && song && live.settings.offset() > 0.0 {
                     let swung = channel::start(live, n.start, swing, 0.0);
@@ -2013,13 +2014,14 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                     // A chord is one arpeggio: its first note still held plays it, on each instrument.
                     // (A MIDI file has no note filter: the tones are their keys.)
                     let tone = |m: &Note| Tone::of(m.key);
-                    channel::written(&project.channels, ch, (written, n), into, &mut chord, tone, |at_rack, instrument, chord, len| {
+                    let together = onsets.with(index, *id, written, n);
+                    channel::written(&project.channels, ch, (together, n), into, &mut chord, tone, |at_rack, instrument, chord, len, room| {
                         let Some(c) = clip.filter(|_| resumes || live.settings.offset() > 0.0) else {
-                            channel::own(instrument, at_rack, &played, chord, len, &mut events);
+                            channel::own_within(instrument, at_rack, &played, chord, len, &mut events, room);
                             return;
                         };
                         // Each instrument carries on what it played in the piece just before, while that still sounds.
-                        let key = (index, *id, instrument.id, n.start, (!grouped).then_some(i), shift, c.track);
+                        let key = (index, *id, instrument.id, n.start, (instrument.settings.arp() == 0).then_some(i), shift, c.track);
                         // A placement that still plays past the cut from where that piece started
                         // is another copy, stacked over it: this piece starts its own note.
                         let stacked = |start: u32| {
@@ -2043,8 +2045,10 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                             None if cut && at >= f64::from(to) => return,
                             None => {
                                 let before = events.len();
-                                channel::own(instrument, at_rack, &played, chord, len, &mut events);
-                                if events.len() == before {
+                                channel::own_within(instrument, at_rack, &played, chord, len, &mut events, room);
+                                // An instrument left no room by the note's others still plays it, and so does
+                                // an arpeggio whose steps land off the keyboard (as playback does).
+                                if events.len() == before && before < room && instrument.settings.arp() == 0 {
                                     return;
                                 }
                                 shift as f64 + at + len
