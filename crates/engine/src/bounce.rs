@@ -541,8 +541,7 @@ fn export_data(s: &mut Session, p: &Value) -> Result<Value> {
 /// channel they are layered under, and no audio clip.
 fn purge_audio(s: &mut Session, _: &Value) -> Result<Value> {
     let project = &s.project;
-    let noted = project.patterns.iter().flat_map(|pat| &pat.notes).filter(|(_, notes)| !notes.is_empty()).map(|(id, _)| *id);
-    let played = crate::chansettings::reached(&project.channels, noted);
+    let played = crate::chansettings::played(project);
     let unused: Vec<u32> = project
         .channels
         .iter()

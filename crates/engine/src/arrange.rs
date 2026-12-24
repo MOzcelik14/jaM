@@ -1422,17 +1422,18 @@ fn tap_tempo(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"taps": s.taps.len(), "bpm": s.project.tempo}))
 }
 
-/// Channels with no notes in any pattern and no audio clip: selects the first and lists them all.
+/// Channels with no notes in any pattern, their own or those of a channel they are layered under,
+/// and no audio clip: selects the first and lists them all.
 fn select_unused(s: &mut Session, _: &Value) -> Result<Value> {
     let project = &s.project;
+    let played = crate::chansettings::played(project);
     let unused: Vec<usize> = project
         .channels
         .iter()
         .enumerate()
         .filter(|(_, ch)| {
-            let notes = project.patterns.iter().any(|p| p.notes.get(&ch.id).is_some_and(|n| !n.is_empty()));
             let audio = project.all_clips().any(|c| c.source == ClipSource::Audio { channel: ch.id });
-            !notes && !audio
+            !played.contains(&ch.id) && !audio
         })
         .map(|(i, _)| i)
         .collect();
@@ -3487,6 +3488,21 @@ mod tests {
         // They are the rack's selection: one delete leaves the channel in use.
         run(&mut s, "channel.remove", json!({}));
         assert_eq!(s.project.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Clap"]);
+    }
+
+    #[test]
+    fn a_channel_layered_under_one_with_notes_is_not_unused() {
+        let mut s = Session::default();
+        // The kick plays the clap, which plays the hat; the snare plays a channel, but nothing plays the snare.
+        let spare = run(&mut s, "channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        for (channel, child) in [(0, json!(1)), (1, json!(2)), (3, spare.clone())] {
+            run(&mut s, "channel.layer", json!({"channel": channel, "children": [child]}));
+        }
+        run(&mut s, "channel.step", json!({"channel": 0, "step": 0}));
+        let kept = s.project.channels[..3].to_vec();
+        assert_eq!(run(&mut s, "channel.selectUnused", json!({}))["channels"], json!([3, spare]));
+        run(&mut s, "channel.remove", json!({}));
+        assert_eq!(s.project.channels, kept, "the delete leaves what the kick plays");
     }
 
     /// The group id of each track, from the first.

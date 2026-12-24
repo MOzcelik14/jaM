@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use loopcraft_project::{Channel, ChannelSettings};
+use loopcraft_project::{Channel, ChannelSettings, Project};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, channel_mut, cmd, index, missing, toggle};
@@ -51,7 +51,7 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The ids of the channels that notes given to those with the ids `from` reach through layers,
 /// `from` included.
-pub(crate) fn reached(channels: &[Channel], from: impl IntoIterator<Item = u32>) -> HashSet<u32> {
+fn reached(channels: &[Channel], from: impl IntoIterator<Item = u32>) -> HashSet<u32> {
     let layers: HashMap<u32, &[u32]> = channels.iter().map(|c| (c.id, c.settings.layer.as_slice())).collect();
     let (mut seen, mut todo) = (HashSet::new(), Vec::from_iter(from));
     while let Some(id) = todo.pop() {
@@ -61,6 +61,13 @@ pub(crate) fn reached(channels: &[Channel], from: impl IntoIterator<Item = u32>)
         }
     }
     seen
+}
+
+/// The ids of the channels that play a note of some pattern: their own, or one of a channel they
+/// are layered under.
+pub(crate) fn played(project: &Project) -> HashSet<u32> {
+    let noted = project.patterns.iter().flat_map(|pat| &pat.notes).filter(|(_, notes)| !notes.is_empty());
+    reached(&project.channels, noted.map(|(id, _)| *id))
 }
 
 fn layer(s: &mut Session, p: &Value) -> Result<Value> {
