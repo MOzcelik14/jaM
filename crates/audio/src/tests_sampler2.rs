@@ -617,6 +617,40 @@ fn a_key_struck_after_a_seek_starts_at_the_pitch_there() {
 }
 
 #[test]
+fn a_wheel_being_written_is_heard_no_further_than_its_curve_can_hold() {
+    const RATE: f32 = 48000.0;
+    let pitch = |x: &[f32]| {
+        let matched = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>();
+        let lags = 24..800;
+        let best = lags.clone().map(matched).fold(0.0f32, f32::max);
+        lags.into_iter().find(|&lag| best > 1e-6 && matched(lag) >= 0.95 * best).map_or(0.0, |lag| RATE / lag as f32)
+    };
+    // The channel 36 semitones up, then the wheel an octave up: 48, the most a pitch curve holds.
+    // Then two octaves on a 24-semitone range: 60, which the curve holds as 48.
+    let heard = |range: f32, wheel: f32| {
+        let mut p = Project::default();
+        let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), pitch: 36.0, ..Channel::default() }).unwrap();
+        p.channels[ch].settings.bend_range = range;
+        let target = Target::ChannelPitch { channel: p.channels[ch].id };
+        p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, 1.0)], ..Default::default() }];
+        let source = ClipSource::Automation { index: 0 };
+        p.clips = vec![Clip { track: 0, start: 0, len: 16 * 384, offset: 0, source, muted: false, group: 0, audio: Default::default() }];
+        let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), RATE);
+        r.mode = PlayMode::Song;
+        r.play();
+        r.bend(ch, wheel);
+        r.bend_written(ch, true);
+        r.render(&mut vec![0.0f32; 2 * 500]);
+        r.note_on(ch, 24, 1.0);
+        let mut out = vec![0.0f32; 2 * 4000];
+        out.chunks_mut(2 * 250).for_each(|block| r.render(block));
+        pitch(&out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>())
+    };
+    let (at_most, past) = (heard(12.0, 1.0), heard(24.0, 1.0));
+    assert!(at_most > 0.0 && (past - at_most).abs() <= 0.03 * at_most, "{past} Hz past the curve's range, {at_most} Hz at its end");
+}
+
+#[test]
 fn a_wheel_being_written_bends_its_held_note_again_once_the_curve_is_undone() {
     const RATE: f32 = 48000.0;
     let pitch = |x: &[f32]| {

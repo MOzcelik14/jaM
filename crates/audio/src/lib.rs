@@ -2337,7 +2337,9 @@ impl Renderer {
         let written = self.written.iter().enumerate().filter(|(_, written)| **written);
         for (ch, stored) in written.filter_map(|(ch, _)| Some((ch, project.channels.get(ch)?.pitch))) {
             let bend = self.bends.get(ch).map_or(1.0, |bend| bend[1]);
-            live.set_pitch(ch, stored + 12.0 * bend.log2());
+            // No further than the curve it is written into can hold, which playback plays.
+            let range = loopcraft_project::PITCH_RANGE;
+            live.set_pitch(ch, (stored + 12.0 * bend.log2()).clamp(-range, range));
             automated = true;
         }
         automated
