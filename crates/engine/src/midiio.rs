@@ -1971,8 +1971,9 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                             None => {
                                 let before = events.len();
                                 channel::own_within(instrument, at_rack, &played, chord, len, &mut events, room);
-                                // An instrument left no room by the note's others still plays it (as playback does).
-                                if events.len() == before && before < room {
+                                // An instrument left no room by the note's others still plays it, and so does
+                                // an arpeggio whose steps land off the keyboard (as playback does).
+                                if events.len() == before && before < room && instrument.settings.arp() == 0 {
                                     return;
                                 }
                                 shift as f64 + at + len

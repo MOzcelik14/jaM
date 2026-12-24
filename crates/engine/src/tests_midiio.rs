@@ -2399,3 +2399,30 @@ fn an_as_heard_layer_left_no_room_by_its_parents_arpeggio_starts_nothing_at_a_cu
     assert_eq!(keys(&mut s), whole, "the cut starts nothing the unsliced chord does not play");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_as_heard_layered_arpeggio_that_plays_off_the_keyboard_stays_silent_through_a_cut() {
+    let dir = folder("cut-layer-off-keys");
+    let path = dir.join("song.mid");
+    let mut s = Session::default();
+    let synth = |s: &mut Session| run(s, "channel.add", json!({"kind": "triple-osc"}))["channel"].as_u64().unwrap() as usize;
+    let (parent, child) = (synth(&mut s), synth(&mut s));
+    run(&mut s, "channel.layer", json!({"channel": parent, "children": [child]}));
+    // Four octaves down, the child's only step plays the chord's lower key below the keyboard: nothing.
+    run(&mut s, "channel.settings", json!({"channel": child, "arp": "up", "arp_rate": "2 steps", "coarse": -48}));
+    run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 36, "len": 6}));
+    run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 60, "len": 24}));
+    run(&mut s, "playlist.addClip", json!({"start": 0, "len": 2 * PPQ}));
+    run(&mut s, "options.playCutNotes", json!({"on": true}));
+    let keys = |s: &mut Session| {
+        run(s, "file.exportMidi", json!({"path": path, "what": "song", "expand": true}));
+        let smf = midi::read(&std::fs::read(&path).unwrap()).unwrap();
+        smf.tracks.iter().map(|t| t.notes.iter().map(|n| (n.start, n.key)).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let whole = keys(&mut s);
+    assert!(whole.get(1).is_none_or(Vec::is_empty), "unsliced, the child plays nothing: {whole:?}");
+    // Sliced after the lower key has ended, the higher key leads what is left: still nothing starts.
+    run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 12}));
+    assert_eq!(keys(&mut s), whole, "the cut starts nothing the unsliced chord does not play");
+    std::fs::remove_dir_all(dir).unwrap();
+}

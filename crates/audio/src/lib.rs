@@ -1608,10 +1608,12 @@ impl Renderer {
             let duration = remaining + written.into;
             // What the note's other instruments filled the events with leaves none for this one,
             // but it still plays the note: a piece after a cut carries it on rather than start it.
+            // An arpeggio whose steps land off the keyboard plays the chord too, silently: a cut
+            // carries that silence on rather than start the keys it still holds.
             let mut emit = || {
                 let before = self.events.len();
                 channel::own_within(instrument, index, &note, chord, remaining, &mut self.events, room);
-                self.events.len() > before || before >= room
+                self.events.len() > before || before >= room || instrument.settings.arp() != 0
             };
             let Some((clip, onset)) = clip else {
                 emit();
