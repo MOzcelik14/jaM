@@ -1933,7 +1933,7 @@ impl LoopcraftApp {
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
         let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(Option<u8>, f32)>::new(), None);
-        let mut routing = None;
+        let (mut routing, mut warned) = (None, None);
         for (port, event) in events {
             let disabled = enabled.is_some_and(|ports| !ports.contains(&*port));
             if disabled {
@@ -1954,7 +1954,7 @@ impl LoopcraftApp {
                 && note.vel > 0
                 && let Some(moved) = bend.take()
             {
-                self.midi_moves(Some(moved), Vec::new(), Vec::new());
+                warned = self.midi_moves(Some(moved), Vec::new(), Vec::new()).or(warned);
                 waited = (self.session.with_renderer(|r| r.leading()) == LeadIn::Input).then_some(moved);
                 // The bend is written once the key has started the song: the key starts at the pitch
                 // the take will play it back at, not bent afresh by the wheel.
@@ -2018,7 +2018,7 @@ impl LoopcraftApp {
                     // The wheel and the controllers moved before the transport does are acted on
                     // first: where the song was when they moved (a recording pass writes them there).
                     if !matches!(message, loopcraft_midi::sync::SyncMessage::Clock) {
-                        self.midi_moves(bend.take(), std::mem::take(&mut pressed), std::mem::take(&mut moved));
+                        warned = self.midi_moves(bend.take(), std::mem::take(&mut pressed), std::mem::take(&mut moved)).or(warned);
                         routing = None;
                     }
                     controllers::clocked(self, message, micros);
@@ -2029,20 +2029,29 @@ impl LoopcraftApp {
                 }
             }
         }
-        self.midi_moves(bend, pressed, moved);
+        warned = self.midi_moves(bend, pressed, moved).or(warned);
+        // A wheel or controller that could not be written says so, though a key after it in the
+        // poll ran a command of its own since.
+        if let Some(warning) = warned.filter(|_| self.status.is_empty()) {
+            self.status = warning;
+        }
     }
 
     /// Acts on where the pitch wheel, key pressure and the controllers of a MIDI poll stand by now.
-    fn midi_moves(&mut self, bend: Option<(f32, u8)>, pressed: Vec<(Option<u8>, f32)>, moved: Vec<(midi::MidiControl, usize)>) {
+    /// Answers what they warned of (a move not written), if anything.
+    fn midi_moves(&mut self, bend: Option<(f32, u8)>, pressed: Vec<(Option<u8>, f32)>, moved: Vec<(midi::MidiControl, usize)>) -> Option<String> {
+        let mut warned = None;
         if let Some((amount, wheel)) = bend {
             let channel = self.session.channel;
             self.bent = (amount != 0.0).then_some((channel, wheel));
             self.exec("channel.bend", json!({"channel": channel, "amount": amount, "drag": "wheel"}));
+            warned = (!self.status.is_empty()).then(|| self.status.clone());
         }
         for (key, amount) in pressed {
             self.exec("channel.pressure", json!({"channel": self.session.channel, "key": key, "amount": amount, "drag": "pressure"}));
         }
         controllers::moved(self, &moved.into_iter().map(|(control, _)| control).collect::<Vec<_>>());
+        (!self.status.is_empty()).then(|| self.status.clone()).or(warned)
     }
 
     /// What the keyboards do this frame. A shortcut cell that is waiting for its combination
@@ -4706,6 +4715,28 @@ mod tests {
         assert!(!app.session.project.automation.is_empty(), "the take wrote the wheel");
         assert!(base > 300.0 && (bent / base - 2.0).abs() < 0.1, "{base} {bent}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wheel_that_could_not_be_written_says_so_though_a_key_follows_in_the_poll() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (app, _) = app("wheel-warning-key");
+        let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 1000);
+        // No track is free for the pitch curve's clip: the wheel cannot be written.
+        for track in 0..app.session.project.tracks.len() {
+            app.exec("playlist.track", json!({"track": track, "locked": true}));
+        }
+        queued.borrow_mut().extend([vec![0xE0, 0x7F, 0x7F], vec![0x90, 60, 100]]);
+        app.midi_input();
+        assert!(app.status.contains("not recorded"), "status: {:?}", app.status);
     }
 
     #[test]
