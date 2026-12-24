@@ -499,16 +499,41 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32, hold:
     }
 }
 
-/// A discontinuity in armed playback, in song or pattern ticks.
-#[derive(Clone, Copy)]
-pub struct RecordingMove {
+/// The most discontinuities kept between two looks ([`Renderer::take_recording_move`]): past it,
+/// the last one takes the later landings.
+pub const MAX_MOVES: usize = 8;
+
+/// A discontinuity in armed playback, in song or pattern ticks: where the playhead left and
+/// landed, and whether it went round (a wrap) rather than jumped (a seek).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Move {
     pub from: f64,
     pub to: f64,
     pub wrapped: bool,
-    /// A wrap that came before a seek in the same move: where it left and landed.
-    pub lap: Option<(f64, f64)>,
-    /// A seek that came before a wrap in the same move: where it left and landed.
-    pub seek: Option<(f64, f64)>,
+}
+
+/// The discontinuities in armed playback since the last look, in the order they happened: a
+/// wrap, a seek and a wrap again are three, each played interval between them kept.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordingMove {
+    moves: [Move; MAX_MOVES],
+    len: usize,
+}
+
+impl RecordingMove {
+    /// The moves, oldest first.
+    pub fn moves(&self) -> &[Move] {
+        &self.moves[..self.len]
+    }
+
+    fn push(&mut self, next: Move) {
+        if let Some(free) = self.moves.get_mut(self.len) {
+            *free = next;
+            self.len += 1;
+        } else if let Some(last) = self.moves.last_mut() {
+            (last.to, last.wrapped) = (next.to, last.wrapped && next.wrapped);
+        }
+    }
 }
 
 pub struct Renderer {
@@ -1374,18 +1399,8 @@ impl Renderer {
             // Moved during the lead-in: the take begins where playback will.
             self.recording_start = Some(to);
         } else if self.playing && self.recording && from != to {
-            let movement = self.recording_move.get_or_insert(RecordingMove { from, to, wrapped, lap: None, seek: None });
-            if movement.wrapped && !wrapped && movement.lap.is_none() {
-                // A seek after a wrap keeps the wrap: the lap was played before the playhead moved on.
-                movement.lap = Some((movement.from, movement.to));
-                movement.from = from;
-            } else if !movement.wrapped && wrapped && movement.lap.is_none() && movement.seek.is_none() {
-                // A wrap after a seek keeps the seek: the playhead landed there, then went round.
-                movement.seek = Some((movement.from, movement.to));
-                (movement.from, movement.wrapped) = (from, true);
-            }
-            movement.to = to;
-            movement.wrapped &= wrapped;
+            // Each in its turn: what was played between two of them belongs to the take.
+            self.recording_move.get_or_insert_default().push(Move { from, to, wrapped });
         }
         self.pos = to;
     }
