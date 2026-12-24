@@ -445,7 +445,7 @@ pub struct LoopcraftApp {
     pass: (Option<bool>, f64),
     recording_move: Option<loopcraft_audio::RecordingMove>,
     /// Notes rounded to the next lap. Their last playable grid position is used if the take stops first.
-    next_lap: Vec<(HeldChannel, Value)>,
+    next_lap: Vec<(HeldChannel, Value, u32)>,
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down (`None` when it is not to be recorded, or Record as steps wrote it then) and how
     /// hard (see [`LoopcraftApp::input_key`]).
@@ -1345,18 +1345,48 @@ impl LoopcraftApp {
     fn record_pass(&mut self) {
         let tick = self.transport.tick;
         let on = (self.recording && self.rolling()).then_some(self.session.song_mode);
-        let (was, last) = std::mem::replace(&mut self.pass, (on, tick));
+        // The take that ends keeps its own mode (`record_note`) until it has ended.
+        let (was, last) = self.pass;
         let mut movement = self.recording_move.take();
+        // The moves made after a mode switch, in the new mode: the next pass's.
+        let mut after = Vec::new();
         if was.is_some() && was != on {
             let moved = movement.take();
             let end = if on.is_some() {
-                // Switching modes seeks to the other timeline. Only the departure belongs to this pass.
-                moved.map_or(last, |m| m.from)
+                // Switching modes seeks to the other timeline. Only the departure belongs to this
+                // pass, after a seek or a wrap the renderer made in it first: what waits for the
+                // next lap lands on the lap it reached.
+                let all = moved.as_ref().map_or(&[][..], loopcraft_audio::RecordingMove::moves);
+                let (own, later) = all.split_at(all.iter().position(|m| Some(m.song) != was).unwrap_or(all.len()));
+                after = later.to_vec();
+                match own {
+                    // The switch is the last seek: what came before it is this pass's.
+                    [before @ .., switch] if !switch.wrapped => {
+                        for m in before {
+                            self.record_moved(m, m.to);
+                        }
+                        switch.from
+                    }
+                    // The switch is the seek folded into the last wrap of a full list.
+                    [before @ .., last] if let Some((left, _)) = last.then => {
+                        for m in before {
+                            self.record_moved(m, m.to);
+                        }
+                        self.record_landing(last.from, last.to, true);
+                        left
+                    }
+                    own @ [.., went] => {
+                        for m in own {
+                            self.record_moved(m, m.to);
+                        }
+                        went.lands()
+                    }
+                    [] => last,
+                }
             } else {
-                if was == Some(true)
-                    && let Some(m) = moved
-                {
-                    self.record_landing(m.from, m.to, m.wrapped);
+                // A wrap or seek the renderer made before the stop still counts.
+                if let Some(m) = moved {
+                    self.record_move(m);
                 }
                 self.session.with_renderer(|r| r.recording_end.take().or(r.stopped_at).unwrap_or(tick))
             };
@@ -1364,20 +1394,56 @@ impl LoopcraftApp {
             self.write_next_lap(None);
             self.record(json!({"to": end}));
         }
+        self.pass = (on, tick);
         match on {
             Some(song) if was != on => {
                 let from = if song { self.session.with_renderer(|r| r.recording_start.take()).unwrap_or(tick) } else { tick };
                 self.record(json!({"from": from, "song": song}));
             }
-            Some(false) if tick < last => {
-                self.record_landing(f64::from(self.session.project.pattern_len(self.session.pattern)), 0.0, true);
+            Some(false) => {
+                // Each move the renderer made, in order. A wrap closes the lap where the renderer
+                // wrapped, even when the playhead is already past where it was. A seek is no lap:
+                // the take goes on from where it lands (one forward leaves what it skipped), and
+                // what waits for the next lap lands in this one.
+                match movement.take() {
+                    Some(moved) => {
+                        for m in moved.moves() {
+                            self.record_moved(m, if m.wrapped { 0.0 } else { m.to });
+                        }
+                    }
+                    // A wrap the renderer made unseen by it (not recording yet): the lap's end.
+                    None if tick < last => {
+                        let pattern = self.session.live.recording_pattern().unwrap_or(self.session.pattern);
+                        self.record_landing(f64::from(self.session.project.pattern_len(pattern)), 0.0, true);
+                    }
+                    None => {}
+                }
             }
             _ => {}
+        }
+        for m in &after {
+            self.record_moved(m, if on == Some(false) && m.wrapped { 0.0 } else { m.to });
         }
         if on == Some(true)
             && let Some(m) = movement
         {
-            self.record_landing(m.from, m.to, m.wrapped);
+            self.record_move(m);
+        }
+    }
+
+    /// The moves of the renderer's playhead, in the order it made them.
+    fn record_move(&mut self, moved: loopcraft_audio::RecordingMove) {
+        for m in moved.moves() {
+            self.record_moved(m, m.to);
+        }
+    }
+
+    /// One move of the renderer's playhead, landing at `arrival`, then the seek a full list
+    /// folded into it ([`loopcraft_audio::Move::then`]).
+    fn record_moved(&mut self, m: &loopcraft_audio::Move, arrival: f64) {
+        self.record_landing(m.from, arrival, m.wrapped);
+        if let Some((left, landed)) = m.then {
+            self.record_landing(left, landed, false);
         }
     }
 
@@ -1411,11 +1477,11 @@ impl LoopcraftApp {
             self.next_lap.clear();
             return;
         }
-        for (channel, mut note) in std::mem::take(&mut self.next_lap) {
+        for (channel, mut note, len) in std::mem::take(&mut self.next_lap) {
             // A live step lands on the new lap's start, struck where the playhead is now; with no
             // next lap (a stop or a seek) the playhead never reaches it in this playback.
             match from {
-                Some(from) => (note["start"], note["struck"]) = (json!(from), json!(self.transport.tick.max(from))),
+                Some(from) => (note["start"], note["struck"], note["len"]) = (json!(from), json!(self.transport.tick.max(from)), json!(len)),
                 None => _ = note.as_object_mut().map(|note| note.remove("live")),
             }
             self.record_on_channel(&channel, note);
@@ -1441,15 +1507,31 @@ impl LoopcraftApp {
         if steps {
             (note["start"], note["live"]) = (json!(start), json!(true));
         }
-        if self.session.song_mode
-            && let Some((next, boundary)) = self.session.with_renderer(|r| r.song_recording_boundary())
-            && start < f64::from(boundary)
+        // A take ended by switching modes is still the one its notes go into.
+        let song = self.pass.0.unwrap_or(self.session.song_mode);
+        let boundary = if song {
+            self.session.with_renderer(|r| r.song_recording_boundary())
+        } else {
+            // The pattern goes round at its end (Record as steps puts a strike there on the next lap itself).
+            let pattern = self.session.live.recording_pattern().unwrap_or(self.session.pattern);
+            (!steps).then(|| (Some(0), self.session.project.pattern_len(pattern)))
+        };
+        // A pattern's playhead can rest on its end, or a fraction past it, between two audio
+        // buffers before it wraps: a strike there is still this lap's (`begin` keeps it to the end).
+        let before = |boundary: f64| !song || start < boundary;
+        if let Some((next, boundary)) = boundary
+            && before(f64::from(boundary))
             && begin >= boundary
         {
             let last = (boundary - 1) / grid * grid;
             note["start"] = json!(last.max(next.unwrap_or(0)));
-            if next.is_some() && self.session.record.loop_record {
-                self.next_lap.push((channel, note));
+            // On the last grid position it ends with the loop too; on the next lap it keeps its length.
+            note["len"] = json!(len.min(boundary.saturating_sub(last).max(1)));
+            if let Some(next) = next
+                && self.session.record.loop_record
+            {
+                // A lap shorter than the grid's step cuts it to fit there too.
+                self.next_lap.push((channel, note, len.min(boundary.saturating_sub(next).max(1))));
                 return;
             }
         }
@@ -2797,6 +2879,401 @@ mod tests {
         app.record_audio();
         let files = std::fs::read_dir(dir.join("recordings")).map_or(0, Iterator::count);
         assert!(app.take.is_none() && app.session.project.channels.len() == channels && app.session.project.clips.is_empty() && files == 0);
+    }
+
+    #[test]
+    fn a_note_snapped_to_the_end_of_a_looping_pattern_stays_inside_it() {
+        // One bar is 96000 frames; a key struck just before its end snaps to the end. The next lap
+        // starts with it, or with no next lap (Loop record off, or a stop first) it is the last step.
+        for (looping, stop_early, landed) in [(true, false, 0), (false, false, 15 * STEP), (true, true, 15 * STEP)] {
+            let (mut app, _dir) = app("pattern-end");
+            app.exec("options.loopRecord", json!({"on": looping}));
+            app.exec("transport.record", json!({}));
+            app.exec("transport.play", json!({}));
+            advance(&mut app, 0);
+            advance(&mut app, 95000);
+            app.play(62, true, None);
+            advance(&mut app, 500);
+            app.play(62, false, None);
+            if !stop_early {
+                advance(&mut app, 3000);
+            }
+            app.exec("transport.stop", json!({}));
+            advance(&mut app, 0);
+            let bar = app.session.project.bar_ticks();
+            assert_eq!((notes(&app), app.session.project.pattern_len(0)), (vec![(landed, 62, STEP)], bar), "loop {looping}, stopped early {stop_early}");
+        }
+    }
+
+    #[test]
+    fn a_key_struck_with_the_playhead_resting_on_the_pattern_end_stays_inside_it() {
+        // A buffer can end on tick 384 before the playhead wraps: the strike is still this lap's.
+        for (stop_held, landed) in [(false, 0), (true, 15 * STEP)] {
+            let (mut app, _dir) = app("pattern-end-rest");
+            app.exec("transport.record", json!({}));
+            app.exec("transport.play", json!({}));
+            advance(&mut app, 0);
+            advance(&mut app, 96000);
+            app.play(62, true, None);
+            if !stop_held {
+                advance(&mut app, 3000);
+                app.play(62, false, None);
+                advance(&mut app, 3000);
+            }
+            app.exec("transport.stop", json!({}));
+            advance(&mut app, 0);
+            let starts: Vec<_> = notes(&app).iter().map(|n| n.0).collect();
+            assert_eq!((starts, app.session.project.pattern_len(0)), (vec![landed], app.session.project.bar_ticks()), "stopped held {stop_held}");
+        }
+    }
+
+    #[test]
+    fn a_key_struck_with_the_playhead_a_hair_past_the_pattern_end_stays_inside_it() {
+        // A buffer that ends on the wrap's frame leaves the playhead a fraction past the end until
+        // the next one: the strike still goes on the next lap, and the pattern keeps its length.
+        let (mut app, _dir) = app("pattern-end-past");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 96000);
+        app.transport.tick = 384.002;
+        app.play(62, true, None);
+        app.transport.tick = 384.5;
+        app.play(62, false, None);
+        advance(&mut app, 3000);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let starts: Vec<_> = notes(&app).iter().map(|n| n.0).collect();
+        assert_eq!((starts, app.session.project.pattern_len(0)), (vec![0], app.session.project.bar_ticks()));
+    }
+
+    #[test]
+    fn a_note_waiting_for_the_next_lap_stays_in_this_one_when_the_playhead_seeks_back() {
+        let (mut app, _dir) = app("pattern-end-seek");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        advance(&mut app, 500);
+        app.play(62, false, None);
+        app.exec("transport.seek", json!({"tick": 4 * STEP}));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert_eq!(notes(&app), vec![(15 * STEP, 62, STEP)]);
+    }
+
+    #[test]
+    fn seeking_back_in_a_pattern_keeps_a_take_with_loop_record_off_open() {
+        let (mut app, _dir) = app("pattern-seek-open");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        advance(&mut app, 500);
+        app.play(62, false, None);
+        app.exec("transport.seek", json!({"tick": 4 * STEP}));
+        advance(&mut app, 0);
+        assert!(app.session.live.recording_pass(), "a seek is no lap");
+        app.play(64, true, None);
+        advance(&mut app, 3000);
+        app.play(64, false, None);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let keys: Vec<_> = notes(&app).iter().map(|n| n.1).collect();
+        assert_eq!(keys, vec![64, 62], "the note after the seek is recorded too");
+    }
+
+    #[test]
+    fn a_note_waiting_for_the_next_lap_lands_on_it_when_stop_follows_an_unseen_wrap() {
+        let (mut app, _dir) = app("pattern-wrap-stop");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        advance(&mut app, 500);
+        app.play(62, false, None);
+        // The playhead goes round, and Stop comes before the app's next frame sees it.
+        app.session.with_renderer(|r| r.render(&mut [0.0; 6000]));
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert_eq!(notes(&app), vec![(0, 62, STEP)]);
+    }
+
+    #[test]
+    fn a_note_moved_to_the_last_grid_position_ends_inside_the_pattern() {
+        // A 3/32 bar is shorter than the grid's step after it: the note is cut to fit it.
+        let (mut app, _dir) = app("pattern-end-short");
+        app.exec("pattern.timeSignature", json!({"numerator": 3, "denominator": 32}));
+        let bar = app.session.project.bar_ticks();
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, bar as usize * 250);
+        app.play(62, true, None);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let notes = notes(&app);
+        assert!(!notes.is_empty() && notes.iter().all(|n| n.0 + n.2 <= bar), "{notes:?} in a bar of {bar}");
+        assert_eq!(app.session.project.pattern_len(0), bar);
+    }
+
+    #[test]
+    fn a_note_carried_to_the_next_lap_of_a_short_pattern_ends_inside_it() {
+        // A 1/32 bar is shorter than the grid's step: struck on its end, the note starts the next lap and fits it.
+        let (mut app, _dir) = app("pattern-end-short-wrap");
+        app.exec("pattern.timeSignature", json!({"numerator": 1, "denominator": 32}));
+        let bar = app.session.project.bar_ticks();
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, bar as usize * 250);
+        app.play(62, true, None);
+        app.play(62, false, None);
+        advance(&mut app, 1000);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let notes = notes(&app);
+        assert!(notes.iter().any(|n| n.0 == 0) && notes.iter().all(|n| n.0 + n.2 <= bar), "{notes:?} in a bar of {bar}");
+        assert_eq!(app.session.project.pattern_len(0), bar);
+    }
+
+    #[test]
+    fn a_wrap_the_app_sees_only_past_the_tick_it_last_saw_ends_a_take_with_loop_record_off() {
+        let (mut app, _dir) = app("pattern-wrap-past");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        assert!(app.session.live.recording_pass());
+        // A whole bar and four ticks go by before the next frame.
+        advance(&mut app, 96000 + 1000);
+        assert!(app.transport.tick > 0.0 && !app.session.live.recording_pass(), "the lap closed the take");
+    }
+
+    #[test]
+    fn a_lap_closes_where_the_renderer_wrapped_when_a_longer_pattern_is_selected_first() {
+        let (mut app, _dir) = app("pattern-wrap-select");
+        app.exec("pattern.length", json!({"bars": 1}));
+        let bar = app.session.project.bar_ticks();
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": bar + 4 * STEP, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        // The playhead goes round, and a two-bar pattern is selected before the app's next frame sees it.
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; (96000 + 1000) * 2]));
+        app.exec("pattern.add", json!({}));
+        app.exec("pattern.length", json!({"bars": 2}));
+        advance(&mut app, 0);
+        assert!(!app.session.live.recording_pass(), "the lap closed the take");
+        assert!(notes(&app).iter().any(|n| n.0 == bar + 4 * STEP), "the note past the lap played is kept: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_wrap_before_a_seek_the_app_has_not_seen_still_closes_the_lap() {
+        for looping in [true, false] {
+            let (mut app, _dir) = app("pattern-wrap-seek");
+            app.exec("options.loopRecord", json!({"on": looping}));
+            app.exec("transport.record", json!({}));
+            app.exec("transport.play", json!({}));
+            advance(&mut app, 0);
+            advance(&mut app, 95000);
+            app.play(62, true, None);
+            advance(&mut app, 500);
+            app.play(62, false, None);
+            // The playhead goes round, then seeks, before the app's next frame sees either.
+            app.session.with_renderer(|r| r.render(&mut [0.0; 6000]));
+            app.exec("transport.seek", json!({"tick": 4 * STEP}));
+            advance(&mut app, 0);
+            if looping {
+                app.exec("transport.stop", json!({}));
+                advance(&mut app, 0);
+                assert_eq!(notes(&app), vec![(0, 62, STEP)], "the note lands on the lap played");
+            } else {
+                assert!(!app.session.live.recording_pass(), "the lap closed the take");
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_then_a_wrap_the_app_has_not_seen_closes_a_take_with_loop_record_off() {
+        let (mut app, _dir) = app("pattern-seek-wrap");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 96 * 250);
+        // From tick 96 to 376, then round the bar's end at 384, before the app's next frame.
+        app.exec("transport.seek", json!({"tick": 376}));
+        app.session.with_renderer(|r| r.render(&mut [0.0; 2 * 12 * 250]));
+        advance(&mut app, 0);
+        assert!(!app.session.live.recording_pass(), "the wrap closed the take");
+    }
+
+    #[test]
+    fn a_wrap_after_more_seeks_than_are_kept_still_closes_a_take_with_loop_record_off() {
+        let (mut app, _dir) = app("pattern-seeks-wrap");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 50 * 250);
+        // Eight seeks, then round the pattern's end, all before the app's next frame.
+        for tick in [100, 200, 100, 200, 100, 200, 100, 376] {
+            app.exec("transport.seek", json!({"tick": tick}));
+        }
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 12 * 250]));
+        advance(&mut app, 0);
+        assert!(!app.session.live.recording_pass(), "the wrap closed the take");
+    }
+
+    #[test]
+    fn a_wrap_a_seek_and_another_wrap_the_app_has_not_seen_each_count() {
+        // Round from the takes start to tick 1, on to 200, round again to 6, all before the apps
+        // next frame. With Blend off and Loop record on, the lap played from 200 replaces the note
+        // at 300, and the note at 96, which the seek skipped, stays.
+        let (mut app, _dir) = app("pattern-wrap-seek-wrap");
+        for start in [96, 300] {
+            app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": start, "key": 70}));
+        }
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("transport.seek", json!({"tick": 370}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 15 * 250]));
+        app.exec("transport.seek", json!({"tick": 200}));
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 190 * 250]));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let kept: Vec<_> = notes(&app).iter().filter(|n| n.1 == 70).map(|n| n.0).collect();
+        assert_eq!(kept, [96], "the played lap from 200 replaces 300; the skipped 96 stays");
+    }
+
+    #[test]
+    fn a_forward_seek_after_a_wrap_leaves_what_it_skipped_with_blend_off() {
+        let (mut app, _dir) = app("pattern-wrap-skip");
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": 48, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        // The take starts late in the bar, past the note.
+        app.exec("transport.seek", json!({"tick": 370}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 10 * 250);
+        // Round to tick 4, then on to 96, before the app's next frame.
+        app.session.with_renderer(|r| r.render(&mut [0.0; 2 * 8 * 250]));
+        app.exec("transport.seek", json!({"tick": 96}));
+        advance(&mut app, 0);
+        advance(&mut app, 1000);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert!(notes(&app).iter().any(|n| (n.0, n.1) == (48, 70)), "the skipped note was deleted: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_seek_folded_into_a_wrap_in_a_full_list_of_moves_leaves_what_it_skipped_with_blend_off() {
+        let (mut app, _dir) = app("pattern-full-skip");
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": 96, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("options.loopRecord", json!({"on": true}));
+        app.exec("transport.seek", json!({"tick": 370}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 2 * 250);
+        // Seek to the bar's end and play one tick round it, four times, then seek to 200, all
+        // before the app's next frame: nine moves, one more than are kept, the last a seek.
+        for _ in 0..4 {
+            app.exec("transport.seek", json!({"tick": 384}));
+            app.session.with_renderer(|r| r.render(&mut [0.0; 2 * 250]));
+        }
+        app.exec("transport.seek", json!({"tick": 200}));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert!(notes(&app).iter().any(|n| (n.0, n.1) == (96, 70)), "the skipped note was deleted: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_song_wrap_after_the_switch_from_a_pattern_take_leaves_its_notes_with_blend_off() {
+        let (mut app, _dir) = app("pattern-switch-song-wrap");
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": 48, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("options.loopRecord", json!({"on": true}));
+        app.exec("transport.loop", json!({"start": 0, "end": 96}));
+        app.exec("transport.seek", json!({"tick": 300}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 10 * 250);
+        // Song mode, and its loop goes round before the app's next frame.
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 120 * 250]));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert!(notes(&app).iter().any(|n| (n.0, n.1) == (48, 70)), "the pattern's note was deleted: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_note_waiting_for_the_next_lap_lands_on_it_when_song_mode_follows_an_unseen_wrap() {
+        let (mut app, _dir) = app("pattern-wrap-mode");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        advance(&mut app, 500);
+        app.play(62, false, None);
+        // The playhead goes round, and song mode comes before the app's next frame sees it.
+        app.session.with_renderer(|r| r.render(&mut [0.0; 6000]));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert_eq!(notes(&app), vec![(0, 62, STEP)]);
+    }
+
+    #[test]
+    fn a_held_note_of_a_pattern_take_ended_by_song_mode_stays_inside_the_pattern() {
+        let (mut app, _dir) = app("pattern-end-mode");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        app.exec("transport.mode", json!({"mode": "song"}));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let bar = app.session.project.bar_ticks();
+        assert_eq!((notes(&app), app.session.project.pattern_len(0)), (vec![(15 * STEP, 62, STEP)], bar));
+    }
+
+    #[test]
+    fn a_note_snapped_to_a_bar_inside_the_take_pattern_stays_there_when_a_shorter_one_is_selected() {
+        let (mut app, _dir) = app("pattern-end-select");
+        app.exec("pattern.length", json!({"bars": 2}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 95000);
+        app.play(62, true, None);
+        app.exec("pattern.add", json!({}));
+        assert_ne!(app.session.pattern, 0);
+        app.play(62, false, None);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let bar = app.session.project.bar_ticks();
+        assert_eq!((notes(&app), app.session.project.pattern_len(0)), (vec![(bar, 62, STEP)], 2 * bar));
     }
 
     #[test]

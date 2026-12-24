@@ -535,12 +535,81 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32, hold:
     }
 }
 
-/// A discontinuity in armed song playback, in song ticks.
-#[derive(Clone, Copy)]
-pub struct RecordingMove {
+/// The most discontinuities kept between two looks ([`Renderer::take_recording_move`]): past it,
+/// the last one takes the later landings.
+pub const MAX_MOVES: usize = 8;
+
+/// A discontinuity in armed playback, in song or pattern ticks: where the playhead left and
+/// landed, and whether it went round (a wrap) rather than jumped (a seek).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Move {
     pub from: f64,
     pub to: f64,
     pub wrapped: bool,
+    /// Only past a full list ([`MAX_MOVES`]), on a wrap: playback went on from where the wrap
+    /// landed, left at the first tick and was sought to the second, where it goes on. What lies
+    /// between the two was skipped (or is no longer known to have been played).
+    pub then: Option<(f64, f64)>,
+    /// Made in song mode (the renderer's, which follows a mode switch's seek): a take keeps only
+    /// the moves of its own mode.
+    pub song: bool,
+}
+
+impl Move {
+    /// Where playback goes on after this move.
+    pub fn lands(&self) -> f64 {
+        self.then.map_or(self.to, |(_, to)| to)
+    }
+}
+
+/// The discontinuities in armed playback since the last look, in the order they happened: a
+/// wrap, a seek and a wrap again are three, each played interval between them kept.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordingMove {
+    moves: [Move; MAX_MOVES],
+    len: usize,
+}
+
+impl RecordingMove {
+    /// The moves, oldest first.
+    pub fn moves(&self) -> &[Move] {
+        &self.moves[..self.len]
+    }
+
+    fn push(&mut self, mut next: Move) {
+        if self.len == MAX_MOVES {
+            // Full: two moves in a row of one mode are one, which makes room. Two seeks first;
+            // failing that, the last kept and this one; failing that, the latest pair of one mode.
+            let moves = &self.moves;
+            let one_mode = |a: &Move, b: &Move| a.song == b.song;
+            let pair = (0..MAX_MOVES - 1).find(|&i| !moves[i].wrapped && !moves[i + 1].wrapped && one_mode(&moves[i], &moves[i + 1])).or_else(|| {
+                (!one_mode(&moves[MAX_MOVES - 1], &next)).then(|| (0..MAX_MOVES - 1).rev().find(|&i| one_mode(&moves[i], &moves[i + 1]))).flatten()
+            });
+            match pair {
+                Some(i) => {
+                    self.moves[i] = fold(self.moves[i], self.moves[i + 1]);
+                    self.moves.copy_within(i + 2.., i + 1);
+                }
+                None => next = fold(self.moves[MAX_MOVES - 1], next),
+            }
+            self.len -= 1;
+        }
+        if let Some(free) = self.moves.get_mut(self.len) {
+            *free = next;
+            self.len += 1;
+        }
+    }
+}
+
+/// Two moves in a row as one. A wrap stays a wrap, and what came after it is a seek from where
+/// playback was first seen to leave the lap it reached, so nothing skipped counts as played.
+fn fold(first: Move, then: Move) -> Move {
+    if first.wrapped {
+        let left = first.then.map_or(then.from, |(left, _)| left);
+        Move { then: Some((left, then.lands())), ..first }
+    } else {
+        Move { from: first.from, ..then }
+    }
 }
 
 pub struct Renderer {
@@ -1492,10 +1561,9 @@ impl Renderer {
         if self.playing && self.recording && self.lead.is_some() {
             // Moved during the lead-in: the take begins where playback will.
             self.recording_start = Some(to);
-        } else if self.playing && self.recording && self.mode == PlayMode::Song && from != to {
-            let movement = self.recording_move.get_or_insert(RecordingMove { from, to, wrapped });
-            movement.to = to;
-            movement.wrapped &= wrapped;
+        } else if self.playing && self.recording && from != to {
+            // Each in its turn: what was played between two of them belongs to the take.
+            self.recording_move.get_or_insert_default().push(Move { from, to, wrapped, then: None, song: self.mode == PlayMode::Song });
         }
         self.pos = to;
     }
