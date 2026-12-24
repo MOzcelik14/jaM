@@ -461,6 +461,10 @@ pub struct LoopcraftApp {
     /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
     /// channel of that wheel.
     bent: Option<(usize, u8)>,
+    /// Where that wheel stands (-1 to 1).
+    wheel: f32,
+    /// Why a wheel held as a take opened was not written, for the end of the poll.
+    unwritten: Option<String>,
     /// The engine's commands and the user's scripts with their bindings, the user's shortcuts over
     /// them: what the shortcuts page shows ([`LoopcraftApp::keymap`]) and the runtime fires.
     keymap: Keymap,
@@ -612,6 +616,8 @@ impl LoopcraftApp {
             keyed: Vec::new(),
             previewed: Vec::new(),
             bent: None,
+            wheel: 0.0,
+            unwritten: None,
             keymap,
             catalog,
             scripts,
@@ -1019,7 +1025,11 @@ impl LoopcraftApp {
         self.follow_input();
         let waiting = self.lead == LeadIn::Input;
         if waiting && self.take.is_some() && self.rec.level > INPUT_THRESHOLD {
+            let waited = self.waiting_wheel();
             self.session.with_renderer(|r| r.go());
+            self.open_take();
+            self.write_waited(waited);
+            self.tell_unwritten();
         }
         let want = self.recording && self.session.record_audio && self.transport.playing && self.lead != LeadIn::Count;
         if want == std::mem::replace(&mut self.capture_wanted, want) {
@@ -1623,10 +1633,17 @@ impl LoopcraftApp {
         let Some(ch) = self.session.project.channels.get(channel) else { return };
         let held = self.session.live.hold_channel(ch.id);
         let strike = self.session.live.next_strike();
+        // The bend is written once the key has started the song: the key starts at the pitch the
+        // take will play it back at, not bent afresh by the wheel.
+        let waited = self.waiting_wheel();
+        if let Some((amount, _)) = waited {
+            self.session.expect_wheel(amount);
+        }
         self.record_key(channel, note, true, vel, strike);
         // Playback that started in this frame's input (this key ending a wait for input, an
         // external clock's Start or Continue, Space) opens the take now, for this note.
         self.open_take();
+        self.write_waited(waited);
         // Only into an open take: not one a wrap ended earlier this frame (Loop record off).
         let mut start = (self.recording && self.rolling() && self.session.live.recording_pass()).then_some(self.transport.tick);
         // Record as steps writes the strike now, and nothing when the key is let go.
@@ -1659,6 +1676,27 @@ impl LoopcraftApp {
     fn record_key(&mut self, channel: usize, key: u8, on: bool, vel: Option<f32>, strike: u64) {
         let grid = self.snap_grid(STEP, self.session.project.bar_ticks());
         self.exec("record.key", json!({"channel": channel, "key": key, "on": on, "vel": vel, "seconds": self.now, "grid": grid, "strike": strike}));
+    }
+
+    /// The pitch wheel (where it stands, and its MIDI channel) held off its middle while the song
+    /// waits for input: a lead-in records nothing, so it is written into the take that opens.
+    fn waiting_wheel(&self) -> Option<(f32, u8)> {
+        let (_, wheel) = self.bent.filter(|(channel, _)| *channel == self.session.channel)?;
+        (self.session.with_renderer(|r| r.leading()) == LeadIn::Input).then_some((self.wheel, wheel))
+    }
+
+    /// The wait for input the wheel was held through ([`Self::waiting_wheel`]) may be over.
+    fn write_waited(&mut self, waited: Option<(f32, u8)>) {
+        if waited.is_some() && self.session.with_renderer(|r| r.playing && r.leading() == LeadIn::None) {
+            self.unwritten = self.midi_moves(waited, Vec::new(), Vec::new()).or(self.unwritten.take());
+        }
+    }
+
+    /// Says why a wheel held through the wait was not recorded, unless something else is being said.
+    pub(crate) fn tell_unwritten(&mut self) {
+        if let Some(warning) = self.unwritten.take().filter(|_| self.status.is_empty()) {
+            self.status = warning;
+        }
     }
 
     /// Opens the take now, not on the next frame, when playback started in this frame's input.
@@ -1717,30 +1755,12 @@ impl LoopcraftApp {
                 }
             }
             // A key struck after the wheel moved in this poll starts bent, as it would a poll later.
-            // If the key also starts a song waiting for it, the wheel is written into the take it opens
-            // (a lead-in records nothing).
-            let mut waited = None;
             if let midi::MidiEvent::Note(note) = &event
                 && note.vel > 0
                 && let Some(moved) = bend.take()
             {
                 warned = self.midi_moves(Some(moved), Vec::new(), Vec::new()).or(warned);
-                waited = (self.session.with_renderer(|r| r.leading()) == LeadIn::Input).then_some(moved);
-                // The bend is written once the key has started the song: the key starts at the pitch
-                // the take will play it back at, not bent afresh by the wheel.
-                let s = &self.session;
-                let channel = s.channel;
-                let writes = s.record.record_automation && s.live.armed && s.song_mode;
-                let hosted = s.project.channels.get(channel).is_none_or(|ch| ch.plugin.kind == loopcraft_project::PluginKind::HostedInstrument);
-                if waited.is_some() && writes && !hosted {
-                    s.with_renderer(|r| r.bend_written(channel, true));
-                }
             }
-            let wheel = |app: &mut Self| {
-                if waited.is_some() && app.session.with_renderer(|r| r.leading()) == LeadIn::None {
-                    app.midi_moves(waited, Vec::new(), Vec::new());
-                }
-            };
             match event {
                 midi::MidiEvent::Note(note) if rack::release(self, &port, note) || perform::midi(self, note) || rack::midi(self, &port, note) => {}
                 midi::MidiEvent::Note(note) => {
@@ -1752,7 +1772,7 @@ impl LoopcraftApp {
                         self.settings.struck.insert(port.clone(), note.vel);
                     }
                     self.input_key(InputSource::Midi(port, note.channel), note.key, vel > 0, Some(f32::from(vel) / 127.0));
-                    wheel(self);
+                    warned = self.unwritten.take().or(warned);
                 }
                 midi::MidiEvent::Control(control) => {
                     let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
@@ -1817,10 +1837,13 @@ impl LoopcraftApp {
                         warned = self.midi_moves(bend.take(), std::mem::take(&mut pressed), std::mem::take(&mut moved)).or(warned);
                         routing = None;
                     }
+                    let waited = self.waiting_wheel();
                     controllers::clocked(self, message, micros);
                     // What the wheels move after Start or Continue in this poll belongs to the take.
                     if matches!(message, loopcraft_midi::sync::SyncMessage::Start | loopcraft_midi::sync::SyncMessage::Continue) {
                         self.open_take();
+                        self.write_waited(waited);
+                        warned = self.unwritten.take().or(warned);
                     }
                 }
             }
@@ -1840,6 +1863,7 @@ impl LoopcraftApp {
         if let Some((amount, wheel)) = bend {
             let channel = self.session.channel;
             self.bent = (amount != 0.0).then_some((channel, wheel));
+            self.wheel = amount;
             self.exec("channel.bend", json!({"channel": channel, "amount": amount, "drag": "wheel"}));
             warned = (!self.status.is_empty()).then(|| self.status.clone());
         }
@@ -1891,6 +1915,7 @@ impl LoopcraftApp {
         for (offset, pressed) in events {
             self.input_key(InputSource::Typing, loopcraft_project::ROOT_KEY + offset, pressed, None);
         }
+        self.tell_unwritten();
     }
 
     /// Forgets the peaks held when the mixer tracks may have been renumbered since: before the
@@ -3934,6 +3959,151 @@ mod tests {
         assert!(!app.session.project.automation.is_empty(), "the take wrote the wheel");
         assert!(base > 300.0 && (bent / base - 2.0).abs() < 0.1, "{base} {bent}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How high a sine of 440 Hz struck at its own key sounds, in octaves over that, when the
+    /// wheel goes all the way up (an octave) in `polls` with the key that ends a wait for input,
+    /// recorded; and the app after. `locked`: with no track free for the wheel's curve.
+    fn waited(name: &str, locked: bool, polls: &[&[[u8; 3]]]) -> (f32, LoopcraftApp) {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut app, dir) = app(name);
+        app.attach_midi_input(Box::new(Queued(queued.clone())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wave = dir.join("sine.wav");
+        crate::tests_journeys::write_wav(&wave, 96_000, |i| (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.5);
+        app.exec("channel.add", json!({"kind": "sampler", "sample": wave.to_str().unwrap()}));
+        app.exec("channel.settings", json!({"bend_range": 12}));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        for track in 0..if locked { app.session.project.tracks.len() } else { 0 } {
+            app.exec("playlist.track", json!({"track": track, "locked": true}));
+        }
+        app.exec("options.startOnInput", json!({"on": true}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        for poll in polls {
+            advance(&mut app, 1000);
+            queued.borrow_mut().extend(poll.iter().map(|message| message.to_vec()));
+            app.midi_input();
+        }
+        let hz = app.session.with_renderer(|r| {
+            let mut out = vec![0.0; 2 * 8192];
+            out.chunks_mut(512).for_each(|block| r.render(block));
+            let left: Vec<f32> = out.iter().step_by(2).skip(2048).copied().collect();
+            left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * r.sample_rate() / left.len() as f32
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        ((hz / 440.0).log2(), app)
+    }
+
+    const WHEEL_UP: [u8; 3] = [0xE0, 0x7F, 0x7F];
+
+    #[test]
+    fn a_wheel_held_from_an_earlier_poll_through_the_wait_is_written_as_the_take_opens() {
+        let (up, app) = waited("wait-wheel-held", false, &[&[WHEEL_UP], &[], &[[0x90, 60, 100]]]);
+        let id = app.session.project.channels[app.session.channel].id;
+        let target = loopcraft_project::Target::ChannelPitch { channel: id };
+        let level = loopcraft_audio::automation_clip_at(&app.session.project, 2.0, &target).map(|(_, level)| level);
+        assert!(level.is_some_and(|level| (level - 0.625).abs() < 0.001), "{level:?}");
+        assert!((up - 1.0).abs() < 0.1, "{up} octaves up");
+    }
+
+    #[test]
+    fn a_wheel_that_cannot_be_written_as_the_wait_ends_bends_the_key_once() {
+        let (up, app) = waited("wait-wheel-locked", true, &[&[WHEEL_UP, [0x90, 60, 100]]]);
+        assert!(app.session.project.automation.is_empty());
+        assert!((up - 1.0).abs() < 0.1, "{up} octaves up");
+    }
+
+    #[test]
+    fn a_wheel_not_written_as_the_wait_ends_says_so_though_another_key_follows() {
+        let (_, app) = waited("wait-wheel-warning", true, &[&[WHEEL_UP, [0x90, 60, 100], [0x90, 64, 100]]]);
+        assert!(app.status.contains("not recorded"), "status: {:?}", app.status);
+    }
+
+    #[test]
+    fn a_wheel_not_written_is_told_once_when_a_key_on_screen_ends_the_wait() {
+        let (_, mut app) = waited("wait-wheel-screen", true, &[&[WHEEL_UP], &[]]);
+        app.status.clear();
+        controllers::touch_strike(&mut app, 60, 0.8);
+        assert!(app.status.contains("not recorded"), "status: {:?}", app.status);
+        assert!(app.unwritten.is_none(), "nothing is left to tell at a later key");
+    }
+
+    #[test]
+    fn a_wheel_held_until_a_sound_ends_the_wait_is_written_as_the_take_opens() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut app, dir) = app("wait-wheel-sound");
+        app.attach_midi_input(Box::new(Queued(queued.clone())));
+        let level = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        app.attach_audio_recorder(Box::new(Input(true, level.clone(), None)));
+        app.exec("channel.settings", json!({"bend_range": 12}));
+        let target = loopcraft_project::Target::ChannelPitch { channel: app.session.project.channels[app.session.channel].id };
+        for (id, params) in [
+            ("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0})),
+            ("playlist.setClip", json!({"clip": 0, "len": 8 * 384})),
+            ("transport.mode", json!({"mode": "song"})),
+            ("options.recordAudio", json!({"on": true})),
+            ("options.startOnInput", json!({"on": true})),
+            ("options.recordAutomation", json!({"on": true})),
+            ("transport.record", json!({"on": true})),
+            ("transport.play", json!({})),
+        ] {
+            app.exec(id, params);
+        }
+        advance(&mut app, 1000);
+        app.record_audio();
+        queued.borrow_mut().push(WHEEL_UP.to_vec());
+        app.midi_input();
+        advance(&mut app, 1000);
+        app.record_audio();
+        assert_eq!(app.lead, LeadIn::Input, "the wheel alone does not end the wait");
+        level.set(0.5);
+        app.record_audio();
+        advance(&mut app, 24_000);
+        app.record_audio();
+        assert!(app.rolling() && app.take.is_some(), "the sound starts the song and is recorded");
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        app.record_audio();
+        let written = loopcraft_audio::automation_clip_at(&app.session.project, 24.0, &target).map(|(_, level)| level);
+        assert!(written.is_some_and(|level| (level - 0.625).abs() < 0.001), "{written:?}, status: {:?}", app.status);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wheel_held_until_a_stop_marker_is_written_up_to_it() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (mut app, _) = app("wheel-stop-marker");
+        app.attach_midi_input(Box::new(Queued(queued.clone())));
+        app.exec("channel.settings", json!({"bend_range": 12}));
+        let target = loopcraft_project::Target::ChannelPitch { channel: app.session.project.channels[0].id };
+        app.exec("automation.add", json!({"target": target, "points": [[0, 0.5], [384, 0.5]]}));
+        app.exec("playlist.addClip", json!({"automation": 0, "track": 1, "start": 0, "len": 384}));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 1, "len": 8 * 384}));
+        app.exec("marker.add", json!({"tick": 960, "kind": "stop"}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 12_000);
+        queued.borrow_mut().push(WHEEL_UP.to_vec());
+        app.midi_input();
+        for _ in 0..1000 {
+            advance(&mut app, 1000);
+            if !app.transport.playing {
+                break;
+            }
+        }
+        assert!(!app.transport.playing, "the marker stopped the song");
+        for at in [300.0, 500.0, 950.0] {
+            let level = loopcraft_audio::automation_clip_at(&app.session.project, at, &target).map(|(_, level)| level);
+            assert!(level.is_some_and(|level| (level - 0.625).abs() < 0.001), "at {at}: {level:?}");
+        }
     }
 
     #[test]

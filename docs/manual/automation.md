@@ -159,8 +159,9 @@ the parameter had none. The whole pass is one undo step.
 - **Pitch wheel**: written into the selected channel's **pitch** curve, as its own pitch plus the
   bend (its **Bend range** of the wheel's travel), back to the middle when you let it go. Where
   none of the curve's clips plays, a new clip of it is placed there. You hear the bend once, from
-  the wheel, for as long as you hold it: the curve's bend is set aside until you let go. A bend still held
-  when you stop, move the playhead or switch Record off is written up to that point. While
+  the wheel, for as long as you hold it: the curve's bend is set aside until you let go. It bends no
+  further than the output range of the curve playing there. A bend still held when you stop, reach a
+  Stop marker, move the playhead, change arrangement or switch Record off is written up to that point. While
   recording as on playback, every built-in synth bends held notes; the sample players (Sampler,
   Slicer, SoundFont, Granular, Drum Pads) and the drum synths take the pitch as each note starts and keep it. A plugin instrument's wheel is not recorded: it bends by its own range, which a
   channel's pitch curve does not reach.

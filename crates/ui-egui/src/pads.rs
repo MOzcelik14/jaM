@@ -135,6 +135,7 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
                     app.exec("channel.select", json!({"channel": channel}));
                 }
                 app.input_key(InputSource::Pad, dp::key_of(*pad), true, Some(SOFTEST + (1.0 - SOFTEST) * at.y.clamp(0.0, 1.0)));
+                app.tell_unwritten();
                 touched = Some(*pad);
             }
             CollectionEvent::Item(pad, PadEvent::Release) => app.input_key(InputSource::Pad, dp::key_of(*pad), false, None),

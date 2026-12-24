@@ -888,6 +888,12 @@ impl Session {
         result
     }
 
+    /// The pitch wheel of the selected channel is held at `amount` as a key is about to end the wait
+    /// for input: the key starts at the pitch the take it opens will hold, if the wheel is recorded.
+    pub fn expect_wheel(&mut self, amount: f32) {
+        autoedit::expect_wheel(self, amount);
+    }
+
     /// The project as the gesture in progress found it, the start of its undo step, when command `id` with `params`
     /// carries that gesture on.
     pub(crate) fn gesture_base(&self, id: &str, params: &Value) -> Option<&Arc<Project>> {
@@ -909,7 +915,7 @@ impl Session {
         {
             self.project = began;
         }
-        autoedit::leaving(self);
+        autoedit::leaving(self, id, params);
         let result = (cmd.run)(self, params);
         if result.is_err() {
             // The selection and the armed track go back with the project: they may name what the

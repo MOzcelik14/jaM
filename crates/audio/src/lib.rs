@@ -1305,7 +1305,7 @@ impl Renderer {
         if !automated && self.written.contains(&true) {
             let mut channels = project.channels.clone();
             for (ch, channel) in channels.iter_mut().enumerate().filter(|(ch, _)| self.written.get(*ch).copied().unwrap_or(false)) {
-                channel.pitch += 12.0 * self.bends.get(ch).map_or(1.0, |bend| bend[1]).log2();
+                channel.pitch = self.written_pitch(ch, channel.pitch);
             }
             bent = Some(channels);
         }
@@ -1418,6 +1418,19 @@ impl Renderer {
                 bend[0] = 1.0;
             }
         }
+    }
+
+    /// The pitch of `channel`, `stored` in the project, while its wheel is written: the whole bend,
+    /// or as far as the output range of the pitch curve playing here lets the take play it back.
+    fn written_pitch(&self, channel: usize, stored: f32) -> f32 {
+        let bent = stored + 12.0 * self.bends.get(channel).map_or(1.0, |bend| bend[1]).log2();
+        let Some(ch) = self.project.channels.get(channel).filter(|_| self.mode == PlayMode::Song) else { return bent };
+        let target = Target::ChannelPitch { channel: ch.id };
+        let curve = automation_of(&self.project, self.pos, |of| *of == target).last();
+        curve.zip(self.project.automation_scale(&target)).map_or(bent, |((_, auto, _), scale)| {
+            let range = auto.output_range();
+            scale.units(range.units(range.level(scale.level(bent))))
+        })
     }
 
     /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
@@ -2635,10 +2648,9 @@ impl Renderer {
         let mut automated = live.automate(project, (self.mode == PlayMode::Song).then_some(self.pos), &self.fx);
         let written = self.written.iter().enumerate().filter(|(_, written)| **written);
         for (ch, stored) in written.filter_map(|(ch, _)| Some((ch, project.channels.get(ch)?.pitch))) {
-            let bend = self.bends.get(ch).map_or(1.0, |bend| bend[1]);
             // No further than the curve it is written into can hold, which playback plays.
             let range = loopcraft_project::PITCH_RANGE;
-            live.set_pitch(ch, (stored + 12.0 * bend.log2()).clamp(-range, range));
+            live.set_pitch(ch, self.written_pitch(ch, stored).clamp(-range, range));
             automated = true;
         }
         automated
