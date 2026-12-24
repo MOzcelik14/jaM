@@ -132,8 +132,9 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
 }
 
 /// Renders one pattern through the whole mix (so effects are in it, the master's unless
-/// `master_fx` is off: that choice is kept for the next render), writes it as a WAV and places it
-/// as an audio clip. With `replace`, every playlist clip of the pattern becomes a clip of the
+/// `master_fx` is off: that choice is kept for the next render) but for the master's level, pan
+/// and stereo settings, which the audio plays through again, writes it as a WAV and places it as
+/// an audio clip. With `replace`, every playlist clip of the pattern becomes a clip of the
 /// audio instead. `id` is the command this runs as: a render in the background runs it again to
 /// place the audio.
 fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
@@ -181,9 +182,12 @@ fn render_pattern(s: &mut Session, p: &Value, id: &'static str, replace: bool, m
         let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
         crate::package::check_length(s, seconds, sample_rate)?;
         let mut project = (*s.project).clone();
-        // Only the render's copy: the audio plays through the master's effects again.
-        if !master_fx && let Some(master) = project.mixer.first_mut() {
-            master.effects.clear();
+        // Only the render's copy: the audio plays through the master track again.
+        if let Some(master) = project.mixer.first_mut() {
+            (master.volume, master.pan, master.width, master.swap, master.invert) = (1.0, 0.0, 1.0, false, false);
+            if !master_fx {
+                master.effects.clear();
+            }
         }
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))
     })?;
@@ -210,6 +214,10 @@ fn render_pattern(s: &mut Session, p: &Value, id: &'static str, replace: bool, m
 
     // (Rendered audio has its mixer tracks in it: a track's link would play it through one again.)
     let placed = sub(s, "record.import", &json!({"path": path, "tick": tick(p, "tick").unwrap_or(0), "insert": null}))?;
+    if let Some(channel) = placed["channel"].as_u64().and_then(|i| s.edit().channels.get_mut(i as usize)) {
+        // The audio has the levels of the channels it was rendered from in it.
+        (channel.volume, channel.pan) = (1.0, 0.0);
+    }
     let mut replaced = 0;
     if replace {
         let channel = placed["channel"]
@@ -667,6 +675,46 @@ mod tests {
         assert_eq!(s.project.clips.iter().filter(|c| c.source == ClipSource::Pattern { index: 0 }).count(), 2);
         assert!(s.execute("pattern.render", &json!({"pattern": 9})).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pattern_replaced_by_its_audio_plays_as_it_did() {
+        type Change = fn(&mut Project);
+        let cases: [(&str, Change); 5] = [
+            ("as it comes", |_| ()),
+            ("master volume", |p| p.mixer[0].volume = 0.5),
+            ("panned channel", |p| p.channels[0].pan = -0.5),
+            ("mixer track", |p| {
+                p.channels[0].insert = 3;
+                (p.mixer[3].volume, p.mixer[3].pan) = (0.5, 0.25);
+            }),
+            // Heard twice, an exchange of the sides or a reversal undoes itself.
+            ("master strip", |p| {
+                p.channels[0].pan = -0.5;
+                let master = &mut p.mixer[0];
+                (master.pan, master.width, master.swap, master.invert) = (0.25, 0.5, true, true);
+            }),
+        ];
+        let mut heard = Vec::new();
+        for (name, change) in cases {
+            for master_fx in [false, true] {
+                let (mut s, dir) = saved_session("render-level");
+                s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+                s.execute("playlist.addClip", &json!({"start": 0})).unwrap();
+                change(s.edit());
+                let play = |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Song, 0.0);
+                let before = play(&s);
+                s.execute("pattern.renderAndReplace", &json!({"master_fx": master_fx})).unwrap();
+                let after = play(&s);
+                // (Past the first millisecond, where a sampler fades in what it plays.)
+                let sides = before.channels.iter().zip(&after.channels);
+                let off = sides.flat_map(|(a, b)| a.iter().zip(b).skip(44)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(before.frames() == after.frames() && before.peak() > 0.05, "{name}: {}", before.peak());
+                heard.push((name, master_fx, before.peak(), after.peak(), off));
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+        assert!(heard.iter().all(|(.., off)| *off < 1e-5), "(what, master_fx, peak before, peak after, most apart): {heard:#?}");
     }
 
     /// The song as it plays, with three seconds for what rings on after it.

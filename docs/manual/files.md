@@ -310,9 +310,10 @@ Two more ways to make audio from the project:
 
 **Render as audio clip** and **Render and replace** ask first: turn **Master effects** off to leave
 the master track's effects out of the audio, which plays through them again in the playlist (the
-mixer tracks' effects stay in). **Quick render** goes ahead with the last choice. Both render in the
-background too: the clip arrives, as one undo step, when the render is done. A pattern that is
-edited before then keeps its clips, and the audio is kept in the recordings folder.
+mixer tracks' effects stay in). The master's level, pan and stereo settings are never in the
+audio: they apply when the playlist plays it. **Quick render** goes ahead with the last choice. Both
+render in the background too: the clip arrives, as one undo step, when the render is done. A pattern
+that is edited before then keeps its clips, and the audio is kept in the recordings folder.
 
 The dialog targets the pattern selected when it opens, even if you move it or select another.
 Opening a project closes the dialog. Automation can set the same switch with
