@@ -53,6 +53,7 @@ mod stretch;
 pub mod surface;
 pub mod templates;
 pub mod tempolane;
+mod unpack;
 pub mod userpresets;
 pub mod views;
 pub mod workspace;
