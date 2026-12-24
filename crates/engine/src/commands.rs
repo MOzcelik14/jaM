@@ -674,7 +674,7 @@ fn channel_add(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = plugin_kind(p, true)?;
     let mut plugin = Plugin::new(kind);
     if let Some(preset) = text(p, "preset") {
-        crate::presets::load(&mut plugin, preset)?;
+        crate::presets::load(&mut plugin, preset, s.read_roots.as_ref())?;
     }
     if let Some(sample) = text(p, "sample") {
         plugin.sample = sample.to_string();
@@ -1255,7 +1255,7 @@ fn mixer_add_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = plugin_kind(p, false)?;
     let mut plugin = Plugin::new(kind);
     if let Some(preset) = text(p, "preset") {
-        crate::presets::load(&mut plugin, preset)?;
+        crate::presets::load(&mut plugin, preset, s.read_roots.as_ref())?;
     }
     let effects = &mut insert_mut(s, p)?.effects;
     if effects.len() >= MAX_EFFECTS {

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use craft_mcp::roots::Roots;
 use loopcraft_audio::hosted::Place;
 use loopcraft_audio::{Offline, PlayMode, SampleBank};
 use loopcraft_dsp::AudioBuffer;
@@ -504,6 +505,8 @@ struct Running {
     label: String,
     /// The command that places what the job rendered, and its parameters.
     then: Option<(&'static str, Value)>,
+    /// The read roots the job was started under: they hold for that command too.
+    read_roots: Option<Roots>,
     shared: Arc<Shared>,
     /// The job itself, where no thread has it.
     local: Option<Box<dyn Job>>,
@@ -612,7 +615,8 @@ pub(crate) fn run<J: Job + 'static>(
     let local = if thread.is_none() { take(&slot) } else { None };
     let mut params = p.clone();
     params["job"] = json!(id);
-    s.jobs.running.push(Running { id, label: label.clone(), then: then.map(|command| (command, params)), shared, local, thread });
+    let (then, read_roots) = (then.map(|command| (command, params)), s.read_roots.clone());
+    s.jobs.running.push(Running { id, label: label.clone(), then, read_roots, shared, local, thread });
     Ok(Output { value: json!({"job": id, "label": label}), ..Output::default() })
 }
 
@@ -651,7 +655,9 @@ impl Session {
             let result = match (result, job.then) {
                 (Ok(out), Some((command, params))) if !out.audio.is_empty() || out.recordings.is_some() => {
                     self.jobs.ready = Some((id, out));
+                    let own = std::mem::replace(&mut self.read_roots, job.read_roots);
                     let placed = self.execute(command, &params);
+                    self.read_roots = own;
                     self.jobs.ready = None;
                     placed
                 }
