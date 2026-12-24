@@ -229,6 +229,8 @@ pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
 /// before it is opened: for a guard that confines what a session reads. `kind` is a plugin id;
 /// without one, every plugin's preset of that name is asked about. A factory preset reads none.
 pub fn check_reads(kind: Option<&str>, name: &str, mut allow: impl FnMut(&Path) -> Result<()>) -> Result<()> {
+    // The guard may stand before another process, the running app, which saves presets of its own.
+    LISTED.with(|listed| listed.presets = None);
     let mut known = false;
     for plugin_kind in PluginKind::ALL.iter().copied().filter(|k| kind.is_none_or(|id| id == k.id())) {
         if presets::of(plugin_kind).any(|factory| factory.name.eq_ignore_ascii_case(name)) {

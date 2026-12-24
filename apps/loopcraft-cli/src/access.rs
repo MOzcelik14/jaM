@@ -61,6 +61,8 @@ pub(crate) fn check(roots: &Roots, id: &str, params: &Value) -> Result<(), Strin
     // A preset is named, not given as a path: its file, and the files it plays, are read all the same.
     let preset = match id {
         "channel.add" | "mixer.addEffect" => params["preset"].as_str().map(|name| (Some(params["kind"].as_str().unwrap_or("sampler")), name)),
+        // An effect run over the sample editor's audio, unless a mixer slot gives it as it is set.
+        "audio.op" if params["insert"].is_null() => params["preset"].as_str().filter(|name| !name.is_empty()).map(|name| (params["kind"].as_str(), name)),
         "preset.apply" => params["name"].as_str().map(|name| (params["kind"].as_str(), name)),
         _ => None,
     };
@@ -105,6 +107,10 @@ mod tests {
         let effect = json!({"kind": "reverb", "preset": "Mine"});
         assert!(check(&roots, "mixer.addEffect", &effect).is_ok());
         assert!(check(&elsewhere, "mixer.addEffect", &effect).is_err(), "the preset file is outside");
+        let render = json!({"op": "effect", "kind": "reverb", "preset": "Mine"});
+        assert!(check(&roots, "audio.op", &render).is_ok());
+        assert!(check(&elsewhere, "audio.op", &render).is_err(), "the sample editor reads the preset file too");
+        assert!(check(&elsewhere, "audio.op", &json!({"op": "effect", "kind": "reverb", "preset": ""})).is_ok(), "no preset is named");
         assert!(check(&elsewhere, "mixer.addEffect", &json!({"kind": "delay", "preset": "Slapback"})).is_ok(), "a factory preset reads no file");
         let _ = std::fs::remove_dir_all(&dir);
     }
