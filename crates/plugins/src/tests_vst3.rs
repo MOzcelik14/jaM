@@ -393,7 +393,19 @@ impl Component {
 }
 
 /// The stand-in behind a split component's interface pointer.
+///
+/// # Safety
+/// `this` is a pointer [`Component::make`] handed out (or `query` handed back), and the caller
+/// holds a reference to it for as long as the returned borrow is used.
 unsafe fn stand<'a, T>(this: *mut T) -> &'a Stand {
+    // SAFETY: every interface pointer to the component is the address of its `Box`: `Component`
+    // is `repr(C)` with the vtable pointer first, and `make` and `query` hand out that address
+    // itself. The host calls through it only while it holds a reference, so the `Box` is alive and
+    // stays so for the call; the callbacks below use the borrow only within their own call and
+    // never release, so it ends before any release can free the component. It is a shared borrow,
+    // and `Stand` changes only through its `Cell` and `RefCell`, which need one caller at a time:
+    // the host makes component calls (setup, state, teardown) one after another on its main
+    // thread, and audio runs through the processor `query` hands out, a separate `Stand`.
     unsafe { &(*this.cast::<Component>()).stand }
 }
 
@@ -411,9 +423,13 @@ static COMPONENT: IComponentVtbl = IComponentVtbl {
 };
 
 unsafe extern "system" fn query(this: *mut FUnknown, iid: *const TUID, obj: *mut *mut c_void) -> tresult {
+    // SAFETY: the host passes an interface id and a slot for the answer, both valid for the call
+    // or null; null is refused here.
     let (Some(iid), Some(obj)) = (unsafe { iid.as_ref() }, unsafe { obj.as_mut() }) else { return kInvalidArgument };
     let iid = iid.map(byte);
     if [FUnknown::IID, IPluginBase::IID, IComponent::IID].contains(&iid) {
+        // SAFETY: `this` is the live component the host queried through (see `stand`); the
+        // reference this takes is the one the host gets back in `obj` and releases later.
         unsafe { add_ref(this) };
         *obj = this.cast();
         kResultOk
@@ -427,49 +443,72 @@ unsafe extern "system" fn query(this: *mut FUnknown, iid: *const TUID, obj: *mut
 }
 
 unsafe extern "system" fn add_ref(this: *mut FUnknown) -> uint32 {
+    // SAFETY: the caller holds a reference to the component (see `stand`), so its `Box` is alive;
+    // the borrow ends with this statement, and the count is atomic, so other holders may count too.
     unsafe { &*this.cast::<Component>() }.refs.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 unsafe extern "system" fn release(this: *mut FUnknown) -> uint32 {
+    // SAFETY: the caller gives up a reference it holds, so the `Box` is alive until the count goes
+    // down; the borrow ends with this statement, before the `Box` may be freed below.
     let left = unsafe { &*this.cast::<Component>() }.refs.fetch_sub(1, Ordering::SeqCst) - 1;
     if left == 0 {
         RELEASED.lock().unwrap().push("component");
+        // SAFETY: `this` is the pointer `Box::into_raw` gave `make` (see `stand`). The count is
+        // atomic, so only the release that takes it from one to nothing sees `left == 0`: that one
+        // held the last reference, nobody else can reach the component, and it is freed once.
         drop(unsafe { Box::from_raw(this.cast::<Component>()) });
     }
     left
 }
 
 unsafe extern "system" fn initialize(this: *mut IPluginBase, context: *mut FUnknown) -> tresult {
+    // SAFETY: the host calls through a component it holds a reference to (see `stand`), and the
+    // borrow lasts only for this call. `context` is only passed on, never read.
     unsafe { stand(this).initialize(context) }
 }
 unsafe extern "system" fn terminate(this: *mut IPluginBase) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).terminate() }
 }
 unsafe extern "system" fn no_controller(this: *mut IComponent, class_id: *mut TUID) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).getControllerClassId(class_id) }
 }
 unsafe extern "system" fn io_mode(this: *mut IComponent, mode: IoMode) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).setIoMode(mode) }
 }
 unsafe extern "system" fn bus_count(this: *mut IComponent, kind: MediaType, dir: BusDirection) -> int32 {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).getBusCount(kind, dir) }
 }
 unsafe extern "system" fn bus_info(this: *mut IComponent, kind: MediaType, dir: BusDirection, index: int32, bus: *mut BusInfo) -> tresult {
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `bus` for null before writing
+    // through it; it is the host that passes a `BusInfo` of its own, valid and lent to this call
+    // alone until it returns.
     unsafe { stand(this).getBusInfo(kind, dir, index, bus) }
 }
 unsafe extern "system" fn routing_info(this: *mut IComponent, input: *mut RoutingInfo, output: *mut RoutingInfo) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).getRoutingInfo(input, output) }
 }
 unsafe extern "system" fn activate_bus(this: *mut IComponent, kind: MediaType, dir: BusDirection, index: int32, on: TBool) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).activateBus(kind, dir, index, on) }
 }
 unsafe extern "system" fn set_active(this: *mut IComponent, on: TBool) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).setActive(on) }
 }
 unsafe extern "system" fn set_state(this: *mut IComponent, state: *mut IBStream) -> tresult {
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `state` for null before reading
+    // from it; it is the host that passes a live stream it keeps open until the call returns.
     unsafe { stand(this).setState(state) }
 }
 unsafe extern "system" fn get_state(this: *mut IComponent, state: *mut IBStream) -> tresult {
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `state` for null before writing
+    // to it; it is the host that passes a live stream it keeps open until the call returns.
     unsafe { stand(this).getState(state) }
 }
 
@@ -539,6 +578,8 @@ impl IPluginFactoryTrait for Factory {
             if iid != IComponent::IID {
                 return kResultFalse;
             }
+            // SAFETY: the host passes a slot for the object, valid for the call; the one reference
+            // `make` starts with is the host's, which its release gives back.
             unsafe { *obj = Component::make() };
             return kResultOk;
         }
