@@ -860,9 +860,14 @@ mod tests {
             package_of(&path, &[("samples/a.wav", wav.as_slice())]);
             let opened = run(&mut s, "file.openZip", json!({"path": path}));
             assert_eq!(opened["folder"], dir.join("song_unpacked").to_str().unwrap(), "{opened}");
-            let sample = s.project.channels.iter().map(|ch| ch.plugin.sample.clone()).find(|sample| sample.ends_with("a.wav")).unwrap();
+            let i = s.project.channels.iter().position(|ch| ch.plugin.sample.ends_with("a.wav")).unwrap();
+            let sample = s.project.channels[i].plugin.sample.clone();
             let heard = s.sample(&sample).unwrap().channels.clone();
             assert_eq!(heard, loopcraft_audiofile::decode(wav, Some("wav")).unwrap().channels);
+            // An edit left in the audio editor was made to the old bytes, so the open drops it.
+            assert!(s.editing.work.is_none() && s.view.audio_editor.edits.is_empty(), "no edit of the old bytes is left");
+            run(&mut s, "audio.edit", json!({"channel": i}));
+            run(&mut s, "audio.op", json!({"op": "reverse"}));
             std::fs::remove_dir_all(dir.join("song_unpacked")).unwrap();
             let revision = s.sample_revision(&sample);
             (sample, revision)

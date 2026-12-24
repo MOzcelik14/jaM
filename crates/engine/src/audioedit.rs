@@ -458,6 +458,15 @@ pub(crate) fn check(s: &mut Session) {
     }
 }
 
+/// Drops the edits of a sample whose file is in `paths`: they were made to audio the file no
+/// longer holds (a package unpacked again where one was), and [`check`] sees the same path.
+pub(crate) fn forget_files(s: &mut Session, paths: &[String]) {
+    if s.editing.work.as_ref().is_some_and(|w| paths.contains(&w.file)) {
+        s.editing.work = None;
+        mirror(s);
+    }
+}
+
 impl Session {
     /// The audio the editor shows: the sample it is open on, with the edits not yet applied.
     pub fn editor_audio(&self) -> Option<Arc<AudioBuffer>> {

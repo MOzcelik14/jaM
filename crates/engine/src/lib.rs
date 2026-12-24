@@ -734,10 +734,12 @@ impl Session {
         Arc::make_mut(&mut self.bank).fonts.insert(name.to_string(), Arc::new(font));
     }
 
-    /// Drops what the bank holds of each file in `paths`, so the next load reads it again: a file
-    /// written where one was read before (a package unpacked into a folder that was removed and
-    /// freed its name) must not play what was read then.
+    /// Drops what the bank holds of each file in `paths`, so the next load reads it again, and the
+    /// audio editor's edits of any of them: a file written where one was read before (a package
+    /// unpacked into a folder that was removed and freed its name) must not play, or be edited
+    /// from, what was read then.
     pub(crate) fn forget_files(&mut self, paths: &[String]) {
+        audioedit::forget_files(self, paths);
         let held = |bank: &SampleBank, path: &String| bank.contains_key(path) || bank.fonts.contains_key(path);
         if !paths.iter().any(|path| held(&self.bank, path)) {
             return;
