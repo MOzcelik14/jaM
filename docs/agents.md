@@ -96,7 +96,8 @@ anything else (`.ogg` and `.mid` too) a WAV file; stems are WAV files. An Ogg Vo
 comes from its export command (`file.exportOgg`, `file.exportMidi`), from a script or an agent.
 The export commands (`file.export`, `file.exportFlac`, `file.exportMp3`, `file.exportOgg`,
 `file.exportStems`) share one set of parameters (`render`'s flags set some of them): `format` (wav, flac, mp3,
-ogg, midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
+ogg, midi; without it `file.export` goes by the extension of `path`, `.mid` and `.midi` included, and writes a WAV
+file for any other and for a split export), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
 MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz; of an Ogg Vorbis file, about 64 to 500, desktop only), `dither`, `tail_mode` (cut, leave,
 wrap) and `tail` seconds, `normalize` (peak in dBFS), `channels` (of a WAV file: stereo, mono for both sides mixed, left or right for one side), `split` (single, tracks, channels, or lanes for a file per playlist track;
 `path` is a folder for split exports), `master_fx` and `insert_fx` (false

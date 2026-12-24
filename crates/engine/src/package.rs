@@ -19,7 +19,7 @@ use crate::unpack::Unpack;
 use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
-pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
+pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi; file.export goes by the extension of path without it), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), channels? (WAV: stereo|mono|left|right), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
      insert_fx? (false bypasses the effects of every insert but the master), \
@@ -52,6 +52,21 @@ pub enum Format {
     Ogg,
     /// The notes rather than the sound: of the options only `mode` applies.
     Midi,
+}
+
+impl Format {
+    /// The format whose extension the file name `path` ends in.
+    fn named_by(path: &str) -> Option<Self> {
+        let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        Some(match extension.as_str() {
+            "wav" => Format::Wav,
+            "flac" => Format::Flac,
+            "mp3" => Format::Mp3,
+            "ogg" => Format::Ogg,
+            "mid" | "midi" => Format::Midi,
+            _ => return None,
+        })
+    }
 }
 
 /// What of the project is exported.
@@ -313,6 +328,14 @@ pub(crate) fn check_length(s: &Session, secs: f64, rate: u32) -> Result<()> {
     )))
 }
 
+/// `file.export`: without a `format`, a single file is what its extension says, and WAV when that
+/// says nothing. The path of a split export is a folder, so its name decides nothing.
+pub(crate) fn export_as_named(s: &mut Session, p: &Value) -> Result<Value> {
+    let single = choice(p, "split", Split::Single)? == Split::Single;
+    let format = Format::named_by(path_of(p)?).filter(|_| single).unwrap_or_default();
+    export(s, p, format, Split::Single)
+}
+
 /// Every export of sound or notes; `format` and `split` are what the command exports when its
 /// parameters do not say. Split, `path` is a folder that gets one file per mixer insert or channel
 /// that sounds ([`Split`]), so effects and levels are as heard.
@@ -326,7 +349,10 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
         let split = if o.one_track { "single" } else { "byChannel" };
-        return crate::midiio::export_midi(s, &json!({"path": path, "mode": mode, "expand": o.expand, "split": split}));
+        let notes = json!({"path": path, "mode": mode, "expand": o.expand, "split": split});
+        // Without a `format` the name is replaced, as by audio; asking for MIDI writes through a link.
+        let publish: crate::midiio::Publish = if p["format"].is_null() { jobs::replace_name } else { craft_atomic::atomic_write };
+        return crate::midiio::export_midi_with(s, &notes, publish);
     }
     let (mode, span) = o.span(s)?;
     if o.split == Split::Lanes && !matches!(mode, PlayMode::Song) {
@@ -1091,6 +1117,73 @@ mod tests {
 
     fn read(path: &str) -> AudioBuffer {
         loopcraft_audiofile::decode(std::fs::read(path).unwrap(), path.rsplit('.').next()).unwrap()
+    }
+
+    #[test]
+    fn a_file_exported_without_a_format_is_what_its_name_says() {
+        let (mut s, dir) = demo();
+        let options = json!({"mode": "pattern", "sample_rate": 32000, "tail_mode": "cut"});
+        let mut start_of = |name: &str, extra: Value| {
+            export(&mut s, "file.export", &dir.join(name), &[options.clone(), extra]);
+            std::fs::read(dir.join(name)).unwrap()[..4].to_vec()
+        };
+        let mp3 = start_of("named.mp3", json!({"format": "mp3"}));
+        assert_ne!(mp3, b"RIFF");
+        for (name, start) in [
+            ("a.wav", b"RIFF".as_slice()),
+            ("a.flac", b"fLaC"),
+            ("a.mp3", &mp3),
+            ("A.MP3", &mp3),
+            ("a.ogg", b"OggS"),
+            ("a.mid", b"MThd"),
+            ("a.midi", b"MThd"),
+            ("a.take2", b"RIFF"),
+            ("mp3", b"RIFF"),
+        ] {
+            assert_eq!(start_of(name, json!({})), start, "{name}");
+            assert_eq!(start_of(name, json!({"format": null, "split": null})), start, "{name}, with nulls");
+        }
+        assert_eq!(start_of("b.mp3", json!({"format": "wav"})), b"RIFF", "a format given wins over the name");
+        // A split export's path is a folder, whatever it is called.
+        let stems = export(&mut s, "file.export", &dir.join("stems.mp3"), &[options, json!({"split": "channels"})]);
+        let files = stems["files"].as_array().unwrap();
+        assert!(!files.is_empty() && files.iter().all(|f| f.as_str().unwrap().ends_with(".wav")), "{stems}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_midi_export_replaces_the_file_whole() {
+        let (mut s, dir) = demo();
+        let (path, kept) = (dir.join("song.mid"), dir.join("kept.mid"));
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::hard_link(&path, &kept).unwrap();
+        s.execute("file.export", &json!({"path": path})).unwrap();
+        // A new file took the name: a write that failed would have left the old one.
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old");
+        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"MThd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without a `format` a link at a `.mid` name is replaced, as by the WAV written there before,
+    /// and the file behind it kept. Asking for MIDI still writes through the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_midi_export_without_a_format_does_not_write_through_a_link() {
+        let (mut s, dir) = demo();
+        let (link, behind) = (dir.join("song.mid"), dir.join("behind.mid"));
+        std::fs::write(&behind, b"old").unwrap();
+        std::os::unix::fs::symlink(&behind, &link).unwrap();
+        s.execute("file.export", &json!({"path": link})).unwrap();
+        assert!(std::fs::read(&behind).unwrap() == b"old", "the file behind the link was written");
+        assert!(!link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(&std::fs::read(&link).unwrap()[..4], b"MThd");
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&behind, &link).unwrap();
+        s.execute("file.export", &json!({"path": link, "format": "midi"})).unwrap();
+        assert_eq!(&std::fs::read(&behind).unwrap()[..4], b"MThd");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no staging file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

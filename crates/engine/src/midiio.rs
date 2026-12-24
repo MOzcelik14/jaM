@@ -2158,6 +2158,14 @@ fn separate_score_notes(smf: &mut midi::Smf) -> Result<()> {
 }
 
 pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
+    export_midi_with(s, p, craft_atomic::atomic_write)
+}
+
+/// How the bytes of a MIDI file get to their path.
+pub(crate) type Publish = fn(&std::path::Path, &[u8]) -> std::io::Result<()>;
+
+/// [`export_midi`], writing the file with `publish`.
+pub(crate) fn export_midi_with(s: &mut Session, p: &Value, publish: Publish) -> Result<Value> {
     let path = path_of(p)?;
     let project = &s.project;
     let (song, only) = match text(p, "what").or(text(p, "mode")) {
@@ -2198,7 +2206,7 @@ pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
     let bytes = midi::try_write(&smf).map_err(|e| Error::Io(format!("{path}: MIDI encoding failed: {e}")))?;
-    std::fs::write(path, bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    publish(std::path::Path::new(path), &bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     Ok(r.onto(json!({"path": path, "tracks": smf.tracks.len(), "notes": notes, "tempo_changes": smf.tempos.len().saturating_sub(1)})))
 }
 
