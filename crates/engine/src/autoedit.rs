@@ -975,8 +975,12 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
         for (target, level, played) in levels {
             // A curve that cannot be written (it is full of points) never takes the move back with it, and a
             // move too small for a point of its own still belongs to the pass.
+            // A write that fails leaves nothing of itself (a carry it made on the way included);
+            // the command's own change stays.
+            let kept = s.project.clone();
             let written = write(s, &target, level, before.automation_level(&target), song, (played, played && at_rest));
             if let Err(e) = &written {
+                s.project = kept;
                 failed.push(format!("the move was not recorded: {e}"));
             }
             let written = written.is_ok();
@@ -1733,6 +1737,26 @@ mod tests {
         run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
         let tick = s.with_renderer(|r| r.pos_ticks());
         assert!(heard(&s, &pitch, tick).is_some_and(|level| close(level, 0.625)), "{:?}", heard(&s, &pitch, tick));
+    }
+
+    #[test]
+    fn a_move_that_cannot_be_placed_leaves_nothing_of_its_carry_behind() {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        first_bar(&mut s, &pitch);
+        record_song(&mut s);
+        play_to(&s, 48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        for track in 0..s.project.tracks.len() {
+            run(&mut s, "playlist.track", json!({"track": track, "locked": true}));
+        }
+        let (curves, clips) = (s.project.automation.clone(), s.project.clips.clone());
+        // Held into bar 2, which has no clip and no free track to place one on.
+        play_to(&s, 1.5 * 384.0);
+        let moved = run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0.5}));
+        assert!(moved["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{moved}");
+        assert_eq!((&s.project.automation, &s.project.clips), (&curves, &clips), "the carry into bar 1 was kept");
     }
 
     #[test]
