@@ -1169,6 +1169,7 @@ impl Renderer {
             self.play_events(channels, note.seed, 0, tps, Some((ch.id, hold)));
         }
         self.live = live;
+        self.unwrite_without_curves();
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {
@@ -1223,6 +1224,18 @@ impl Renderer {
             self.bend_written(channel, false);
         }
         self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
+    }
+
+    /// With no automation left to play (an undo took the curve a wheel was written into), a
+    /// wheel still marked as written is heard as a wheel again: its held notes bend.
+    fn unwrite_without_curves(&mut self) {
+        if self.live.is_none() {
+            for channel in 0..self.written.len() {
+                if self.written.get(channel).copied().unwrap_or(false) {
+                    self.bend_written(channel, false);
+                }
+            }
+        }
     }
 
     /// Whether the wheel of `channel`, off its middle, is being written into the channel's pitch
@@ -2348,6 +2361,7 @@ impl Renderer {
             std::mem::swap(&mut self.sent, &mut live.sent);
         }
         self.live = live;
+        self.unwrite_without_curves();
         let allocations = unstaged + std::mem::take(&mut self.spare.made) + u32::from(self.held() != held);
         self.load.allocations = self.load.allocations.saturating_add(allocations);
     }

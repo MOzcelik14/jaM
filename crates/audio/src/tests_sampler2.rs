@@ -617,6 +617,41 @@ fn a_key_struck_after_a_seek_starts_at_the_pitch_there() {
 }
 
 #[test]
+fn a_wheel_being_written_bends_its_held_note_again_once_the_curve_is_undone() {
+    const RATE: f32 = 48000.0;
+    let pitch = |x: &[f32]| {
+        let matched = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>();
+        let lags = 24..800;
+        let best = lags.clone().map(matched).fold(0.0f32, f32::max);
+        lags.into_iter().find(|&lag| best > 1e-6 && matched(lag) >= 0.95 * best).map_or(0.0, |lag| RATE / lag as f32)
+    };
+    let mut p = Project::default();
+    let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() }).unwrap();
+    p.channels[ch].settings.bend_range = 12.0;
+    let bare = p.clone();
+    // The take wrote the wheel, an octave up, into the channel's pitch curve.
+    let target = Target::ChannelPitch { channel: p.channels[ch].id };
+    p.automation = vec![loopcraft_project::AutomationClip { target, points: vec![loopcraft_project::AutoPoint::at(0, 0.625)], ..Default::default() }];
+    let source = ClipSource::Automation { index: 0 };
+    p.clips = vec![Clip { track: 0, start: 0, len: 16 * 384, offset: 0, source, muted: false, group: 0, audio: Default::default() }];
+    let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), RATE);
+    r.mode = PlayMode::Song;
+    r.play();
+    r.bend(ch, 1.0);
+    r.bend_written(ch, true);
+    r.render(&mut vec![0.0f32; 2 * 500]);
+    r.note_on(ch, 60, 1.0);
+    r.render(&mut vec![0.0f32; 2 * 2000]);
+    // Undone, the curve is gone and the wheel is still up: the held note stays an octave up.
+    r.set_project(Arc::new(bare));
+    let mut out = vec![0.0f32; 2 * 4000];
+    out.chunks_mut(2 * 250).for_each(|block| r.render(block));
+    let heard = pitch(&out.iter().step_by(2).skip(1000).copied().collect::<Vec<_>>());
+    let octave = 2.0 * 261.63;
+    assert!((heard - octave).abs() < 0.05 * octave, "{heard} Hz, not an octave up");
+}
+
+#[test]
 fn a_held_note_follows_its_channels_pitch_from_one_end_of_its_range_to_the_other() {
     use super::voice::HeldPitch;
     const RATE: f32 = 48000.0;
