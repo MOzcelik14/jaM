@@ -349,7 +349,10 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
         let split = if o.one_track { "single" } else { "byChannel" };
-        return crate::midiio::export_midi(s, &json!({"path": path, "mode": mode, "expand": o.expand, "split": split}));
+        let notes = json!({"path": path, "mode": mode, "expand": o.expand, "split": split});
+        // Without a `format` the name is replaced, as by audio; asking for MIDI writes through a link.
+        let publish: crate::midiio::Publish = if p["format"].is_null() { jobs::replace_name } else { craft_atomic::atomic_write };
+        return crate::midiio::export_midi_with(s, &notes, publish);
     }
     let (mode, span) = o.span(s)?;
     if o.split == Split::Lanes && !matches!(mode, PlayMode::Song) {
@@ -1158,6 +1161,28 @@ mod tests {
         // A new file took the name: a write that failed would have left the old one.
         assert_eq!(std::fs::read(&kept).unwrap(), b"old");
         assert_eq!(&std::fs::read(&path).unwrap()[..4], b"MThd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without a `format` a link at a `.mid` name is replaced, as by the WAV written there before,
+    /// and the file behind it kept. Asking for MIDI still writes through the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_midi_export_without_a_format_does_not_write_through_a_link() {
+        let (mut s, dir) = demo();
+        let (link, behind) = (dir.join("song.mid"), dir.join("behind.mid"));
+        std::fs::write(&behind, b"old").unwrap();
+        std::os::unix::fs::symlink(&behind, &link).unwrap();
+        s.execute("file.export", &json!({"path": link})).unwrap();
+        assert!(std::fs::read(&behind).unwrap() == b"old", "the file behind the link was written");
+        assert!(!link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(&std::fs::read(&link).unwrap()[..4], b"MThd");
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&behind, &link).unwrap();
+        s.execute("file.export", &json!({"path": link, "format": "midi"})).unwrap();
+        assert_eq!(&std::fs::read(&behind).unwrap()[..4], b"MThd");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no staging file is left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

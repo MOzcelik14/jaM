@@ -244,6 +244,19 @@ fn staging_file(file: &str) -> std::io::Result<(std::fs::File, String)> {
     }
 }
 
+/// Writes `bytes` beside `file` and renames them over that name, as a job does: a link there is
+/// replaced, not written through.
+pub(crate) fn replace_name(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (mut staged, temp) = staging_file(&file.to_string_lossy())?;
+    let written = staged.write_all(bytes);
+    drop(staged);
+    let renamed = written.and_then(|()| std::fs::rename(&temp, file));
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    renamed
+}
+
 impl RenderJob {
     /// A job that writes each of `parts` as `write` says (into `folder`, when they are the files of a split export).
     pub(crate) fn export(source: Source, write: RenderOptions, parts: Vec<Part>, folder: Option<String>) -> Self {
