@@ -1888,6 +1888,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     // Swing delays every second sixteenth by up to a third of a step, as playback does.
     let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(STEP) / 3.0;
     let (mut events, mut chord) = (Vec::with_capacity(channel::MAX_EVENTS), Vec::new());
+    // A written note's chord is looked up among the notes that start with it, as playback does.
+    let onsets = channel::Onsets::of(project);
     for &(index, from, to, shift, clip) in &spans {
         let resume = clip.is_some_and(|c| resumes && c.offset > 0);
         let Some(pattern) = project.patterns.get(index) else { continue };
@@ -1937,7 +1939,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                     // A chord is one arpeggio: its first note still held plays it, on each instrument.
                     // (A MIDI file has no note filter: the tones are their keys.)
                     let tone = |m: &Note| Tone::of(m.key);
-                    channel::written(&project.channels, ch, (written.iter(), n), into, &mut chord, tone, |at_rack, instrument, chord, len, room| {
+                    let together = onsets.with(index, *id, written, n);
+                    channel::written(&project.channels, ch, (together, n), into, &mut chord, tone, |at_rack, instrument, chord, len, room| {
                         let Some(c) = clip.filter(|_| resumes || live.settings.offset() > 0.0) else {
                             channel::own_within(instrument, at_rack, &played, chord, len, &mut events, room);
                             return;

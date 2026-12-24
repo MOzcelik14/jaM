@@ -280,6 +280,11 @@ pub fn written<'a>(
                     return;
                 }
                 remaining = remaining.max(left(m));
+                // Full, the keys written more than once are merged first: a repeated key keeps no
+                // other from the chord.
+                if chord.len() == crate::MAX_CHORD {
+                    Tone::order(chord);
+                }
                 if chord.len() < crate::MAX_CHORD {
                     chord.push(Tone { held: left(m), ..tone(m) });
                 }

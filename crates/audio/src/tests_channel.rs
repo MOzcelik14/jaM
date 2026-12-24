@@ -192,6 +192,29 @@ fn a_layer_that_cannot_play_the_note_keeps_no_room_from_the_others() {
 }
 
 #[test]
+fn a_key_written_many_times_over_leaves_room_in_the_chord_for_the_others() {
+    // Sixteen copies of one key and another key, struck together: two keys, both arpeggiated.
+    let channels = [channel(&[("arp", 1.0)])];
+    let mut notes = vec![at(0, 1, 60); 16];
+    notes.push(at(0, 1, 64));
+    let mut chord = Vec::with_capacity(16);
+    let mut keys = Vec::new();
+    channel::written(
+        &channels,
+        0,
+        (notes.iter(), &notes[0]),
+        0.0,
+        &mut chord,
+        |m| Tone::of(m.key),
+        |_, _, chord, _, _| {
+            keys = chord.iter().map(|t| t.key).collect();
+        },
+    );
+    assert_eq!(keys, [60, 64]);
+    assert!(chord.capacity() == 16, "nothing is allocated");
+}
+
+#[test]
 fn echoes_pitched_past_the_last_key_keep_no_room_from_the_other_layers() {
     // Eight layers after the first with as many echoes as there are, each an octave pair higher:
     // of the 17 a strike could be, only the note and two echoes land on a key (60, 84, 108; 64,
