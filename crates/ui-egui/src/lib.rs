@@ -1834,8 +1834,9 @@ impl LoopcraftApp {
             let pattern = self.session.live.recording_pattern().unwrap_or(self.session.pattern);
             (!steps).then(|| (Some(0), self.session.project.pattern_len(pattern)))
         };
-        // A pattern's playhead can rest on its end between two audio buffers before it wraps.
-        let before = |boundary: f64| if song { start < boundary } else { start <= boundary };
+        // A pattern's playhead can rest on its end, or a fraction past it, between two audio
+        // buffers before it wraps: a strike there is still this lap's (`begin` keeps it to the end).
+        let before = |boundary: f64| !song || start < boundary;
         if let Some((next, boundary)) = boundary
             && before(f64::from(boundary))
             && begin >= boundary
@@ -4112,6 +4113,26 @@ mod tests {
             let starts: Vec<_> = notes(&app).iter().map(|n| n.0).collect();
             assert_eq!((starts, app.session.project.pattern_len(0)), (vec![landed], app.session.project.bar_ticks()), "stopped held {stop_held}");
         }
+    }
+
+    #[test]
+    fn a_key_struck_with_the_playhead_a_hair_past_the_pattern_end_stays_inside_it() {
+        // A buffer that ends on the wrap's frame leaves the playhead a fraction past the end until
+        // the next one: the strike still goes on the next lap, and the pattern keeps its length.
+        let (mut app, _dir) = app("pattern-end-past");
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 96000);
+        app.transport.tick = 384.002;
+        app.play(62, true, None);
+        app.transport.tick = 384.5;
+        app.play(62, false, None);
+        advance(&mut app, 3000);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        let starts: Vec<_> = notes(&app).iter().map(|n| n.0).collect();
+        assert_eq!((starts, app.session.project.pattern_len(0)), (vec![0], app.session.project.bar_ticks()));
     }
 
     #[test]
