@@ -58,5 +58,54 @@ pub(crate) fn check(roots: &Roots, id: &str, params: &Value) -> Result<(), Strin
             roots.check(Path::new(path), access).map_err(|e| e.to_string())?;
         }
     }
+    // A preset is named, not given as a path: its file, and the files it plays, are read all the same.
+    let preset = match id {
+        "channel.add" | "mixer.addEffect" => params["preset"].as_str().map(|name| (Some(params["kind"].as_str().unwrap_or("sampler")), name)),
+        "preset.apply" => params["name"].as_str().map(|name| (params["kind"].as_str(), name)),
+        _ => None,
+    };
+    if let Some((kind, name)) = preset {
+        loopcraft_engine::userpresets::check_reads(kind, name, |path| {
+            roots.check(path, Access::Read).map_err(|e| loopcraft_engine::Error::BadParam(e.to_string()))?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_preset_is_held_to_the_read_roots() {
+        loopcraft_engine::scope::isolate();
+        let dir = std::env::temp_dir().join(format!("loopcraft-cli-{}-preset-grants", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (read, other) = (dir.join("read"), dir.join("other"));
+        std::fs::create_dir_all(&read).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        loopcraft_engine::autosave::set_data_dir(read.join("data"));
+        let mut session = loopcraft_engine::Session::default();
+        for (name, sample) in [("Near", read.join("a.wav")), ("Far", other.join("a.wav"))] {
+            session.execute("channel.add", &json!({"kind": "sampler", "sample": sample})).unwrap();
+            session.execute("preset.save", &json!({"name": name})).unwrap();
+        }
+        session.execute("mixer.addEffect", &json!({"insert": 1, "kind": "reverb"})).unwrap();
+        session.execute("preset.save", &json!({"insert": 1, "slot": 0, "name": "Mine"})).unwrap();
+        let roots = Roots::required(std::slice::from_ref(&read), std::slice::from_ref(&read)).unwrap();
+        let elsewhere = Roots::required(std::slice::from_ref(&other), std::slice::from_ref(&other)).unwrap();
+
+        for (command, key) in [("channel.add", "preset"), ("preset.apply", "name")] {
+            assert!(check(&roots, command, &json!({key: "near"})).is_ok(), "{command}");
+            assert!(check(&roots, command, &json!({key: "Far"})).is_err(), "{command}: its sample is outside");
+        }
+        let effect = json!({"kind": "reverb", "preset": "Mine"});
+        assert!(check(&roots, "mixer.addEffect", &effect).is_ok());
+        assert!(check(&elsewhere, "mixer.addEffect", &effect).is_err(), "the preset file is outside");
+        assert!(check(&elsewhere, "mixer.addEffect", &json!({"kind": "delay", "preset": "Slapback"})).is_ok(), "a factory preset reads no file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

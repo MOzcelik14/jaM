@@ -5,7 +5,7 @@
 //! defaults. A preset of a plugin that plays a file keeps the file's path too.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use loopcraft_project::{Plugin, PluginKind};
 use serde::{Deserialize, Serialize};
@@ -223,6 +223,26 @@ pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
         plugin.set_by_id(id, *value);
     }
     Ok(())
+}
+
+/// Asks `allow` about every file that loading the preset `name` would read, a preset of the user's
+/// before it is opened: for a guard that confines what a session reads. `kind` is a plugin id;
+/// without one, every plugin's preset of that name is asked about. A factory preset reads none.
+pub fn check_reads(kind: Option<&str>, name: &str, mut allow: impl FnMut(&Path) -> Result<()>) -> Result<()> {
+    let mut known = false;
+    for plugin_kind in PluginKind::ALL.iter().copied().filter(|k| kind.is_none_or(|id| id == k.id())) {
+        if presets::of(plugin_kind).any(|factory| factory.name.eq_ignore_ascii_case(name)) {
+            known = true;
+        } else if let Some(own) = find(plugin_kind, name) {
+            known = true;
+            allow(&file(plugin_kind, &own)?)?;
+            let mut plugin = Plugin::new(plugin_kind);
+            load(&mut plugin, name)?;
+            plugin.files().try_for_each(|path| allow(Path::new(path)))?;
+        }
+    }
+    // An unknown name is refused here, so a preset this process cannot see is never passed on.
+    if known { Ok(()) } else { Err(Error::NotFound(format!("no preset '{name}'"))) }
 }
 
 #[cfg(test)]
