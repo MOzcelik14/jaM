@@ -535,12 +535,81 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32, hold:
     }
 }
 
-/// A discontinuity in armed song playback, in song ticks.
-#[derive(Clone, Copy)]
-pub struct RecordingMove {
+/// The most discontinuities kept between two looks ([`Renderer::take_recording_move`]): past it,
+/// the last one takes the later landings.
+pub const MAX_MOVES: usize = 8;
+
+/// A discontinuity in armed playback, in song or pattern ticks: where the playhead left and
+/// landed, and whether it went round (a wrap) rather than jumped (a seek).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Move {
     pub from: f64,
     pub to: f64,
     pub wrapped: bool,
+    /// Only past a full list ([`MAX_MOVES`]), on a wrap: playback went on from where the wrap
+    /// landed, left at the first tick and was sought to the second, where it goes on. What lies
+    /// between the two was skipped (or is no longer known to have been played).
+    pub then: Option<(f64, f64)>,
+    /// Made in song mode (the renderer's, which follows a mode switch's seek): a take keeps only
+    /// the moves of its own mode.
+    pub song: bool,
+}
+
+impl Move {
+    /// Where playback goes on after this move.
+    pub fn lands(&self) -> f64 {
+        self.then.map_or(self.to, |(_, to)| to)
+    }
+}
+
+/// The discontinuities in armed playback since the last look, in the order they happened: a
+/// wrap, a seek and a wrap again are three, each played interval between them kept.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordingMove {
+    moves: [Move; MAX_MOVES],
+    len: usize,
+}
+
+impl RecordingMove {
+    /// The moves, oldest first.
+    pub fn moves(&self) -> &[Move] {
+        &self.moves[..self.len]
+    }
+
+    fn push(&mut self, mut next: Move) {
+        if self.len == MAX_MOVES {
+            // Full: two moves in a row of one mode are one, which makes room. Two seeks first;
+            // failing that, the last kept and this one; failing that, the latest pair of one mode.
+            let moves = &self.moves;
+            let one_mode = |a: &Move, b: &Move| a.song == b.song;
+            let pair = (0..MAX_MOVES - 1).find(|&i| !moves[i].wrapped && !moves[i + 1].wrapped && one_mode(&moves[i], &moves[i + 1])).or_else(|| {
+                (!one_mode(&moves[MAX_MOVES - 1], &next)).then(|| (0..MAX_MOVES - 1).rev().find(|&i| one_mode(&moves[i], &moves[i + 1]))).flatten()
+            });
+            match pair {
+                Some(i) => {
+                    self.moves[i] = fold(self.moves[i], self.moves[i + 1]);
+                    self.moves.copy_within(i + 2.., i + 1);
+                }
+                None => next = fold(self.moves[MAX_MOVES - 1], next),
+            }
+            self.len -= 1;
+        }
+        if let Some(free) = self.moves.get_mut(self.len) {
+            *free = next;
+            self.len += 1;
+        }
+    }
+}
+
+/// Two moves in a row as one. A wrap stays a wrap, and what came after it is a seek from where
+/// playback was first seen to leave the lap it reached, so nothing skipped counts as played.
+fn fold(first: Move, then: Move) -> Move {
+    if first.wrapped {
+        let left = first.then.map_or(then.from, |(left, _)| left);
+        Move { then: Some((left, then.lands())), ..first }
+    } else {
+        Move { from: first.from, ..then }
+    }
 }
 
 pub struct Renderer {
@@ -707,6 +776,9 @@ pub struct Renderer {
     live_strikes: Vec<(usize, u32, Tick, u8, bool)>,
     /// Where the time of a tick of the song is read off (as staged with the project: [`TempoMap`]).
     tempos: Arc<TempoMap>,
+    /// The project's notes by start (as staged with the project: [`channel::Onsets`]), where a
+    /// written note's chord is looked up.
+    onsets: Arc<channel::Onsets>,
     /// The song's clock as the hosted plugins are told it: the seconds from the start of the song
     /// to the playhead at `clock_at` in `clock_mode` at half speed or not (`clock_half`). Read off
     /// [`TempoMap`] where the playhead lands (a seek, a wrap, a jump), where the speed changes, and
@@ -917,6 +989,7 @@ impl Renderer {
             live_strikes: Vec::with_capacity(MAX_LIVE_STRIKES),
             // The map of the project it is made with, which staging it then keeps.
             tempos: Arc::new(TempoMap::of(&project)),
+            onsets: Arc::new(channel::Onsets::of(&project)),
             secs: 0.0,
             clock_frames: 0,
             // Read off the map at the first block.
@@ -1492,10 +1565,9 @@ impl Renderer {
         if self.playing && self.recording && self.lead.is_some() {
             // Moved during the lead-in: the take begins where playback will.
             self.recording_start = Some(to);
-        } else if self.playing && self.recording && self.mode == PlayMode::Song && from != to {
-            let movement = self.recording_move.get_or_insert(RecordingMove { from, to, wrapped });
-            movement.to = to;
-            movement.wrapped &= wrapped;
+        } else if self.playing && self.recording && from != to {
+            // Each in its turn: what was played between two of them belongs to the take.
+            self.recording_move.get_or_insert_default().push(Move { from, to, wrapped, then: None, song: self.mode == PlayMode::Song });
         }
         self.pos = to;
     }
@@ -1616,9 +1688,8 @@ impl Renderer {
     /// arpeggiated chord leads it, and each instrument plays up to its own original note-off.
     fn play_written(&mut self, channels: &[Channel], notes: &[loopcraft_project::Note], written: &Later, tps: f64) {
         let channel = written.channel as usize;
-        let (Some(n), Some(ch)) = (notes.get(written.index as usize), channels.get(channel)) else { return };
-        let grouped = ch.settings.arp() != 0;
-        let tone = |m: &loopcraft_project::Note| Tone { key: m.key, cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta };
+        let Some(n) = notes.get(written.index as usize).filter(|_| channels.get(channel).is_some()) else { return };
+        let tone = |m: &loopcraft_project::Note| Tone { cutoff: m.cutoff, resonance: m.resonance, release: m.release, porta: m.porta, ..Tone::of(m.key) };
         // The seed of a random arpeggio is where the note is written.
         let note = Played {
             key: n.key,
@@ -1635,12 +1706,18 @@ impl Renderer {
         let clip = written.clip.and_then(|(i, onset)| Some((self.project.clips.get(i)?, onset)));
         self.events.clear();
         let mut chord = std::mem::take(&mut self.chord);
-        channel::written(channels, channel, (notes, n), written.into, &mut chord, tone, |index, instrument, chord, remaining| {
+        let onsets = self.onsets.clone();
+        let together = onsets.with(written.pattern as usize, written.id, notes, n);
+        channel::written(channels, channel, (together, n), written.into, &mut chord, tone, |index, instrument, chord, remaining, room| {
             let duration = remaining + written.into;
+            // What the note's other instruments filled the events with leaves none for this one,
+            // but it still plays the note: a piece after a cut carries it on rather than start it.
+            // An arpeggio whose steps land off the keyboard plays the chord too, silently: a cut
+            // carries that silence on rather than start the keys it still holds.
             let mut emit = || {
                 let before = self.events.len();
-                channel::own(instrument, index, &note, chord, remaining, &mut self.events);
-                self.events.len() > before
+                channel::own_within(instrument, index, &note, chord, remaining, &mut self.events, room);
+                self.events.len() > before || before >= room || instrument.settings.arp() != 0
             };
             let Some((clip, onset)) = clip else {
                 emit();
@@ -1651,7 +1728,8 @@ impl Renderer {
                 channel: written.id,
                 instrument: instrument.id,
                 start: n.start,
-                key: (!grouped).then_some(n.key),
+                // An arpeggio's chord, which any of its keys leads, is carried as one.
+                key: (instrument.settings.arp() == 0).then_some(n.key),
                 origin: i64::from(clip.start) - i64::from(clip.offset),
             };
             // Each scheduled note can continue into one matching piece. Keep its note-off bound

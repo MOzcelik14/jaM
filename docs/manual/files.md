@@ -105,11 +105,22 @@ deleted) is packed from the audio held in memory, as a WAV file. Any other file 
 when the package is written is left out, and that includes a SoundFont, even one that still plays:
 its `.sf2` is needed. The export still finishes; the hint bar names what it left out on one line,
 which a long path or several files can cut short. `file.exportZip` run by a script or an agent
-lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a folder beside the zip (named
+lists every file left out in its answer's `warnings`. **File ▸ Open zipped loop package…** unpacks the samples into a new folder beside the zip (named
 after it, ending `_unpacked`) and opens the project unsaved: save it where you want to keep it. **File ▸ Open…** (Ctrl+O) and
 dropping a `.zip` on the window open a package the same way. Like opening a project, each asks
 first when the open project has unsaved changes, and a zip without a project in it is reported
 without closing the open one.
+If that folder is already there, from an earlier open or your own, it is left as it is and the
+samples go to `_unpacked_2`, then `_unpacked_3` and so on. Two samples whose names differ only
+by case (`Kick.wav` and `kick.wav`) are one file name on Windows and macOS, so the second is
+unpacked with a number in front (`2_kick.wav`), and each sampler still plays its own. A numbered
+name that would pass 255 bytes (fewer characters when they are not plain ASCII) is shortened before its extension. Folders whose names differ only by case are one folder, named as it first comes in the package. A package whose samples are in more than 64 folders does not open. A sample whose full path
+would be longer than the system can open (4096 bytes on Linux, 1024 on macOS and FreeBSD) is not unpacked, and
+the open fails. On Linux, macOS and FreeBSD, opening a package with samples also needs leave to
+list the zip's folder, not only to write in it. If the open
+fails after some samples were unpacked, they stay in the new folder, and the message names it:
+the open removes nothing, so it cannot remove a file that something else put there meanwhile.
+Delete the folder when you no longer want it.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,

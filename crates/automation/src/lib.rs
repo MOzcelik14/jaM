@@ -31,19 +31,60 @@ impl Backend for Headless {
 
 /// A connection to a running app's control channel, signed in with its control token. Wire format,
 /// the framework's: one JSON object per line, `{"id": 1, "method": "…", "params": {…}}` →
-/// `{"id": 1, "ok": true, "result": …}`.
-pub struct Bridge(ControlClient);
+/// `{"id": 1, "ok": true, "result": …}`. An app that was closed and started again is connected to
+/// at the next call.
+pub struct Bridge {
+    port: u16,
+    token: String,
+    /// `None` once the connection is lost.
+    client: Option<ControlClient>,
+}
 
 impl Bridge {
     /// Connects to the app's control channel on `port` on this machine and signs in with `token`.
     pub fn connect(port: u16, token: &str) -> Result<Self, ConnectError> {
-        ControlClient::connect(SocketAddr::from(([127, 0, 0, 1], port)), token).map(Bridge)
+        let client = ControlClient::connect(address(port), token)?;
+        Ok(Self { port, token: token.to_owned(), client: Some(client) })
     }
+
+    /// The connection when it can carry a call, else a new one. Nothing has been sent at this point.
+    fn usable_client(&mut self) -> Result<&mut ControlClient, String> {
+        let client = match self.client.take().filter(ControlClient::is_usable) {
+            Some(client) => client,
+            // The app may be gone: another program on its port must not be sent the token.
+            None => ControlClient::connect_challenged(address(self.port), &self.token).map_err(|why| self.not_reconnected(&why))?,
+        };
+        Ok(self.client.insert(client))
+    }
+
+    fn not_reconnected(&self, why: &ConnectError) -> String {
+        let port = self.port;
+        match why {
+            ConnectError::Refused(why) => {
+                format!(
+                    "the app on port {port} refused the sign-in: {why}; check that it is `loopcraft --control {port}` with the control token this server was given"
+                )
+            }
+            _ => format!("cannot reach the app on port {port}: {why}; start it with `loopcraft --control {port}` and the same control token, then try again"),
+        }
+    }
+}
+
+fn address(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
 }
 
 impl Backend for Bridge {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        self.0.call(method, params.clone())
+        let client = self.usable_client()?;
+        let result = client.call(method, params.clone());
+        if client.is_broken() {
+            // Never sent again: the app may have carried it out before the connection was lost.
+            return result.map_err(|why| {
+                format!("the connection to the app failed: {why}; '{method}' may or may not have run, so check with `inspect` before trying again")
+            });
+        }
+        result
     }
 }
 

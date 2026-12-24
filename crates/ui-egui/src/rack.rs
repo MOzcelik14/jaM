@@ -32,7 +32,7 @@ use craft::ui::style::{DataColor, GlyphRole, RuleKind, StyleCx, TypeRole};
 use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
-use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
+use loopcraft_audio::channel::{self, MAX_EVENTS, Played, Tone};
 use loopcraft_engine::{Session, prefs, steps};
 use loopcraft_project::{Channel, ClipSource, Note, Plugin, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::{Value, json};
@@ -257,7 +257,7 @@ pub(crate) fn midi(app: &mut LoopcraftApp, port: &Arc<str>, note: MidiNote) -> b
 const MAX_CHORD: usize = 16;
 
 /// The ids of the channels that play a note at `tick`: the ones with a note written under the
-/// playhead, and the ones a written note reaches as the renderer plays it ([`expand`]: the
+/// playhead, and the ones a written note reaches as the renderer plays it ([`channel::written`]: the
 /// channels layered under its own, the steps of its arpeggio, its echoes). The row lights go by
 /// the notes, not by what is heard, so they show a channel playing however it is mixed.
 /// shortcut: swing and a channel's time offset are left out (a light is at most a fraction of a
@@ -270,20 +270,16 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
     let mut pattern = |index: usize, from: u32, at: f64| {
         for (id, notes) in project.patterns.get(index).into_iter().flat_map(|p| &p.notes) {
             // A channel that is muted (or not the soloed one) plays none of its notes, layers and all.
-            let Some((row, channel)) = channels.iter().enumerate().find(|(i, c)| c.id == *id && project.channel_audible(*i)) else { continue };
+            let Some(row) = channels.iter().enumerate().position(|(i, c)| c.id == *id && project.channel_audible(i)) else { continue };
             let sounds = |n: &&Note| !n.muted && !n.slide;
-            for n in notes.iter().filter(sounds).filter(|n| n.start >= from && f64::from(n.start) <= at) {
-                chord.clear();
-                if channel.settings.arp() != 0 {
-                    // A chord is one arpeggio: its first note plays it, over the keys that start with it.
-                    let mut together = notes.iter().filter(sounds).filter(|m| m.start == n.start);
-                    if together.next().is_some_and(|first| !std::ptr::eq(first, n)) {
-                        continue;
-                    }
-                    // (Which steps light goes by the keys alone: the tones' filters are left out.)
-                    chord.extend(std::iter::once(n).chain(together).take(MAX_CHORD).map(|m| Tone::of(m.key)));
-                    Tone::order(&mut chord);
-                }
+            // A note that started further back than any of the channel's can still play is not expanded.
+            let reach = channel::reach(channels, row, notes.iter().map(|n| n.len).max().unwrap_or(0)) + f64::from(STEP) + 1.0;
+            let near = |n: &&Note| n.start >= from && f64::from(n.start) <= at && f64::from(n.start) + reach > at;
+            // The notes by start (in the order written within one), so each note's chord is the
+            // run it is in rather than a scan of the whole pattern.
+            let mut by_start: Vec<Note> = notes.iter().filter(sounds).filter(near).cloned().collect();
+            by_start.sort_by_key(|n| n.start);
+            for (chord_notes, n) in by_start.chunk_by(|a, b| a.start == b.start).flat_map(|run| run.iter().map(move |n| (run, n))) {
                 let seed = n.start.wrapping_mul(131).wrapping_add(*id);
                 let played = Played {
                     key: n.key,
@@ -298,7 +294,20 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                     porta: false,
                 };
                 events.clear();
-                expand(channels, row, &played, &chord, &mut events);
+                // On each instrument that arpeggiates (by its own setting) a chord is one arpeggio,
+                // which its first note plays. (Which steps light goes by the keys alone: the tones'
+                // filters are left out.)
+                channel::written(
+                    channels,
+                    row,
+                    (chord_notes.iter(), n),
+                    0.0,
+                    &mut chord,
+                    |m| Tone::of(m.key),
+                    |index, instrument, chord, len, room| {
+                        channel::own_within(instrument, index, &played, chord, len, &mut events, room);
+                    },
+                );
                 // A step lights for a whole sixteenth, however short its note.
                 let lit = events.iter().filter(|e| {
                     let start = f64::from(n.start) + e.at;
@@ -1848,6 +1857,12 @@ mod tests {
         s.execute("channel.settings", &json!({"channel": 0, "echoes": 0, "arp": "up", "arp_rate": "2 steps", "arp_gate": 0.25})).unwrap();
         s.execute("note.set", &json!({"channel": 0, "index": 0, "len": 96})).unwrap();
         assert!(sounding(&s, 2.0) == [ids[0]] && sounding(&s, 50.0) == [ids[0]] && sounding(&s, 97.0).is_empty());
+
+        // A layer with Arp off under it holds each key of a chord for that key's own length.
+        s.execute("channel.layer", &json!({"channel": 0, "children": [2]})).unwrap();
+        s.execute("note.set", &json!({"channel": 0, "index": 0, "len": 24})).unwrap();
+        s.execute("note.add", &json!({"channel": 0, "start": 0, "len": 96, "key": 64})).unwrap();
+        assert!(sounding(&s, 48.0).contains(&ids[2]), "the child still holds the longer key");
     }
 
     #[test]
