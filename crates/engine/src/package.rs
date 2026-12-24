@@ -864,7 +864,8 @@ mod tests {
             let heard = s.sample(&sample).unwrap().channels.clone();
             assert_eq!(heard, loopcraft_audiofile::decode(wav, Some("wav")).unwrap().channels);
             std::fs::remove_dir_all(dir.join("song_unpacked")).unwrap();
-            (sample, s.sample_revision(&sample))
+            let revision = s.sample_revision(&sample);
+            (sample, revision)
         };
         let (first, before) = open(220.0);
         let (again, after) = open(330.0);
