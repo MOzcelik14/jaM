@@ -1894,6 +1894,8 @@ impl LoopcraftApp {
 
     /// Opens the take now, not on the next frame, when playback started in this frame's input.
     fn open_take(&mut self) {
+        // Armed earlier in this frame (the Record shortcut), the take is this frame's too.
+        self.recording |= self.session.live.armed;
         if self.recording && !self.rolling() {
             let (playing, at, lead) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.leading()));
             if playing && lead == LeadIn::None {
@@ -4704,6 +4706,34 @@ mod tests {
         assert!(!app.session.project.automation.is_empty(), "the take wrote the wheel");
         assert!(base > 300.0 && (bent / base - 2.0).abs() < 0.1, "{base} {bent}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_moved_in_the_frame_record_is_armed_and_the_song_starts_is_in_the_take() {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (app, _) = app("arm-key-wheel");
+        let mut app = app.with_midi_input(Box::new(Queued(queued.clone())));
+        app.exec("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        app.exec("playlist.setClip", json!({"clip": 0, "len": 8 * app.session.project.bar_ticks()}));
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.exec("options.recordAutomation", json!({"on": true}));
+        advance(&mut app, 0);
+        let before = app.session.project.clone();
+        // Record armed and Play (as their shortcuts run them) and the wheel, all before a frame has seen them.
+        app.exec("transport.record", json!({"on": true}));
+        app.exec("transport.play", json!({}));
+        queued.borrow_mut().push(vec![0xE0, 0x7F, 0x7F]);
+        app.midi_input();
+        advance(&mut app, 12000);
+        queued.borrow_mut().extend([vec![0x90, 60, 100], vec![0xE0, 0, 0x40]]);
+        app.midi_input();
+        advance(&mut app, 12000);
+        queued.borrow_mut().push(vec![0x80, 60, 0]);
+        app.midi_input();
+        advance(&mut app, 0);
+        assert!(!app.session.project.automation.is_empty() && !notes(&app).is_empty(), "the take wrote the wheel and the note");
+        app.exec("edit.undo", json!({}));
+        assert_eq!(app.session.project, before, "one undo takes the wheel back with the take");
     }
 
     #[test]
