@@ -526,12 +526,22 @@ impl RecordingMove {
         &self.moves[..self.len]
     }
 
-    fn push(&mut self, next: Move) {
+    fn push(&mut self, mut next: Move) {
+        if self.len == MAX_MOVES {
+            // Full: two seeks in a row are one seek, which makes room; a wrap is never lost.
+            if let Some(i) = (0..MAX_MOVES - 1).find(|&i| !self.moves[i].wrapped && !self.moves[i + 1].wrapped) {
+                self.moves[i].to = self.moves[i + 1].to;
+                self.moves.copy_within(i + 2.., i + 1);
+                self.len -= 1;
+            } else if let Some(last) = self.moves.last() {
+                // (Wraps and seeks in turn, past what is kept: the last two are one, a wrap if either was.)
+                next = Move { from: last.from, to: next.to, wrapped: last.wrapped || next.wrapped };
+                self.len -= 1;
+            }
+        }
         if let Some(free) = self.moves.get_mut(self.len) {
             *free = next;
             self.len += 1;
-        } else if let Some(last) = self.moves.last_mut() {
-            (last.to, last.wrapped) = (next.to, last.wrapped && next.wrapped);
         }
     }
 }

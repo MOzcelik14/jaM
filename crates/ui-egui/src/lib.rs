@@ -4297,6 +4297,23 @@ mod tests {
     }
 
     #[test]
+    fn a_wrap_after_more_seeks_than_are_kept_still_closes_a_take_with_loop_record_off() {
+        let (mut app, _dir) = app("pattern-seeks-wrap");
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 50 * 250);
+        // Eight seeks, then round the pattern's end, all before the app's next frame.
+        for tick in [100, 200, 100, 200, 100, 200, 100, 376] {
+            app.exec("transport.seek", json!({"tick": tick}));
+        }
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 12 * 250]));
+        advance(&mut app, 0);
+        assert!(!app.session.live.recording_pass(), "the wrap closed the take");
+    }
+
+    #[test]
     fn a_wrap_a_seek_and_another_wrap_the_app_has_not_seen_each_count() {
         // Round from the takes start to tick 1, on to 200, round again to 6, all before the apps
         // next frame. With Blend off and Loop record on, the lap played from 200 replaces the note
