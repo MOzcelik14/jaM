@@ -114,14 +114,13 @@ If that folder is already there, from an earlier open or your own, it is left as
 samples go to `_unpacked_2`, then `_unpacked_3` and so on. Two samples whose names differ only
 by case (`Kick.wav` and `kick.wav`) are one file name on Windows and macOS, so the second is
 unpacked with a number in front (`2_kick.wav`), and each sampler still plays its own. A numbered
-name that would pass 255 bytes (fewer characters when they are not plain ASCII) is shortened before its extension. A package whose samples are in more than 256 folders does not open. A sample whose full path
+name that would pass 255 bytes (fewer characters when they are not plain ASCII) is shortened before its extension. Folders whose names differ only by case are one folder, named as it first comes in the package. A package whose samples are in more than 64 folders does not open. A sample whose full path
 would be longer than the system can open (4096 bytes on Linux, 1024 on macOS and FreeBSD) is not unpacked, and
 the open fails. On Linux, macOS and FreeBSD, opening a package with samples also needs leave to
 list the zip's folder, not only to write in it. If the open
-fails after some samples were unpacked, it takes them and its folder away again, as a last tidy-up
-rather than a guarantee: it removes only names it still finds as what it made, and leaves a folder
-that is not empty, but a file swapped in at that very moment may be removed in its place. What was
-left is named in the message, with why.
+fails after some samples were unpacked, they stay in the new folder, and the message names it:
+the open removes nothing, so it cannot remove a file that something else put there meanwhile.
+Delete the folder when you no longer want it.
 
 The size limit for opening and exporting a package is 256 MiB, including ZIP headers. Export
 stores every entry without compression. If you repack the ZIP, choose **Store** for every entry,

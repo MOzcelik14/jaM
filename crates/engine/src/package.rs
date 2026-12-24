@@ -542,9 +542,12 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
     });
     let written = written.and_then(|()| unpack.as_ref().map_or(Ok(()), |into| into.check().map_err(|e| io(&e))));
     if let Err(e) = written {
-        // Take back what this open made, so a failed open leaves nothing behind.
-        let left = unpack.map(Unpack::take_back).unwrap_or_default();
-        return Err(if left.is_empty() { e } else { Error::Io(format!("{e}; and not all it unpacked could be taken back: {}", left.join("; "))) });
+        // Nothing is removed: what is in the new folder is this open's or was put there since, and
+        // only the user can tell which.
+        return Err(match &unpack {
+            Some(into) => Error::Io(format!("{e}; what it unpacked is left in {}", into.folder().display())),
+            None => e,
+        });
     }
     // Only a folder this open made: with no sample to unpack it makes none.
     let folder = unpack.as_ref().map(|into| into.folder().to_string_lossy().into_owned());
@@ -859,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_that_fails_after_writing_a_sample_takes_back_what_it_unpacked() {
+    fn an_open_that_fails_after_writing_a_sample_leaves_it_and_names_its_folder() {
         let dir = temp("unpack-partial");
         let path = dir.join("song.zip");
         // A valid package whose second sample can't be written: no file system takes a name that long.
@@ -869,16 +872,16 @@ mod tests {
         run(&mut s, "channel.step", json!({"step": 3}));
         let before = s.project.clone();
         let error = s.execute("file.openZip", &json!({"path": path})).unwrap_err().to_string();
-        assert!(error.contains(&format!("cannot unpack {long}")) && !error.contains("taken back"), "{error}");
+        let folder = dir.join("song_unpacked");
+        assert!(error.contains(&format!("cannot unpack {long}")) && error.ends_with(&format!("what it unpacked is left in {}", folder.display())), "{error}");
         assert!(*s.project == *before);
-        // The first sample and the folder it went into are gone again.
-        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["song.zip"]);
+        // The first sample stays where it was unpacked.
+        assert_eq!(std::fs::read(folder.join("samples/a.wav")).unwrap(), b"first");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A sample whose whole path the system could not open again is not unpacked: the open fails,
-    /// takes back what it made and keeps the open project.
+    /// A sample whose whole path the system could not open again is not unpacked: the open fails
+    /// and keeps the open project.
     #[cfg(unix)]
     #[test]
     fn a_sample_too_deep_to_load_again_fails_the_open_and_keeps_the_project() {
@@ -890,10 +893,8 @@ mod tests {
         run(&mut s, "channel.step", json!({"step": 3}));
         let before = s.project.clone();
         let error = s.execute("file.openZip", &json!({"path": path})).unwrap_err().to_string();
-        assert!(error.contains("longer than"), "{error}");
+        assert!(error.contains("longer than") && error.contains("what it unpacked is left in"), "{error}");
         assert!(*s.project == *before);
-        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["song.zip"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
