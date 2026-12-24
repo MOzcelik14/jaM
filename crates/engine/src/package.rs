@@ -864,10 +864,12 @@ mod tests {
             let sample = s.project.channels[i].plugin.sample.clone();
             let heard = s.sample(&sample).unwrap().channels.clone();
             assert_eq!(heard, loopcraft_audiofile::decode(wav, Some("wav")).unwrap().channels);
-            // An edit left in the audio editor was made to the old bytes, so the open drops it.
-            assert!(s.editing.work.is_none() && s.view.audio_editor.edits.is_empty(), "no edit of the old bytes is left");
+            // An edit or gain envelope left in the audio editor was made to the old bytes, so the open drops it.
+            let editor = &s.view.audio_editor;
+            assert!(s.editing.work.is_none() && editor.edits.is_empty() && editor.envelope.is_empty(), "no edit of the old bytes is left");
             run(&mut s, "audio.edit", json!({"channel": i}));
             run(&mut s, "audio.op", json!({"op": "reverse"}));
+            run(&mut s, "audio.envelope", json!({"points": [[0, -60]]}));
             std::fs::remove_dir_all(dir.join("song_unpacked")).unwrap();
             let revision = s.sample_revision(&sample);
             (sample, revision)

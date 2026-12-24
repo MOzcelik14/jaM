@@ -458,10 +458,17 @@ pub(crate) fn check(s: &mut Session) {
     }
 }
 
-/// Drops the edits of a sample whose file is in `paths`: they were made to audio the file no
-/// longer holds (a package unpacked again where one was), and [`check`] sees the same path.
+/// Drops the edits and the gain envelope of a sample whose file is in `paths`: they were made to
+/// audio the file no longer holds (a package unpacked again where one was), and [`check`] sees the
+/// same path. The envelope is the editor's own, so it goes by the file the editor is open on.
 pub(crate) fn forget_files(s: &mut Session, paths: &[String]) {
-    if s.editing.work.as_ref().is_some_and(|w| paths.contains(&w.file)) {
+    let rewritten = |file: &str| paths.iter().any(|path| path == file);
+    let editor = &s.view.audio_editor;
+    let shown = s.project.channels.iter().find(|c| Some(c.id) == editor.channel).and_then(|c| file_of(&c.plugin, editor.pad));
+    if shown.is_some_and(rewritten) {
+        s.view.audio_editor.envelope.clear();
+    }
+    if s.editing.work.as_ref().is_some_and(|w| rewritten(&w.file)) {
         s.editing.work = None;
         mirror(s);
     }
