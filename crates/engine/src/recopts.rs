@@ -382,6 +382,11 @@ impl Live {
         self.pass.as_ref().is_some_and(|pass| pass.pattern.is_some())
     }
 
+    /// The pattern the open take records into, which stays put when another is selected.
+    pub fn recording_pattern(&self) -> Option<usize> {
+        self.pass.as_ref().and_then(|pass| pass.pattern)
+    }
+
     pub(crate) fn follow_patterns(&mut self, now: &impl Fn(usize) -> Option<usize>) {
         if let Some(pass) = &mut self.pass {
             pass.pattern = pass.pattern.and_then(now);

@@ -66,6 +66,9 @@ pub(crate) struct Desk {
     project: Weak<loopcraft_project::Project>,
     revision: u64,
     generation: u64,
+    controls: ControlSource,
+    #[cfg(test)]
+    rack_runs: usize,
     #[cfg(test)]
     mixer_runs: usize,
     workspace: Arc<Workspace<Panel>>,
@@ -100,7 +103,56 @@ pub(crate) struct Desk {
     frames: Vec<(Panel, Rect)>,
 }
 
+/// The rack and mixer do not display clip positions. The last project they were shown, and
+/// the one a verified clip move left, tell a move that changed nothing they show from a
+/// replacement or an intervening edit, which moves `Desk::generation`.
+#[derive(Default)]
+struct ControlSource {
+    project: Weak<loopcraft_project::Project>,
+    revision: u64,
+    /// How many steps could be redone then: an undo is a change that adds one.
+    redo: usize,
+}
+
+impl ControlSource {
+    fn matches(&self, project: &Arc<loopcraft_project::Project>, revision: u64) -> bool {
+        self.revision == revision && self.project.ptr_eq(&Arc::downgrade(project))
+    }
+}
+
 impl Desk {
+    /// Follows the session's project. Taking an edit back moves `generation` unless a panel's own
+    /// revision announces it, so that both panels run again, as a clip move's undo changes
+    /// nothing they would show by themselves.
+    fn observe_controls(&mut self, session: &loopcraft_engine::Session) {
+        if !self.controls.matches(&session.project, session.revision) {
+            let redo = session.history().1.len();
+            if redo > self.controls.redo && session.rack_revision != session.revision && session.mixer_revision != session.revision {
+                self.generation = self.generation.wrapping_add(1);
+            }
+            self.controls = ControlSource { project: Arc::downgrade(&session.project), revision: session.revision, redo };
+        }
+    }
+
+    /// Only the local move command can advance the panels' source without
+    /// advancing their generation. A replacement, undo or intervening edit
+    /// breaks the chain even if the new project has the same revision.
+    pub(super) fn moved_clips(&mut self, before: &Arc<loopcraft_project::Project>, revision: u64, session: &loopcraft_engine::Session) {
+        let after = &session.project;
+        if self.controls.matches(before, revision)
+            && revision.checked_add(1) == Some(session.revision)
+            // Command finalization can also prune notes and assign plug-in identities.
+            && before.channels == after.channels
+            && before.patterns == after.patterns
+            && before.mixer == after.mixer
+            && loopcraft_project::same_effects(before, after)
+        {
+            self.controls = ControlSource { project: Arc::downgrade(after), revision: session.revision, redo: session.history().1.len() };
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     /// Distinguish two songs with the same session revision when replaying part of a panel.
     pub(super) fn project_generation(&self) -> u64 {
         self.generation
@@ -1023,6 +1075,7 @@ impl<'a> PanelInputs<'a> {
         // A knob drag changes the project on each move. Show its new values, but let the
         // controls keep their measurements. A real size change still triggers a sizing pass.
         let session = &app.session;
+        app.desk.observe_controls(session);
         let mut state = DefaultHasher::new();
         (session.channel, loopcraft_engine::prefs::revision()).hash(&mut state);
         let (version, lights) = if panel == Panel::Rack {
@@ -1088,6 +1141,10 @@ impl Bodies<'_> {
                 let layout = inputs.layout;
                 let show: fn(&mut PanelInputs<'_>, &mut Ui) = if *panel == Panel::Rack {
                     |inputs, ui| {
+                        #[cfg(test)]
+                        if !ui.is_sizing_pass() {
+                            inputs.app.desk.rack_runs += 1;
+                        }
                         let model = inputs.model();
                         shown_apart(ui, &mut |ui| rack::show(inputs.app, ui, model, &inputs.lights))
                     }
@@ -1282,6 +1339,77 @@ fn an_edit_runs_only_the_row_or_strip_it_changes() {
     // The rows' notes are drawn over the pattern's length, past the buttons a row has too.
     ran("pattern.length", serde_json::json!({"pattern": 0, "bars": 8}));
     assert!(ran("pattern.length", serde_json::json!({"pattern": 0, "bars": 16}))[0] > 1);
+}
+
+#[test]
+fn a_live_clip_drag_replays_the_rack_and_mixer_but_release_and_undo_still_reach_them() {
+    use crate::rig::Rig;
+    use serde_json::json;
+
+    let mut session = loopcraft_engine::Session::default();
+    session.view.browser = false;
+    session.execute("playlist.addClip", &json!({"track":0,"start":384,"len":384})).unwrap();
+    let mut rig = Rig::with(session, 1.0 / 60.0);
+    rig.frames(10);
+    let runs = |rig: &Rig| (rig.app().desk.rack_runs, rig.app().desk.mixer_runs);
+    let before = rig.app().session.project.clips.clone();
+    let from = rig.rect("playlist.clip.0").center();
+    rig.send("ui.pointer_down", json!({"x":from.x,"y":from.y}));
+    let step = from.x + 96.0 * rig.app().playlist.px_per_tick();
+    rig.send("ui.move", json!({"x":step,"y":from.y}));
+    let first = rig.app().session.project.clips[0].start;
+    assert!(first > before[0].start);
+    let held = runs(&rig);
+    assert!(held.0 > 0 && held.1 > 0);
+    let x = step + 96.0 * rig.app().playlist.px_per_tick();
+    let y = rig.rect("playlist.track1.name").center().y;
+    rig.send("ui.move", json!({"x":x,"y":y}));
+    let moved = &rig.app().session.project.clips[0];
+    assert!(moved.start > first && moved.track == 1);
+    assert!(rig.rect("playlist.clip.0").contains(egui::pos2(x, y)));
+    assert_eq!(runs(&rig), held, "clip motion alone leaves the side panels settled");
+    rig.send("ui.pointer_up", json!({"x":x,"y":y}));
+    assert!(runs(&rig).1 > held.1, "release still runs the mixer");
+    let released = runs(&rig);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.clips, before);
+    assert!(runs(&rig).0 > released.0 && runs(&rig).1 > released.1, "undo invalidates both panels");
+}
+
+#[test]
+fn a_clip_move_cannot_hide_an_intervening_edit_or_a_replacement_at_the_same_revision() {
+    use serde_json::json;
+
+    let mut session = loopcraft_engine::Session::default();
+    session.execute("playlist.addClip", &json!({"track":0,"start":384,"len":384})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    rig.frames(10);
+    let move_clip = |app: &mut LoopcraftApp| {
+        app.clip_command("playlist.moveClips", json!({"clips":[0],"dstart":96,"dtrack":0,"drag":"clip motion"})).unwrap();
+    };
+    let levels = |rig: &crate::rig::Rig| {
+        let tree = rig.tree();
+        ["rack.0.volume", "mixer.1.volume"].map(|key| tree.find_key(key).into_iter().find_map(|node| tree.numeric_of(node)?.value).expect("the visible level"))
+    };
+    let initial = levels(&rig);
+    move_clip(rig.h.state_mut());
+    rig.frames(3);
+    assert_eq!(levels(&rig), initial);
+    // Replace the project just before another drag step, without changing its revision.
+    let project = Arc::make_mut(&mut rig.h.state_mut().session.project);
+    project.channels[0].volume = 0.15;
+    project.mixer[1].volume = 0.2;
+    move_clip(rig.h.state_mut());
+    rig.frames(3);
+    let replaced = levels(&rig);
+    assert!(replaced[0] < initial[0] && replaced[1] < initial[1]);
+    // An ordinary edit between two moves in the same pass must reach the strips too.
+    let app = rig.h.state_mut();
+    move_clip(app);
+    app.exec("mixer.set", json!({"insert":1,"volume":0.7})).unwrap();
+    move_clip(app);
+    rig.frames(3);
+    assert!(levels(&rig)[1] > replaced[1]);
 }
 
 #[test]

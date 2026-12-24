@@ -35,6 +35,12 @@ Every connection signs in with the control token. Without `--control-token-file`
 `--control-token`, or `LOOPCRAFT_CONTROL_TOKEN` / `LOOPCRAFT_CONTROL_TOKEN_FILE`) the app generates
 one and prints it to stderr; the bridge needs the same token.
 
+The app closes a connection that has been quiet for 30 seconds, and the bridge opens a new one at the
+next call. So you can also close the app and start it again under a running bridge, with the same port
+and token. Until then calls fail and say how to start it. A call cut off by a lost connection is not
+sent again, as the app may have carried it out: check with `inspect`, which after a restart also shows
+what is open now.
+
 The bridge adds the UI tools: `ui_widgets`, `ui_click`, `ui_drag`, `ui_scroll`, `ui_key`, `ui_text`
 and `ui_screenshot`. (`ui_widgets` marks a painted control that shows nothing in the hint bar with
 `"hint": false`.) The repository's `.mcp.json` registers both servers for Claude Code.

@@ -735,6 +735,79 @@ fn select_and_ctrl_drag_box_clips_on_multiple_rows_without_placing_or_erasing() 
 }
 
 #[test]
+fn a_held_clip_follows_each_track_before_release_and_undo_restores_it() {
+    for tool in [Tool::Draw, Tool::Select] {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.arrange.tool = tool;
+        session.execute("playlist.addClip", &json!({"track":0,"start":384,"len":384})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let before = rig.app().session.project.clips.clone();
+        let from = rig.rect("playlist.clip.0").center();
+        rig.send("ui.pointer_down", json!({"x":from.x,"y":from.y}));
+        // With no horizontal movement these all share the same snapped time.
+        for track in [1, 3, 2] {
+            let y = rig.rect(&format!("playlist.track{track}.name")).center().y;
+            rig.send("ui.move", json!({"x":from.x,"y":y}));
+            let clip = &rig.app().session.project.clips[0];
+            assert_eq!((clip.track, clip.start), (track, before[0].start), "{tool:?} held");
+            assert!(rig.rect("playlist.clip.0").y_range().contains(y));
+        }
+        let end = rig.rect("playlist.clip.0").center();
+        rig.send("ui.pointer_up", json!({"x":end.x,"y":end.y}));
+        assert_eq!(rig.app().session.project.clips[0].track, 2);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+    }
+}
+
+#[test]
+fn a_group_drag_respects_the_first_track_on_reversal_and_the_last_row_on_release() {
+    let mut session = Session::default();
+    session.view.browser = false;
+    session.view.arrange.tool = Tool::Select;
+    for track in [1, 3] {
+        session.execute("playlist.addClip", &json!({"track":track,"start":384,"len":384})).unwrap();
+    }
+    session.execute("playlist.group", &json!({"clips":[0,1]})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    let before = rig.app().session.project.clips.clone();
+    let from = rig.rect("playlist.clip.1").center();
+    rig.send("ui.pointer_down", json!({"x":from.x,"y":from.y}));
+    // The upper clip stops the lower one at track 2. It stays there until
+    // the pointer catches up, even when the final motion arrives with button-up.
+    for (event, track, expected) in [("ui.move", 0, (0, 2)), ("ui.move", 2, (0, 2)), ("ui.move", 4, (2, 4)), ("ui.pointer_up", 5, (3, 5))] {
+        let y = rig.rect(&format!("playlist.track{track}.name")).center().y;
+        rig.send(event, json!({"x":from.x,"y":y}));
+        let clips = &rig.app().session.project.clips;
+        assert_eq!((clips[0].track, clips[1].track), expected, "{event} on track {track}");
+    }
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.clips, before);
+}
+
+#[test]
+fn escape_cancels_a_live_track_move_without_an_undo_step() {
+    let mut session = Session::default();
+    session.view.browser = false;
+    session.execute("playlist.addClip", &json!({"track":0,"start":384,"len":384})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    let before = rig.app().session.project.clips.clone();
+    let history = rig.app().session.history();
+    let from = rig.rect("playlist.clip.0").center();
+    let y = rig.rect("playlist.track2.name").center().y;
+    let x = from.x + rig.app().playlist.px_per_tick() * 96.0;
+    rig.send("ui.pointer_down", json!({"x":from.x,"y":from.y}));
+    rig.send("ui.move", json!({"x":x,"y":y}));
+    assert_eq!(rig.app().session.project.clips[0].track, 2);
+    rig.key("Escape");
+    assert_eq!(rig.app().session.project.clips, before);
+    rig.send("ui.pointer_up", json!({"x":x,"y":y}));
+    assert_eq!(rig.app().session.project.clips, before);
+    assert_eq!(rig.app().session.history(), history);
+}
+
+#[test]
 fn a_clip_drag_can_change_tracks_and_time_in_one_step() {
     let mut session = Session::default();
     session.view.browser = false;
