@@ -280,13 +280,17 @@ pub fn written<'a>(
                     return;
                 }
                 remaining = remaining.max(left(m));
-                // Full, the keys written more than once are merged first: a repeated key keeps no
-                // other from the chord.
-                if chord.len() == crate::MAX_CHORD {
-                    Tone::order(chord);
-                }
-                if chord.len() < crate::MAX_CHORD {
-                    chord.push(Tone { held: left(m), ..tone(m) });
+                // A key written more than once is one tone, held as long as the longest, with the
+                // filter shifts [`Tone::order`] keeps: it takes no room from another key.
+                let next = Tone { held: left(m), ..tone(m) };
+                if let Some(same) = chord.iter_mut().find(|t| t.key == next.key) {
+                    let held = same.held.max(next.held);
+                    if next.cutoff.total_cmp(&same.cutoff).then(next.resonance.total_cmp(&same.resonance)).is_lt() {
+                        *same = next;
+                    }
+                    same.held = held;
+                } else if chord.len() < crate::MAX_CHORD {
+                    chord.push(next);
                 }
             }
             if !led {

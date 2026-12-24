@@ -215,6 +215,30 @@ fn a_key_written_many_times_over_leaves_room_in_the_chord_for_the_others() {
 }
 
 #[test]
+fn a_key_written_again_in_a_full_chord_keeps_the_longer_hold() {
+    // Sixteen keys a step long, and the first of them again, held eight times as long: the
+    // arpeggio lasts as long as that longer one.
+    let channels = [channel(&[("arp", 1.0)])];
+    let mut notes: Vec<Note> = (60..76).map(|key| at(0, 1, key)).collect();
+    notes.push(at(0, 8, 60));
+    let mut chord = Vec::with_capacity(16);
+    let mut held = Vec::new();
+    channel::written(
+        &channels,
+        0,
+        (notes.iter(), &notes[0]),
+        0.0,
+        &mut chord,
+        |m| Tone::of(m.key),
+        |_, _, chord, _, _| {
+            held = chord.iter().map(|t| (t.key, t.held)).collect();
+        },
+    );
+    assert_eq!(held.len(), 16);
+    assert!(held.iter().any(|&(key, h)| key == 60 && h >= f64::from(8 * STEP) - 1.0), "{held:?}");
+}
+
+#[test]
 fn echoes_pitched_past_the_last_key_keep_no_room_from_the_other_layers() {
     // Eight layers after the first with as many echoes as there are, each an octave pair higher:
     // of the 17 a strike could be, only the note and two echoes land on a key (60, 84, 108; 64,
