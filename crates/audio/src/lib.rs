@@ -510,6 +510,20 @@ pub struct Move {
     pub from: f64,
     pub to: f64,
     pub wrapped: bool,
+    /// Only past a full list ([`MAX_MOVES`]), on a wrap: playback went on from where the wrap
+    /// landed, left at the first tick and was sought to the second, where it goes on. What lies
+    /// between the two was skipped (or is no longer known to have been played).
+    pub then: Option<(f64, f64)>,
+    /// Made in song mode (the renderer's, which follows a mode switch's seek): a take keeps only
+    /// the moves of its own mode.
+    pub song: bool,
+}
+
+impl Move {
+    /// Where playback goes on after this move.
+    pub fn lands(&self) -> f64 {
+        self.then.map_or(self.to, |(_, to)| to)
+    }
 }
 
 /// The discontinuities in armed playback since the last look, in the order they happened: a
@@ -528,21 +542,37 @@ impl RecordingMove {
 
     fn push(&mut self, mut next: Move) {
         if self.len == MAX_MOVES {
-            // Full: two seeks in a row are one seek, which makes room; a wrap is never lost.
-            if let Some(i) = (0..MAX_MOVES - 1).find(|&i| !self.moves[i].wrapped && !self.moves[i + 1].wrapped) {
-                self.moves[i].to = self.moves[i + 1].to;
-                self.moves.copy_within(i + 2.., i + 1);
-                self.len -= 1;
-            } else if let Some(last) = self.moves.last() {
-                // (Wraps and seeks in turn, past what is kept: the last two are one, a wrap if either was.)
-                next = Move { from: last.from, to: next.to, wrapped: last.wrapped || next.wrapped };
-                self.len -= 1;
+            // Full: two moves in a row of one mode are one, which makes room. Two seeks first;
+            // failing that, the last kept and this one; failing that, the latest pair of one mode.
+            let moves = &self.moves;
+            let one_mode = |a: &Move, b: &Move| a.song == b.song;
+            let pair = (0..MAX_MOVES - 1).find(|&i| !moves[i].wrapped && !moves[i + 1].wrapped && one_mode(&moves[i], &moves[i + 1])).or_else(|| {
+                (!one_mode(&moves[MAX_MOVES - 1], &next)).then(|| (0..MAX_MOVES - 1).rev().find(|&i| one_mode(&moves[i], &moves[i + 1]))).flatten()
+            });
+            match pair {
+                Some(i) => {
+                    self.moves[i] = fold(self.moves[i], self.moves[i + 1]);
+                    self.moves.copy_within(i + 2.., i + 1);
+                }
+                None => next = fold(self.moves[MAX_MOVES - 1], next),
             }
+            self.len -= 1;
         }
         if let Some(free) = self.moves.get_mut(self.len) {
             *free = next;
             self.len += 1;
         }
+    }
+}
+
+/// Two moves in a row as one. A wrap stays a wrap, and what came after it is a seek from where
+/// playback was first seen to leave the lap it reached, so nothing skipped counts as played.
+fn fold(first: Move, then: Move) -> Move {
+    if first.wrapped {
+        let left = first.then.map_or(then.from, |(left, _)| left);
+        Move { then: Some((left, then.lands())), ..first }
+    } else {
+        Move { from: first.from, ..then }
     }
 }
 
@@ -1410,7 +1440,7 @@ impl Renderer {
             self.recording_start = Some(to);
         } else if self.playing && self.recording && from != to {
             // Each in its turn: what was played between two of them belongs to the take.
-            self.recording_move.get_or_insert_default().push(Move { from, to, wrapped });
+            self.recording_move.get_or_insert_default().push(Move { from, to, wrapped, then: None, song: self.mode == PlayMode::Song });
         }
         self.pos = to;
     }

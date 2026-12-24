@@ -1683,27 +1683,40 @@ impl LoopcraftApp {
         // The take that ends keeps its own mode (`record_note`) until it has ended.
         let (was, last) = self.pass;
         let mut movement = self.recording_move.take();
+        // The moves made after a mode switch, in the new mode: the next pass's.
+        let mut after = Vec::new();
         if was.is_some() && was != on {
             let moved = movement.take();
             let end = if on.is_some() {
                 // Switching modes seeks to the other timeline. Only the departure belongs to this
                 // pass, after a seek or a wrap the renderer made in it first: what waits for the
                 // next lap lands on the lap it reached.
-                match moved.as_ref().map(loopcraft_audio::RecordingMove::moves) {
+                let all = moved.as_ref().map_or(&[][..], loopcraft_audio::RecordingMove::moves);
+                let (own, later) = all.split_at(all.iter().position(|m| Some(m.song) != was).unwrap_or(all.len()));
+                after = later.to_vec();
+                match own {
                     // The switch is the last seek: what came before it is this pass's.
-                    Some([before @ .., switch]) if !switch.wrapped => {
+                    [before @ .., switch] if !switch.wrapped => {
                         for m in before {
-                            self.record_landing(m.from, m.to, m.wrapped);
+                            self.record_moved(m, m.to);
                         }
                         switch.from
                     }
-                    Some(all @ [.., went]) => {
-                        for m in all {
-                            self.record_landing(m.from, m.to, m.wrapped);
+                    // The switch is the seek folded into the last wrap of a full list.
+                    [before @ .., last] if let Some((left, _)) = last.then => {
+                        for m in before {
+                            self.record_moved(m, m.to);
                         }
-                        went.to
+                        self.record_landing(last.from, last.to, true);
+                        left
                     }
-                    _ => last,
+                    own @ [.., went] => {
+                        for m in own {
+                            self.record_moved(m, m.to);
+                        }
+                        went.lands()
+                    }
+                    [] => last,
                 }
             } else {
                 // A wrap or seek the renderer made before the stop still counts.
@@ -1730,7 +1743,7 @@ impl LoopcraftApp {
                 match movement.take() {
                     Some(moved) => {
                         for m in moved.moves() {
-                            self.record_landing(m.from, if m.wrapped { 0.0 } else { m.to }, m.wrapped);
+                            self.record_moved(m, if m.wrapped { 0.0 } else { m.to });
                         }
                     }
                     // A wrap the renderer made unseen by it (not recording yet): the lap's end.
@@ -1743,6 +1756,9 @@ impl LoopcraftApp {
             }
             _ => {}
         }
+        for m in &after {
+            self.record_moved(m, if on == Some(false) && m.wrapped { 0.0 } else { m.to });
+        }
         if on == Some(true)
             && let Some(m) = movement
         {
@@ -1753,7 +1769,16 @@ impl LoopcraftApp {
     /// The moves of the renderer's playhead, in the order it made them.
     fn record_move(&mut self, moved: loopcraft_audio::RecordingMove) {
         for m in moved.moves() {
-            self.record_landing(m.from, m.to, m.wrapped);
+            self.record_moved(m, m.to);
+        }
+    }
+
+    /// One move of the renderer's playhead, landing at `arrival`, then the seek a full list
+    /// folded into it ([`loopcraft_audio::Move::then`]).
+    fn record_moved(&mut self, m: &loopcraft_audio::Move, arrival: f64) {
+        self.record_landing(m.from, arrival, m.wrapped);
+        if let Some((left, landed)) = m.then {
+            self.record_landing(left, landed, false);
         }
     }
 
@@ -4356,6 +4381,51 @@ mod tests {
         app.exec("transport.stop", json!({}));
         advance(&mut app, 0);
         assert!(notes(&app).iter().any(|n| (n.0, n.1) == (48, 70)), "the skipped note was deleted: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_seek_folded_into_a_wrap_in_a_full_list_of_moves_leaves_what_it_skipped_with_blend_off() {
+        let (mut app, _dir) = app("pattern-full-skip");
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": 96, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("options.loopRecord", json!({"on": true}));
+        app.exec("transport.seek", json!({"tick": 370}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 2 * 250);
+        // Seek to the bar's end and play one tick round it, four times, then seek to 200, all
+        // before the app's next frame: nine moves, one more than are kept, the last a seek.
+        for _ in 0..4 {
+            app.exec("transport.seek", json!({"tick": 384}));
+            app.session.with_renderer(|r| r.render(&mut [0.0; 2 * 250]));
+        }
+        app.exec("transport.seek", json!({"tick": 200}));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert!(notes(&app).iter().any(|n| (n.0, n.1) == (96, 70)), "the skipped note was deleted: {:?}", notes(&app));
+    }
+
+    #[test]
+    fn a_song_wrap_after_the_switch_from_a_pattern_take_leaves_its_notes_with_blend_off() {
+        let (mut app, _dir) = app("pattern-switch-song-wrap");
+        app.exec("note.add", json!({"channel": 0, "pattern": 0, "start": 48, "key": 70}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("options.loopRecord", json!({"on": true}));
+        app.exec("transport.loop", json!({"start": 0, "end": 96}));
+        app.exec("transport.seek", json!({"tick": 300}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        advance(&mut app, 10 * 250);
+        // Song mode, and its loop goes round before the app's next frame.
+        app.exec("transport.mode", json!({"mode": "song"}));
+        app.session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 120 * 250]));
+        advance(&mut app, 0);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        assert!(notes(&app).iter().any(|n| (n.0, n.1) == (48, 70)), "the pattern's note was deleted: {:?}", notes(&app));
     }
 
     #[test]
