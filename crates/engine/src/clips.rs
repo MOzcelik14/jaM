@@ -120,9 +120,7 @@ impl Session {
         let looped = p.get(sampler::LOOP) as usize > 0 && f64::from(b - a) * frames >= 2.0;
         let (lo, end) = (f64::from(lo) * frames, f64::from(if looped { b } else { hi }) * frames);
         let reading = Stretched::reading(&self.project, clip, ch, buf);
-        // The song's seconds at `tick`, and a tick's of them there: the renderer counts a clip's offset at the tempo where it starts.
-        let secs = |tick: Tick| loopcraft_audio::song_secs(&self.project, f64::from(tick));
-        let per_tick = |tick: Tick| (secs(tick.saturating_add(1)) - secs(tick)).max(1e-12);
+        let (secs, per_tick) = (|tick| self.song_secs(tick), |tick| self.tick_secs(tick));
         let delay = if clip.audio.marker_slice.is_some_and(|part| part.before > 0) { 0.0 } else { f64::from(p.get(sampler::ENV_DELAY)) };
         let began = secs(clip.start) + delay;
         let sought = lo + f64::from(clip.offset) * reading.seek_per_tick(per_tick(clip.start));
@@ -171,6 +169,34 @@ impl Session {
         cuts.sort_unstable();
         cuts.dedup_by_key(|cut| cut.0);
         cuts
+    }
+
+    /// The song's seconds at `tick`.
+    fn song_secs(&self, tick: Tick) -> f64 {
+        loopcraft_audio::song_secs(&self.project, f64::from(tick))
+    }
+
+    /// The seconds of the tick at `tick`: the renderer counts a clip's offset at the tempo where it starts.
+    fn tick_secs(&self, tick: Tick) -> f64 {
+        (self.song_secs(tick.saturating_add(1)) - self.song_secs(tick)).max(1e-12)
+    }
+
+    /// The offset a piece of `clip` cut off at song tick `at` plays on from, where `clip` is a
+    /// marker part playing on from the part before it: as far into its sample as its sampler
+    /// has read by then, however fast its pitch and tempo warp have it read. `None` for any other
+    /// clip, which moves on tick for tick, and for one that loops or plays backwards.
+    pub(crate) fn continued_offset(&self, clip: &Clip, at: Tick) -> Option<Tick> {
+        clip.audio.marker_slice.filter(|slice| slice.before > 0)?;
+        let ClipSource::Audio { channel } = clip.source else { return None };
+        let ch = self.project.channels.iter().find(|c| c.id == channel)?;
+        let p = &ch.plugin;
+        if clip.audio.reversed || p.get(sampler::REVERSE) >= 0.5 || p.get(sampler::LOOP) >= 0.5 {
+            return None;
+        }
+        let reading = Stretched::reading(&self.project, clip, ch, self.sample(&p.sample).filter(|buf| buf.frames() > 0)?);
+        let read = f64::from(clip.offset) * reading.seek_per_tick(self.tick_secs(clip.start))
+            + reading.frames_after((self.song_secs(at) - self.song_secs(clip.start)).max(0.0));
+        Some((read / reading.seek_per_tick(self.tick_secs(at))).round().clamp(0.0, f64::from(MAX_TICK)) as Tick)
     }
 }
 
@@ -247,7 +273,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if !list.iter().any(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())) {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));
     }
-    let clips = cut(s.edit(), &list, &[at]);
+    let clips = cut(s, &list, &[at]);
     Ok(json!({"tick": at, "clips": clips}))
 }
 
@@ -258,7 +284,7 @@ fn parts(s: &mut Session, i: usize, mut cuts: Vec<Tick>) -> Result<Value> {
     if cuts.len() >= MAX_PARTS {
         return Err(Error::BadParam(format!("that would cut the clip into {} parts: {MAX_PARTS} is the most", cuts.len() + 1)));
     }
-    Ok(json!({"clips": cut(s.edit(), &[i], &cuts)}))
+    Ok(json!({"clips": cut(s, &[i], &cuts)}))
 }
 
 /// Cuts an audio clip at the transients of its sample: each part starts on a hit.
@@ -291,22 +317,15 @@ fn chop_markers(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = &mut s.edit().clips;
     let original = clip.audio.marker_slice.unwrap_or(loopcraft_project::MarkerSlice { original_offset: clip.offset, ..Default::default() });
     let shared = original.shared_warp_trims(clip.offset);
+    // A part slipped off its warp starts a new one.
+    let original_offset = if shared.is_some() { original.original_offset } else { clip.offset };
+    let original = loopcraft_project::MarkerSlice { warp_trims: Some(shared.unwrap_or_default()), original_offset, ..original };
     for (index, offset) in std::iter::once((i, clip.offset)).chain((made..clips.len()).zip(cuts.iter().map(|cut| cut.1))) {
         if let Some(part) = clips.get_mut(index) {
             part.offset = offset;
-            let (left, right) = (part.start - clip.start, clip.end() - part.end());
-            let (before, after) = (original.before.saturating_add(left), original.after.saturating_add(right));
-            let (warp_left, warp_right) = shared.unwrap_or_default();
-            let warp = (warp_left.saturating_add(left), warp_right.saturating_add(right));
-            part.audio.marker_slice = Some(loopcraft_project::MarkerSlice {
-                cut_offset: Some(offset),
-                before,
-                after,
-                original_offset: if shared.is_some() { original.original_offset } else { clip.offset },
-                warp_trims: (warp != (before, after)).then_some(warp),
-                fade_in: part.audio.fade_in,
-                fade_out: part.audio.fade_out,
-            });
+            let trims = (part.start - clip.start, clip.end() - part.end());
+            let slice = original.trimmed(&clip.audio, trims, (part.audio.fade_in, part.audio.fade_out), true);
+            part.audio.marker_slice = Some(loopcraft_project::MarkerSlice { cut_offset: Some(offset), ..slice });
         }
     }
     Ok(out)
@@ -908,8 +927,17 @@ mod tests {
         let after = marker_render(&s, 240);
         assert!(before[8000] > 0.1);
         assert_eq!(before.len(), after.len());
-        for (i, (a, b)) in before.iter().zip(after).enumerate() {
+        for (i, (a, b)) in before.iter().zip(&after).enumerate() {
             assert!((a - b).abs() < 0.012, "frame {i}: {a} vs {b}");
+        }
+        // Sliced in the Playlist, the continuation's pieces still read the warp it played, an
+        // octave up: twice as far in by the slice (at 60 BPM tick 96 is frame 8000).
+        run(&mut s, "playlist.sliceClip", json!({"clip": 2, "tick": 108}));
+        assert_eq!((shapes(&s)[2], shapes(&s)[3]), ((96, 12, 192), (108, 132, 216)));
+        let sliced = marker_render(&s, 240);
+        assert!(sliced[8500] > 0.1 && sliced[9500] > 0.1);
+        for (i, (a, b)) in before.iter().zip(sliced).enumerate() {
+            assert!((a - b).abs() < 0.012, "sliced frame {i}: {a} vs {b}");
         }
     }
 
@@ -921,6 +949,58 @@ mod tests {
         let after = marker_render(&s, 192);
         // From silence at the cut, frame 2000, up to full level two steps on.
         assert!(after[2000].abs() < 0.02 && after[1990] > 0.35 && after[4100] > 0.35, "{} {} {}", after[1990], after[2000], after[4100]);
+    }
+
+    #[test]
+    fn a_fade_runs_on_through_a_cut_the_envelope_delay_moved_past_its_end() {
+        // A quarter-second delay is 48 ticks: the cue at tick 48 of the sample plays at tick 96, two
+        // thirds of the way up a 72-tick fade that began when the clip was first heard.
+        let mut s = steady_marked(|p| {
+            p.set(sampler::ENV_DELAY, 0.25);
+        });
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "fade_in": 72}));
+        assert_eq!(s.marker_cuts(&s.project.clips[0]), [(96, 48)]);
+        let before = marker_render(&s, 192);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        assert_eq!(fades(&s, 1).0, 0);
+        let after = marker_render(&s, 192);
+        assert!(before[4100] > 0.2 && before[4100] < 0.45, "{}", before[4100]);
+        for i in 3800..6000 {
+            assert!((after[i] - before[i]).abs() < 0.012, "frame {i}: {} vs {}", after[i], before[i]);
+        }
+    }
+
+    #[test]
+    fn a_fade_set_on_a_marker_part_keeps_its_start_when_the_part_is_cut_again() {
+        let mut s = steady_marked(|_| {});
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 0}));
+        // Slipped back to the sample's start, the part reaches the cue again 48 ticks in.
+        run(&mut s, "playlist.clipProps", json!({"clip": 1, "fade_in": 96}));
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "offset": 0}));
+        assert_eq!(s.marker_cuts(&s.project.clips[1]), [(96, 48)]);
+        let before = marker_render(&s, 192);
+        run(&mut s, "playlist.chopMarkers", json!({"clip": 1}));
+        let after = marker_render(&s, 192);
+        // The fade starts from silence at the part's start, tick 48.
+        assert!(before[2010] < 0.02 && before[4000] > 0.1, "{} {}", before[2010], before[4000]);
+        for i in 2000..8000 {
+            assert!((after[i] - before[i]).abs() < 0.012, "frame {i}: {} vs {}", after[i], before[i]);
+        }
+    }
+
+    #[test]
+    fn a_marker_slice_keeps_its_fades_and_warp_through_a_trim() {
+        use loopcraft_project::{MarkerSlice, SliceFade};
+        let fade = |kept, len, trimmed, delayed| SliceFade { kept, len, trimmed, delayed };
+        let audio = AudioProps { fade_in: 30, fade_out: 20, ..Default::default() };
+        // A head part restarts where it is sliced; a continuation plays on.
+        let head = MarkerSlice { after: 40, cut_offset: Some(10), ..Default::default() };
+        let trimmed = head.trimmed(&audio, (12, 0), (18, 20), false);
+        assert_eq!((trimmed.before, trimmed.after, trimmed.warp_trims, trimmed.cut_offset), (0, 40, Some((12, 40)), Some(22)));
+        assert_eq!((trimmed.fade_in, trimmed.fade_out), (fade(18, 30, 12, true), fade(20, 20, 0, true)));
+        let continued = MarkerSlice { before: 48, fade_in: fade(30, 100, 70, true), ..head }.trimmed(&audio, (40, 0), (0, 20), false);
+        assert_eq!((continued.before, continued.warp_trims, continued.fade_in), (88, None, fade(0, 100, 110, true)));
+        assert_eq!(head.trimmed(&audio, (0, 0), (30, 20), true), head);
     }
 
     fn tempo_warped_ramp(cues: Vec<usize>) -> Session {

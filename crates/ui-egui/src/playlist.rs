@@ -366,13 +366,13 @@ fn grid_command(app: &mut LoopcraftApp, id: &str, step: u32) {
 fn fade_line(clip: &loopcraft_project::Clip, rect: Rect, ppt: f32, out: bool) -> Vec<Pos2> {
     let audio = clip.audio;
     let slice = audio.marker_slice.unwrap_or_default();
-    let (fade, shape, skipped, corner, direction) = if out {
-        (audio.fade_out, audio.curve_out, if slice.fade_out == audio.fade_out { slice.after } else { 0 }, rect.right(), -1.0)
+    let (fade, shape, cut, corner, direction) = if out {
+        (audio.fade_out, audio.curve_out, slice.fade_out, rect.right(), -1.0)
     } else {
-        (audio.fade_in, audio.curve_in, if slice.fade_in == audio.fade_in { slice.before } else { 0 }, rect.left(), 1.0)
+        (audio.fade_in, audio.curve_in, slice.fade_in, rect.left(), 1.0)
     };
+    let (skipped, total) = if cut.inherited(fade) { (cut.trimmed, f64::from(cut.len)) } else { (0, f64::from(fade)) };
     let steps = if shape == FadeCurve::Linear { 1 } else { FADE_STEPS };
-    let total = f64::from(skipped) + f64::from(fade);
     let top = rect.top() + CLIP_TITLE + 1.0;
     (0..=steps)
         .map(|step| {
@@ -2401,7 +2401,8 @@ mod tests {
             clip.audio.fade_in = 48;
             clip.audio.fade_out = 48;
             let (before, after) = if out { (0, 48) } else { (48, 0) };
-            clip.audio.marker_slice = Some(loopcraft_project::MarkerSlice { before, after, fade_in: 48, fade_out: 48, ..Default::default() });
+            let cut = loopcraft_project::SliceFade { kept: 48, len: 96, trimmed: 48, delayed: true };
+            clip.audio.marker_slice = Some(loopcraft_project::MarkerSlice { before, after, fade_in: cut, fade_out: cut, ..Default::default() });
             assert_eq!(fade_line(&clip, rect, 1.0, out)[0].y, edge);
         }
     }

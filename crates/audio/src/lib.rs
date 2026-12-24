@@ -1950,23 +1950,23 @@ impl Renderer {
                     }
                     // A plain clip leaves its voice as any note's.
                     if let Some(v) = voice.filter(|_| props != Default::default()) {
-                        // A fade the cut left a part runs on through it; one set on the part since starts at its edge.
-                        let inherits = (props.fade_in == slice.fade_in, props.fade_out == slice.fade_out);
-                        let total = |fade: Tick, trimmed: Tick, inherited: bool| match (fade, inherited) {
-                            (0, _) => 0.0,
-                            (_, true) => (f64::from(fade) + f64::from(trimmed)) / tps,
-                            _ => f64::from(fade) / tps,
+                        // A fade the cut left a part runs on through it, in the time its voice was heard
+                        // (a voice that waited out the envelope delay began it that much later); one set on
+                        // the part since starts at its edge. Each is (its frames, those cut away, the lag).
+                        let fade = |own: Tick, cut: loopcraft_project::SliceFade| {
+                            if cut.inherited(own) {
+                                let lag = if cut.delayed { amp_delay } else { 0.0 } - played_delay;
+                                (f64::from(cut.len) / tps, f64::from(cut.trimmed) / tps, lag)
+                            } else {
+                                (f64::from(own) / tps, 0.0, 0.0)
+                            }
                         };
-                        let fades = (total(props.fade_in, slice.before, inherits.0), total(props.fade_out, slice.after, inherits.1));
-                        // The uncut clip's voice started the envelope delay later than a continuation does.
-                        let lag = amp_delay - played_delay;
-                        let trimmed = (
-                            if inherits.0 { f64::from(slice.before) / tps - lag } else { 0.0 },
-                            if inherits.1 { f64::from(slice.after) / tps + lag } else { 0.0 },
-                        );
+                        let ((fade_in, cut_in, lag_in), (fade_out, cut_out, lag_out)) =
+                            (fade(props.fade_in, slice.fade_in), fade(props.fade_out, slice.fade_out));
                         v.cut_at_gate = slice.after > 0;
                         let gain = db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1));
-                        v.shape(gain, fades, (props.curve_in, props.curve_out), ((from - start) / tps, left), trimmed, props.reversed);
+                        let (span, trimmed) = (((from - start) / tps, left), (cut_in - lag_in, cut_out + lag_out));
+                        v.shape(gain, (fade_in, fade_out), (props.curve_in, props.curve_out), span, trimmed, props.reversed);
                     }
                 }
             }

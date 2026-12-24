@@ -319,7 +319,7 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
     let automation = matches!(clip.source, ClipSource::Automation { .. });
-    let made = cut(s.edit(), &[i], &[at]);
+    let made = cut(s, &[i], &[at]);
     let mut result = json!({"clip": made.last()});
     if automation {
         result["splitAfter"] = json!([i]);
@@ -329,7 +329,15 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Cut the selection at sorted song ticks and return its new indexes. Both halves
 /// of an automation clip keep its playback priority. Other tails go at the end.
-pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<usize> {
+pub(crate) fn cut(s: &mut Session, list: &[usize], cuts: &[Tick]) -> Vec<usize> {
+    // A marker part plays on into its pieces from as far as its sampler has read.
+    let session: &Session = s;
+    let read: Vec<_> = list
+        .iter()
+        .filter_map(|&i| Some((i, session.project.clips.get(i)?)))
+        .flat_map(|(i, clip)| cuts.iter().filter_map(move |&at| Some((i, at, session.continued_offset(clip, at)?))))
+        .collect();
+    let project = s.edit();
     let mut selected = Vec::new();
     let mut appended = Vec::new();
     let mut clips = Vec::with_capacity(project.clips.len() + list.len());
@@ -342,7 +350,10 @@ pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<u
         let mut from = clip.start;
         let inside = cuts.iter().copied().filter(|at| clip.start < *at && *at < clip.end());
         for to in inside.chain([clip.end()]) {
-            if let Some(part) = piece(&clip, from, to) {
+            if let Some(mut part) = piece(&clip, from, to) {
+                if let Some(&(.., offset)) = read.iter().find(|(j, at, _)| *j == i && *at == from) {
+                    resume(&mut part, offset);
+                }
                 if from == clip.start || matches!(clip.source, ClipSource::Automation { .. }) {
                     clips.push(part);
                 } else {
@@ -359,6 +370,16 @@ pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<u
     selected
 }
 
+/// Has `part` play from `offset`, still on the source it was cut on if it had not been slipped off it.
+fn resume(part: &mut Clip, offset: Tick) {
+    if let Some(slice) = &mut part.audio.marker_slice
+        && slice.cut_offset == Some(part.offset)
+    {
+        slice.cut_offset = Some(offset);
+    }
+    part.offset = offset;
+}
+
 /// The part of a clip that lies in the song from `from` to `to`, if any. What is cut away is cut
 /// from the source as well (the rest plays what it played), and takes the fade at its end with it.
 /// A cut inside a fade leaves each side its share: the part that keeps the clip's end keeps the
@@ -369,10 +390,14 @@ pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<u
 pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
     let sliced = matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end());
+    let trims = (start - clip.start, clip.end().saturating_sub(end));
+    let fades = (clip.audio.fade_in.saturating_sub(trims.0), clip.audio.fade_out.saturating_sub(trims.1));
     let audio = AudioProps {
         automation_trimmed: if sliced { Some(true) } else { clip.audio.automation_trimmed },
-        fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
-        fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
+        fade_in: fades.0,
+        fade_out: fades.1,
+        // A part a marker cut made keeps its warp and fades.
+        marker_slice: clip.audio.marker_slice.map(|slice| slice.trimmed(&clip.audio, trims, fades, false)),
         ..clip.audio
     };
     (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(start - clip.start).min(MAX_TICK), audio, ..clip.clone() })

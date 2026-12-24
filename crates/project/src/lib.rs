@@ -246,11 +246,63 @@ pub struct MarkerSlice {
     /// Source offset assigned to this part when cut, before any slip edit.
     pub cut_offset: Option<Tick>,
     /// The fades the cut left the part: while they stand, they run on through the cut.
-    pub fade_in: Tick,
-    pub fade_out: Tick,
+    pub fade_in: SliceFade,
+    pub fade_out: SliceFade,
+}
+
+/// A fade a part was cut from: it plays on through the part while the part keeps the fade the cut left it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SliceFade {
+    /// The part's own fade when cut.
+    pub kept: Tick,
+    /// The whole fade, from where it starts (or, for a fade out, ends) beyond the part.
+    pub len: Tick,
+    /// The ticks of it that lie beyond the part's edge.
+    pub trimmed: Tick,
+    /// It started on a voice that waited out the sampler's envelope delay.
+    pub delayed: bool,
+}
+
+impl SliceFade {
+    /// Whether a part whose own fade is `fade` still plays this one.
+    pub fn inherited(self, fade: Tick) -> bool {
+        self.len > 0 && fade == self.kept
+    }
+
+    /// What is left of it once `by` more ticks are cut off a part that played `fade` (on a voice
+    /// that waited out the delay if `delayed`), leaving that part a fade of `kept`.
+    fn trimmed(self, fade: Tick, by: Tick, kept: Tick, delayed: bool) -> Self {
+        let whole = if self.inherited(fade) { self } else { SliceFade { len: fade, trimmed: 0, delayed, kept: fade } };
+        SliceFade { kept, trimmed: whole.trimmed.saturating_add(by), ..whole }
+    }
 }
 
 impl MarkerSlice {
+    /// What is left of the part playing `audio` once `left` ticks are cut from its start and
+    /// `right` from its end, leaving it the fades `kept`: it keeps its warp, its fades and its
+    /// source. It plays on from the audio before it as a continuation where `continues`, and
+    /// otherwise only if the part already was one.
+    pub fn trimmed(self, audio: &AudioProps, (left, right): (Tick, Tick), kept: (Tick, Tick), continues: bool) -> Self {
+        if (left, right) == (0, 0) {
+            return self;
+        }
+        let delayed = self.before == 0;
+        let before = if continues || !delayed { self.before.saturating_add(left) } else { 0 };
+        let after = self.after.saturating_add(right);
+        let (warp_left, warp_right) = self.warp_trims.unwrap_or((self.before, self.after));
+        let warp = (warp_left.saturating_add(left), warp_right.saturating_add(right));
+        MarkerSlice {
+            before,
+            after,
+            warp_trims: (warp != (before, after)).then_some(warp),
+            cut_offset: self.cut_offset.map(|offset| offset.saturating_add(left)),
+            fade_in: self.fade_in.trimmed(audio.fade_in, left, kept.0, delayed),
+            fade_out: self.fade_out.trimmed(audio.fade_out, right, kept.1, delayed),
+            ..self
+        }
+    }
+
     /// The trims into the shared warp if it still covers the part's source offset.
     pub fn shared_warp_trims(self, offset: Tick) -> Option<(Tick, Tick)> {
         let (before, after) = self.warp_trims.unwrap_or((self.before, self.after));
