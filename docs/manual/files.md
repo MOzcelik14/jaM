@@ -50,7 +50,9 @@ goes into the user data folder instead, so save early.
   made are ever removed: other files in the folder are left alone.
 - **Recovery copy.** While a project has unsaved changes, a copy is written to the user data folder
   every fifteen seconds (the interval is in the same window). A save, a clean exit or a new project
-  removes it. If it is still there at the next start, LoopCraft offers to recover it.
+  removes it. If it is still there at the next start, LoopCraft offers to recover it. Closing that
+  question with Escape keeps the copy, and the next start asks again; only **Discard** deletes it.
+  Each open window keeps a copy of its own. When several are left, each start offers the newest.
 
 ## Demo songs
 

@@ -441,6 +441,9 @@ pub struct Session {
     pub(crate) taps: Vec<f64>,
     /// The revision the recovery copy holds.
     pub(crate) autosaved: Option<u64>,
+    /// The recovery copy this session wrote or adopted, and the one it offered that waits for an answer.
+    pub(crate) copy: Option<std::path::PathBuf>,
+    pub(crate) offered: Option<std::path::PathBuf>,
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
     /// The steps of a channel rack row taken by `step.copyRow`.
@@ -523,6 +526,8 @@ impl Session {
             last_drag: None,
             taps: Vec::new(),
             autosaved: None,
+            copy: None,
+            offered: None,
             clipboard: Vec::new(),
             steps: None,
             clips: arrange::Clipboard::default(),
