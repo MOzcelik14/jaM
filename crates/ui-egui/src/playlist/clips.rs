@@ -245,8 +245,7 @@ impl ClipLaneData<'_> {
                     let (rate, time) = loopcraft_engine::clips::sampler_pace(self.project, clip);
                     let (ticks, rate) = (ticks * time as f32, rate as f32);
                     let reversing = ch.plugin.get(sampler::REVERSE) >= 0.5;
-                    let (region, _) = sampler::regions(&ch.plugin);
-                    let window = reversed_window(clip.offset as f32, clip.len as f32, ticks, region, rate, reversing);
+                    let window = played_window(&ch.plugin, clip, ticks, rate);
                     (ticks, ticks / rate.max(1e-6), !reversing, window.unwrap_or((0.0, 0.0)))
                 }
                 None => (ticks, ticks, clip.audio.reversed, (lead(clip, ticks), clip.len as f32)),
@@ -1018,6 +1017,13 @@ fn sample_ticks(project: &Project, clip: &Clip, buf: &AudioBuffer) -> f32 {
     if ticks.is_finite() { ticks.max(0.0) } else { 0.0 }
 }
 
+/// [`reversed_window`] of `clip` as the sampler `p` plays it, from where its random start puts it.
+fn played_window(p: &loopcraft_project::Plugin, clip: &Clip, ticks: f32, rate: f32) -> Option<(f32, f32)> {
+    let (region, _) = sampler::regions(p);
+    let ahead = loopcraft_engine::clips::start_drawn(p) as f32 * (region.1 - region.0) * ticks;
+    reversed_window(clip.offset as f32 + ahead, clip.len as f32, ticks, region, rate, p.get(sampler::REVERSE) >= 0.5)
+}
+
 /// Where a reversed clip `len` ticks long at `offset` draws its sample, `ticks` long as its
 /// sampler plays it (stretched copy and all), of which the sampler plays the `region` (fractions)
 /// at `rate` ticks of sample a tick: how far before the clip's start the sample, drawn at that
@@ -1035,7 +1041,23 @@ fn reversed_window(offset: f32, len: f32, ticks: f32, region: (f32, f32), rate: 
 
 #[cfg(test)]
 mod reversed_tests {
-    use super::reversed_window;
+    use loopcraft_project::{Clip, ClipSource, Plugin, PluginKind, sampler};
+
+    use super::{played_window, reversed_window};
+
+    #[test]
+    fn a_reversed_clip_is_drawn_from_where_the_random_start_puts_it() {
+        let mut p = Plugin::new(PluginKind::Sampler);
+        let clip =
+            |offset, len| Clip { track: 0, start: 0, len, offset, source: ClipSource::Audio { channel: 0 }, muted: false, group: 0, audio: Default::default() };
+        assert_eq!(played_window(&p, &clip(0, 1152), 768.0, 1.0), Some((0.0, 768.0)));
+        assert!(p.set(sampler::RANDOM_START, 0.5));
+        // It starts 48 of the sample's 768 ticks in, so it reaches the sample's end as much sooner.
+        let shown = played_window(&p, &clip(0, 1152), 768.0, 1.0).unwrap_or_default().1;
+        assert!((shown - 720.0).abs() < 0.5, "{shown}");
+        // The silent part a cut leaves after that draws nothing.
+        assert_eq!(played_window(&p, &clip(720, 432), 768.0, 1.0), None);
+    }
 
     #[test]
     fn a_reversed_clip_shows_only_what_its_sampler_region_plays() {

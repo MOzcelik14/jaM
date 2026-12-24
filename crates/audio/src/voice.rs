@@ -191,6 +191,20 @@ fn cubic(buf: &AudioBuffer, pos: f64) -> (f32, f32) {
     }
 }
 
+/// How many times as fast a note drawn from `seed` plays when it may be `cents` off its pitch.
+fn detune(cents: f32, seed: u32) -> f64 {
+    f64::from(key_ratio(cents / 100.0 * (drawn(seed ^ 0x5bd1_e995) * 2.0 - 1.0)))
+}
+
+/// What an audio clip draws from the sampler `p` it plays, each time it plays ([`Playhead::scatter`],
+/// from its root key): how many times as fast DETUNE makes it, and how far into its region (as a
+/// part of it) RANDOM START moves it.
+pub fn clip_scatter(p: &Plugin) -> (f64, f64) {
+    let seed = u32::from(p.get(sampler::ROOT) as u8);
+    let (wobble, roam) = (p.get(sampler::DETUNE), p.get(sampler::RANDOM_START));
+    (if wobble == 0.0 { 1.0 } else { detune(wobble, seed) }, f64::from(roam) * f64::from(drawn(seed)))
+}
+
 impl Playhead {
     /// The sampler's finer points, for a note at `vel` (0..1, and as struck): how it reads
     /// between frames, the crossfade of its loop, where in the region it starts, and how much of
@@ -222,7 +236,7 @@ impl Playhead {
             self.pos = self.home + self.roam * f64::from(drawn(seed));
         }
         if self.wobble != 0.0 {
-            self.step = self.pace * f64::from(key_ratio(self.wobble / 100.0 * (drawn(seed ^ 0x5bd1_e995) * 2.0 - 1.0)));
+            self.step = self.pace * detune(self.wobble, seed);
         }
     }
 
