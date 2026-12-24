@@ -66,6 +66,7 @@ fn count(shape: &egui::Shape) -> usize {
     match shape {
         egui::Shape::Noop => 0,
         egui::Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+        egui::Shape::PaintChunk(parts) => parts.iter().map(|part| count(&part.shape)).sum(),
         _ => 1,
     }
 }
@@ -288,6 +289,80 @@ fn windows() -> Rig {
     rig
 }
 
+/// Prints what frames cost while the pointer works at control `key`: `events` gives each frame's, from the control's
+/// centre, with the button held throughout when `held`.
+fn busy(name: &str, mut rig: Rig, key: &str, held: bool, events: impl Fn(usize, Pos2) -> Vec<Event>) {
+    const FRAMES: usize = 240;
+    rig.listen();
+    let tree = WindowHost::of(&rig.ctx).access_tree_view(egui::ViewportId::ROOT).expect("the access tree is on");
+    let at = tree.find_key(key).first().and_then(|node| tree.bounds_of(*node)).unwrap_or_else(|| panic!("no control '{key}'")).center();
+    rig.ctx.disable_accesskit();
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let edits = rig.app.session.revision;
+    rig.step(vec![Event::PointerMoved(at)]);
+    if held {
+        rig.step(vec![button(true)]);
+    }
+    let passes = rig.ctx.cumulative_pass_nr();
+    let mut costs: Vec<f64> = (0..FRAMES).map(|n| rig.step(events(n, at)).ui.as_secs_f64() * 1e3).collect();
+    let passes = (rig.ctx.cumulative_pass_nr() - passes) as f64 / FRAMES as f64;
+    rig.step(vec![button(false)]);
+    let edits = rig.app.session.revision - edits;
+    costs.sort_by(f64::total_cmp);
+    println!(
+        "{name:<20}{:>9.3}{:>9.3}{:>9.3}   {edits} edits, {passes:.2} passes a frame",
+        costs.iter().sum::<f64>() / FRAMES as f64,
+        costs[FRAMES * 95 / 100],
+        costs[FRAMES - 1]
+    );
+}
+
+/// The rows of [`busy`]: what a hand does all day in each scene.
+#[test]
+#[ignore = "a benchmark: run it in a release build, with --nocapture"]
+fn interactions() {
+    // There and back, `by` away at most.
+    let swing = |by: egui::Vec2| move |n: usize, at: Pos2| vec![Event::PointerMoved(at + by * (n as f32 / 20.0).sin().abs())];
+    let wheel = |by: egui::Vec2, modifiers| {
+        move |n: usize, _: Pos2| {
+            let delta = if n % 80 < 40 { -by } else { by };
+            let turn = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                modifiers,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            };
+            vec![Event::ModifiersChanged(modifiers), turn]
+        }
+    };
+    let rolled = || {
+        let mut rig = demo();
+        rig.app.session.view.piano_roll = true;
+        rig.app.desk.show_window(Panel::PianoRoll);
+        let project = Arc::clone(&rig.app.session.project);
+        let melody = |notes: &[Note]| notes.iter().any(|note| note.key != 60);
+        let (pattern, id) =
+            (project.patterns.iter().enumerate()).find_map(|(n, pattern)| Some((n, *pattern.notes.iter().find(|(_, notes)| melody(notes))?.0))).unwrap();
+        rig.app.exec("pattern.select", json!({"pattern": pattern}));
+        rig.app.exec("channel.select", json!({"channel": project.channels.iter().position(|ch| ch.id == id)}));
+        rig.settle();
+        rig
+    };
+    for (scene, make) in [("demo", &demo as &dyn Fn() -> Rig), ("large", &|| large(false, 1))] {
+        let row = |what: &str| format!("{scene}, {what}");
+        busy(&row("pointer moves"), make(), "playlist.grid", false, swing(vec2(200.0, 60.0)));
+        busy(&row("scroll tracks"), make(), "playlist.grid", false, wheel(vec2(0.0, 30.0), egui::Modifiers::NONE));
+        busy(&row("scroll song"), make(), "playlist.grid", false, wheel(vec2(0.0, 30.0), egui::Modifiers::SHIFT));
+        busy(&row("zoom song"), make(), "playlist.grid", false, wheel(vec2(0.0, 30.0), egui::Modifiers::CTRL));
+        busy(&row("fader drag"), make(), "mixer.1.volume", true, swing(vec2(0.0, 60.0)));
+    }
+    busy("demo, clip drag", demo(), "playlist.clip.0", true, swing(vec2(100.0, 0.0)));
+    busy("demo, across tracks", demo(), "playlist.clip.0", true, swing(vec2(100.0, 96.0)));
+    busy("demo, channel knob", demo(), "rack.0.pan", true, swing(vec2(0.0, 60.0)));
+    busy("demo, note drag", rolled(), "piano.note1", true, swing(vec2(100.0, 60.0)));
+}
+
 #[test]
 #[ignore = "a benchmark: run it in a release build, with --nocapture"]
 fn bench() {
@@ -354,6 +429,30 @@ fn an_idle_app_stops_painting_and_its_frames_keep_nothing() {
     rig.app.exec("transport.play", json!({}));
     rig.step(Vec::new());
     assert_eq!(rig.repaint, Duration::ZERO);
+}
+
+/// A reading that takes another size as the song plays (a peak's digits, an overloaded master) lays the window out a
+/// second time in the same frame: a stutter.
+#[test]
+fn playback_lays_the_window_out_once_a_frame() {
+    for (mut rig, project) in [(demo(), "demo"), (large(false, 1), "large")] {
+        let mut block = [0.0; 1600];
+        rig.app.exec("transport.play", json!({}));
+        // A track's meter takes its room when it first sounds, so the song first plays through at eight times the speed.
+        let mut play = |rig: &mut Rig, speed: usize| {
+            let before = rig.ctx.cumulative_pass_nr() - rig.ctx.cumulative_frame_nr();
+            for _ in 0..300 {
+                for _ in 0..speed {
+                    rig.app.session.with_renderer(|r| r.render(&mut block));
+                }
+                rig.step(Vec::new());
+            }
+            rig.ctx.cumulative_pass_nr() - rig.ctx.cumulative_frame_nr() - before
+        };
+        play(&mut rig, 8);
+        assert_eq!(play(&mut rig, 1), 0, "{project}: extra layout passes");
+        assert!(rig.app.transport.playing && rig.app.meters.iter().flatten().any(|level| *level > 0.0), "{project}: the song sounds");
+    }
 }
 
 /// The scaling check below cannot catch extra work on every frame at both project sizes.

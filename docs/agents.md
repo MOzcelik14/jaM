@@ -35,6 +35,12 @@ Every connection signs in with the control token. Without `--control-token-file`
 `--control-token`, or `LOOPCRAFT_CONTROL_TOKEN` / `LOOPCRAFT_CONTROL_TOKEN_FILE`) the app generates
 one and prints it to stderr; the bridge needs the same token.
 
+The app closes a connection that has been quiet for 30 seconds, and the bridge opens a new one at the
+next call. So you can also close the app and start it again under a running bridge, with the same port
+and token. Until then calls fail and say how to start it. A call cut off by a lost connection is not
+sent again, as the app may have carried it out: check with `inspect`, which after a restart also shows
+what is open now.
+
 The bridge adds the UI tools: `ui_widgets`, `ui_click`, `ui_drag`, `ui_scroll`, `ui_key`, `ui_text`
 and `ui_screenshot`. (`ui_widgets` marks a painted control that shows nothing in the hint bar with
 `"hint": false`.) The repository's `.mcp.json` registers both servers for Claude Code.
@@ -90,7 +96,8 @@ anything else (`.ogg` and `.mid` too) a WAV file; stems are WAV files. An Ogg Vo
 comes from its export command (`file.exportOgg`, `file.exportMidi`), from a script or an agent.
 The export commands (`file.export`, `file.exportFlac`, `file.exportMp3`, `file.exportOgg`,
 `file.exportStems`) share one set of parameters (`render`'s flags set some of them): `format` (wav, flac, mp3,
-ogg, midi), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
+ogg, midi; without it `file.export` goes by the extension of `path`, `.mid` and `.midi` included, and writes a WAV
+file for any other and for a split export), `mode` (song, pattern, or loop for the loop region), `sample_rate`, `bits`, `bitrate` (of an
 MP3 file, in kbit/s: 128, 160, 192, 256, 320; at 32000, 44100 or 48000 Hz; of an Ogg Vorbis file, about 64 to 500, desktop only), `dither`, `tail_mode` (cut, leave,
 wrap) and `tail` seconds, `normalize` (peak in dBFS), `channels` (of a WAV file: stereo, mono for both sides mixed, left or right for one side), `split` (single, tracks, channels, or lanes for a file per playlist track;
 `path` is a folder for split exports), `master_fx` and `insert_fx` (false

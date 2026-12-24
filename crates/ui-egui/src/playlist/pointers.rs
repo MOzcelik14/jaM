@@ -10,6 +10,44 @@ pub(super) enum Drag {
     Slip { clip: usize, offset: u32, grab: f32 },
 }
 
+/// The clips held by their body follow the pointer: to the grid line under it, and to the track
+/// under it (over a group's header row, or off the tracks, they keep theirs). Escape, or a window
+/// that loses the pointer, puts them back. The whole drag is one undo step.
+pub(super) fn carry(app: &mut LoopcraftApp, ctx: &egui::Context, rows: &[TimelineRow]) {
+    let Some(carried) = app.playlist.carried.take() else { return };
+    // A script or an agent can edit the project while the button is down.
+    let Some(carried) = carried.renewed(app.session.revision, |held| held.found(&app.session.project)) else { return };
+    let Some(lane_left) = rows.first().map(|row| row.lane_left) else { return };
+    let place = |app: &mut LoopcraftApp, held: &super::Carried, key: &str, (start, track): (u32, usize)| {
+        let Some(now) = app.session.project.clips.get(held.clip).map(|c| (c.start, c.track)) else { return };
+        if now == (start, track) || held.asked.replace((start, track)) == (start, track) {
+            return;
+        }
+        let shift = |to: usize| json!({"clips": held.clips, "dstart": i64::from(start) - i64::from(now.0), "dtrack": to as i64 - now.1 as i64, "drag": key, "inSight": true});
+        // A track that cannot take them (locked, or for another sound) leaves them moving in time.
+        if app.clip_command("playlist.moveClips", shift(track)).is_none() && track != now.1 && start != now.0 {
+            app.clip_command("playlist.moveClips", shift(now.1));
+        }
+    };
+    if app.gesture_escape || !ctx.input(|i| i.focused) {
+        if let Some((held, key)) = carried.held(app.session.revision) {
+            place(app, held, &key, held.from);
+        }
+        return;
+    }
+    let (bars, ppt) = (app.session.project.bars(), app.playlist.px_per_tick());
+    let snap = if ctx.input(|i| i.modifiers.alt) { Snap::None } else { app.session.view.arrange.snap.unwrap_or(app.session.view.snap) };
+    let from = grid::app_tick(app.playlist.view.start);
+    app.playlist.carried = carried.follow(ctx, app.session.revision, false, |held, key, pos, _, _| {
+        let start = nearest_line(&bars, snap, ppt, (from + (pos.x - lane_left) / ppt - held.grab).max(0.0));
+        let here = app.session.project.clips.get(held.clip).map_or(held.from.1, |c| c.track);
+        let track = rows.iter().find(|row| row.visible.y_range().contains(pos.y)).map_or(here, |row| row.track.0 as usize);
+        place(app, held, key, (start, track));
+        held.left.replace(Arc::clone(&app.session.project));
+        app.session.revision
+    });
+}
+
 pub(super) fn apply(
     app: &mut LoopcraftApp,
     ui: &Ui,

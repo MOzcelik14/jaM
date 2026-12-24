@@ -53,6 +53,7 @@ mod stretch;
 pub mod surface;
 pub mod templates;
 pub mod tempolane;
+mod unpack;
 pub mod userpresets;
 pub mod views;
 pub mod workspace;
@@ -164,6 +165,11 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// What the commands of one gesture share: the command and its `drag`.
+fn gesture_key(id: &str, params: &Value) -> Option<String> {
+    params.get("drag").and_then(Value::as_str).map(|drag| format!("{id}:{drag}"))
+}
 
 /// The colour theme. Serde data like the rest of the view, so agents can read and set it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,6 +333,40 @@ fn same_project(a: &Arc<Project>, b: &Arc<Project>) -> bool {
     Arc::ptr_eq(a, b) || (**a == **b && loopcraft_project::same_effects(a, b))
 }
 
+/// Whether the edit from `a` to `b` changed what the channel rack shows, and what the mixer shows. Every field is
+/// named, so a new one has to say here who shows it.
+fn shown_in_panels(a: &Project, b: &Project) -> (bool, bool) {
+    let Project {
+        swing,
+        beats_per_bar,
+        beat_unit,
+        channels,
+        patterns,
+        mixer,
+        tempo,
+        master_pitch,
+        controllers,
+        surface,
+        jumps,
+        play_cut_notes,
+        // The file's own, and the playlist's.
+        version: _,
+        title: _,
+        info: _,
+        tracks: _,
+        track_groups: _,
+        clips: _,
+        automation: _,
+        markers: _,
+        arrangements: _,
+        arrangement: _,
+    } = a;
+    let both = (swing, beats_per_bar, beat_unit, tempo, master_pitch, jumps, play_cut_notes)
+        != (&b.swing, &b.beats_per_bar, &b.beat_unit, &b.tempo, &b.master_pitch, &b.jumps, &b.play_cut_notes)
+        || (channels, controllers, surface) != (&b.channels, &b.controllers, &b.surface);
+    (both || *patterns != b.patterns, both || *mixer != b.mixer || !loopcraft_project::same_effects(a, b))
+}
+
 type HistoryStep = (Arc<Project>, &'static str, bool, Arc<Vec<u64>>);
 
 pub struct Session {
@@ -392,6 +432,10 @@ pub struct Session {
     pub dirty: bool,
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
+    /// The revision that last changed what the channel rack shows, and the one for the mixer: a clip dragged in the
+    /// playlist moves neither, so neither panel is laid out again for it.
+    pub rack_revision: u64,
+    pub mixer_revision: u64,
     last_drag: Option<String>,
     /// Clock readings of the current run of tempo taps.
     pub(crate) taps: Vec<f64>,
@@ -474,6 +518,8 @@ impl Session {
             path: None,
             dirty: false,
             revision: 0,
+            rack_revision: 0,
+            mixer_revision: 0,
             last_drag: None,
             taps: Vec::new(),
             autosaved: None,
@@ -825,22 +871,26 @@ impl Session {
         result
     }
 
+    /// The project as the gesture in progress found it, the start of its undo step, when command `id` with `params`
+    /// carries that gesture on.
+    pub(crate) fn gesture_base(&self, id: &str, params: &Value) -> Option<&Arc<Project>> {
+        let key = gesture_key(id, params)?;
+        self.undo.last().filter(|_| self.last_drag.as_ref() == Some(&key)).map(|(began, ..)| began)
+    }
+
     fn run(&mut self, id: &str, params: &Value) -> Result<Value> {
         let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
         let (before, selected, armed) = (self.project.clone(), (self.pattern, self.channel, self.insert), self.view.arrange.armed);
         patterns::identify_appended(self);
         let pattern_ids = self.pattern_ids.clone();
         let track_edits = self.track_edits;
-        // A gesture-relative command in the gesture in progress applies its totals to the project
-        // as the gesture found it, the start of the gesture's undo step: a total clamps once.
-        let drag = params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}"));
+        let drag = gesture_key(id, params);
+        // A gesture-relative command applies its totals to the project as the gesture found it: a total clamps once.
         if cmd.from_gesture_base
             && cmd.history
-            && drag.is_some()
-            && drag == self.last_drag
-            && let Some((began, ..)) = self.undo.last()
+            && let Some(began) = self.gesture_base(id, params).cloned()
         {
-            self.project = began.clone();
+            self.project = began;
         }
         let result = (cmd.run)(self, params);
         if result.is_err() {
@@ -869,6 +919,14 @@ impl Session {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {
+            let (rack, mixer) = shown_in_panels(&before, &self.project);
+            self.revision += 1;
+            if rack {
+                self.rack_revision = self.revision;
+            }
+            if mixer {
+                self.mixer_revision = self.revision;
+            }
             // A recorded pass is one undo step even for linked controller moves.
             if cmd.history || pass.is_some() {
                 let drag = pass.or(drag);
@@ -887,7 +945,6 @@ impl Session {
                 self.redo.clear();
                 self.dirty = true;
             }
-            self.revision += 1;
         }
         self.sync();
         result

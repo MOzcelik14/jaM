@@ -58,7 +58,7 @@ pub(crate) struct Rig {
     files: Arc<ScriptedFiles>,
     size: Vec2,
     /// Seconds from one frame to the next.
-    step: f32,
+    pub step: f32,
     /// The time the next frame runs at, in seconds.
     clock: f64,
 }
@@ -222,6 +222,31 @@ impl Rig {
     pub fn focused(&self) -> Option<String> {
         let tree = self.tree();
         tree.key_of(tree.focused_key()).map(str::to_owned)
+    }
+
+    /// The shapes the last frame painted, each with its clip, those of a replayed view among them.
+    pub fn painted(&self) -> Vec<egui::epaint::ClippedShape> {
+        fn unpack(painted: &egui::epaint::ClippedShape, out: &mut Vec<egui::epaint::ClippedShape>) {
+            let egui::Shape::PaintChunk(parts) = &painted.shape else { return out.push(painted.clone()) };
+            for part in parts.iter() {
+                unpack(&egui::epaint::ClippedShape { clip_rect: part.clip_rect.intersect(painted.clip_rect), ..part.clone() }, out);
+            }
+        }
+        let mut out = Vec::new();
+        self.h.output().shapes.iter().for_each(|painted| unpack(painted, &mut out));
+        out
+    }
+
+    /// The colour of the last filled box painted at `at`.
+    pub fn fill_at(&self, at: Pos2) -> Option<egui::Color32> {
+        fn fill(shape: &egui::Shape, at: Pos2) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|shape| fill(shape, at)),
+                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
+                _ => None,
+            }
+        }
+        self.painted().iter().rev().filter(|shape| shape.clip_rect.contains(at)).find_map(|shape| fill(&shape.shape, at))
     }
 
     /// The value the control `key` tells (what a screen reader reads of it), of the last node with

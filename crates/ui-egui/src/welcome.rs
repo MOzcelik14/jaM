@@ -27,7 +27,7 @@ use egui::Ui;
 use loopcraft_engine::{LINKS, prefs, songs, templates};
 use serde_json::{Value, json};
 
-use crate::LoopcraftApp;
+use crate::{LoopcraftApp, widgets};
 
 /// The columns: the id their lines go under, their title and their share of the width.
 const COLUMNS: [(&str, &str, f32); 3] = [("start", "START", 0.26), ("recent", "RECENT", 0.36), ("learn", "LEARN", 0.38)];
@@ -139,11 +139,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .footer(|ui, _| {
             let mut on = shows_on_start;
             // Production's box at the footer's start, not a switch.
-            Checkbox::new(Bind::bound(&mut on))
-                .label("Show welcome on start")
-                .tooltip("Show this window when LoopCraft starts without a project")
-                .automation_key("welcome.onStart")
-                .show(ui);
+            widgets::fine().show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(&mut on))
+                    .label("Show welcome on start")
+                    .tooltip("Show this window when LoopCraft starts without a project")
+                    .automation_key("welcome.onStart")
+                    .show(ui);
+            });
             if on != shows_on_start {
                 switched.set(Some(on));
             }
@@ -151,7 +153,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui, |ui, _| {
             // Both grids fill their parent. Give them a shared column so they leave the rack
             // reachable on a wide desk and fit the room offered on a narrow one.
-            let column = Stack::new();
+            let column = widgets::picker_inset(ui);
             let column = if ui.available_width() > LeastWidth::WideDialog.points(&Env::of(ui).tokens) {
                 column.width(LeastWidth::WideDialog)
             } else {
@@ -160,7 +162,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             column.show(ui, |ui, _| {
                 // The name in the accent display face, the version muted at the end.
                 Grid::new(&HEAD).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
-                    Text::new("LoopCraft").role(TypeRole::Display).tone(Tone::Accent).show(ui);
+                    Text::new("LoopCraft").role(TypeRole::PageTitle).tone(Tone::Accent).show(ui);
                     Text::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).shade(Shade::Muted).show(ui);
                 });
                 Grid::new(&GRID).fill_width().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {

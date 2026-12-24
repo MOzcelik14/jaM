@@ -14,9 +14,10 @@ use craft::ui::contract::{
 };
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::Ui;
 use loopcraft_engine::composer::{self, Harmony, PROGRESSIONS, RiffParams};
@@ -25,7 +26,7 @@ use serde_json::json;
 
 use crate::LoopcraftApp;
 use crate::piano::{NOTE_NAMES, title};
-use crate::widgets::{form_choice, form_surface, tool_window};
+use crate::widgets::{fine, form_choice, form_surface, tool_window};
 
 /// Longest progression typed.
 const MAX_TYPED: usize = 96;
@@ -75,7 +76,7 @@ fn form(name: &'static str) -> FieldGroup {
 
 /// The inset a generator's settings stand in, over the window's footer.
 fn inset(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
-    Stack::new().surface(form_surface(ui)).pad(Pad::Control).show(ui, |ui, _| body(ui));
+    fine().surface(form_surface(ui)).pad(Pad::Control).show(ui, |ui, _| body(ui));
 }
 
 /// Only the settings inset can replay. The window, current channel and pattern, footer
@@ -273,7 +274,7 @@ fn chords(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (note, mut open) = (target(app), true);
     let shown = tool_window("chords", "Chord progression", &mut open)
         .footer(|ui, _| {
-            Text::new(note.clone()).shade(Shade::Muted).show(ui);
+            Text::new(note.clone()).role(TypeRole::MessageBody).shade(Shade::Muted).show(ui);
         })
         .buttons(buttons(("Write", "Write the chords, as one step to undo"), ("Close", "Close without writing")))
         .show(ui, |ui, _| {
@@ -353,7 +354,7 @@ fn riff(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (note, mut open) = (target(app), true);
     let sat = tool_window("riff", "Riff machine", &mut open)
         .footer(|ui, _| {
-            Text::new(note.clone()).shade(Shade::Muted).show(ui);
+            Text::new(note.clone()).role(TypeRole::MessageBody).shade(Shade::Muted).show(ui);
         })
         .buttons(buttons(("Accept", "Keep the riff: one step to undo"), ("Cancel", "Take the riff back out and close")))
         .show(ui, |ui, _| {

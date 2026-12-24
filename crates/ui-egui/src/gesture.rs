@@ -9,9 +9,11 @@ pub(crate) fn drag_key(what: &str, id: GestureId) -> String {
 }
 
 /// A Draw press places a new object immediately. If that same press
-/// becomes a drag, the object follows the pointer until release.
+/// becomes a drag, the object follows the pointer until release. Clips moved by their body
+/// follow it the same way ([`Self::carry`]).
 pub(crate) struct Placement<T> {
     target: T,
+    what: &'static str,
     origin: egui::Pos2,
     gesture: GestureId,
     revision: u64,
@@ -22,7 +24,34 @@ impl<T> Placement<T> {
     pub(crate) fn begin(ctx: &egui::Context, revision: u64, gesture: GestureId, target: T) -> Option<Self> {
         let input = craft::ui::runtime::pointer::press_state(ctx);
         let press = input.press.filter(|p| p.button == craft::behavior::PointerButton::Primary)?;
-        input.buttons.contains(craft::behavior::Buttons::PRIMARY).then_some(Self { target, origin: press.origin, gesture, revision, moving: false })
+        input.buttons.contains(craft::behavior::Buttons::PRIMARY).then_some(Self {
+            target,
+            what: "draw",
+            origin: press.origin,
+            gesture,
+            revision,
+            moving: false,
+        })
+    }
+
+    /// Takes over a drag of `what` a component has begun, whose press started at `origin`.
+    pub(crate) fn carry(ctx: &egui::Context, revision: u64, gesture: GestureId, what: &'static str, origin: egui::Pos2, target: T) -> Option<Self> {
+        let buttons = craft::ui::runtime::pointer::press_state(ctx).buttons;
+        buttons.contains(craft::behavior::Buttons::PRIMARY).then_some(Self { target, what, origin, gesture, revision, moving: true })
+    }
+
+    /// What it holds and its merge key, while the project is as the gesture left it.
+    pub(crate) fn held(&self, revision: u64) -> Option<(&T, String)> {
+        (self.revision == revision).then(|| (&self.target, drag_key(self.what, self.gesture)))
+    }
+
+    /// The gesture for the project at `revision`: when something else edited it meanwhile, on what `find` makes of the
+    /// target in it, or not at all.
+    pub(crate) fn renewed(self, revision: u64, find: impl FnOnce(T) -> Option<T>) -> Option<Self> {
+        if self.revision == revision {
+            return Some(self);
+        }
+        Some(Self { target: find(self.target)?, revision, ..self })
     }
 
     /// Drop stale indices on any intervening project edit or new press.
@@ -44,7 +73,7 @@ impl<T> Placement<T> {
         {
             self.moving |= self.origin.distance(pos) > frame.slop;
             if self.moving {
-                self.revision = update(&self.target, &drag_key("draw", self.gesture), pos, pos.x - self.origin.x, held);
+                self.revision = update(&self.target, &drag_key(self.what, self.gesture), pos, pos.x - self.origin.x, held);
             }
         }
         held.then_some(self)

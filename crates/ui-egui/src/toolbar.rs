@@ -50,6 +50,11 @@ impl LoadMeter {
         &self.readings
     }
 
+    /// When the last reading was taken, on egui's clock.
+    pub(crate) fn taken(&self) -> f64 {
+        self.taken
+    }
+
     /// The memory the app held at the last reading, in MB; `None` where the platform does not say.
     pub(crate) fn memory(&self) -> Option<f64> {
         self.memory
@@ -127,15 +132,15 @@ mod tests {
         rig.frames(1);
         let load = rig.rect("monitor.load");
         let memory = rig.rect("monitor.memory");
-        assert!(load.is_positive() && memory.is_positive() && load.right() <= memory.left());
+        assert!(memory.is_positive() && load.contains_rect(memory), "the whole well is the toggle: {load:?} {memory:?}");
         let undo = rig.rect("edit.undo");
         assert!(rig.has("monitor.graph"), "history missing between memory and Undo: {load:?} {memory:?} {undo:?}");
         let graph = rig.rect("monitor.graph");
-        assert!(memory.right() <= graph.left() && graph.right() <= undo.left());
+        assert!(load.contains_rect(graph) && graph.bottom() <= memory.top() && load.right() <= undo.left(), "{load:?} {graph:?} {memory:?} {undo:?}");
         // A clipped well still exposed its controls to assistive technology. Verify the actual text too.
         for area in [load, memory] {
             assert!(
-                rig.h.output().shapes.iter().any(|shape| visible_text(&shape.shape, area.intersect(shape.clip_rect))),
+                rig.painted().iter().any(|shape| visible_text(&shape.shape, area.intersect(shape.clip_rect))),
                 "the monitor shows text in {area:?}, with load {load:?}, memory {memory:?}, graph {graph:?}, undo {undo:?}"
             );
         }
@@ -153,7 +158,7 @@ mod tests {
             rig.frames(1);
             let memory = rig.rect("monitor.memory");
             let load = rig.rect("monitor.load");
-            assert!(memory.height() <= load.height() && memory.left() >= load.right(), "memory and unit should share one line: {memory:?}, {load:?}");
+            assert!(memory.height() <= 0.5 * load.height() && load.contains_rect(memory), "memory and unit should share one line: {memory:?}, {load:?}");
             for id in ["monitor.graph", "monitor.memory", "monitor.load.bar"] {
                 let at = rig.rect(id).center();
                 rig.send("ui.move", json!({"x":at.x,"y":at.y}));
@@ -177,6 +182,21 @@ mod tests {
         }
     }
 
+    /// The load well draws again only when a reading is taken: the frame rate in its description keeps up with that.
+    #[test]
+    fn the_load_description_follows_the_frame_rate_while_the_load_stands_still() {
+        let mut rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |app| app);
+        // A full graph of equal readings: only the time of the last one tells them apart.
+        (0..super::READINGS).for_each(|_| rig.h.state_mut().load_meter.push(0.0));
+        rig.run("transport.play", json!({}));
+        for (step, reading) in [(1.0 / 60.0, "60 fps"), (1.0 / 30.0, "30 fps")] {
+            rig.step = step;
+            rig.frames(60);
+            let load = rig.send("ui.widgets", json!({"prefix": "monitor.load"}))[0]["value"].as_str().unwrap().to_owned();
+            assert!(!rig.app().load_meter.details && load.ends_with(reading), "{load}, at {reading}");
+        }
+    }
+
     #[test]
     fn a_slight_master_overload_marks_the_whole_hot_lane_only() {
         struct Peaks;
@@ -195,23 +215,12 @@ mod tests {
             }
         }
 
-        fn fill(shape: &egui::Shape, at: egui::Pos2) -> Option<egui::Color32> {
-            match shape {
-                egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|shape| fill(shape, at)),
-                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
-                _ => None,
-            }
-        }
-
         let rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |mut app| {
             app.attach_audio_settings(Box::new(Peaks));
             app
         });
         // Check well inside the filled portion, away from the short segment over full scale.
-        let ink = |key: &str| {
-            let at = rig.rect(key).center();
-            rig.h.output().shapes.iter().rev().filter(|shape| shape.clip_rect.contains(at)).find_map(|shape| fill(&shape.shape, at)).unwrap()
-        };
+        let ink = |key: &str| rig.fill_at(rig.rect(key).center()).unwrap();
         let left = ink("monitor.peak.left");
         let right = ink("monitor.peak.right");
         assert!(left.b() > left.r() && right.r() > right.b(), "full scale {left:?}, over full scale {right:?}");

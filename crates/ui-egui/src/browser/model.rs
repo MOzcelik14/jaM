@@ -79,7 +79,7 @@ pub(crate) enum Section {
 }
 
 /// What a row is, which decides what clicks, keys and its right-click menu do.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Kind {
     /// A section of the tree, by its key in `Browser::closed`.
     Folder(&'static str),
@@ -108,7 +108,7 @@ pub(crate) enum Kind {
 }
 
 /// A row of the tree.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Node {
     /// The row's automation id and its key in the list (`browser.channel0`).
     pub id: String,
@@ -334,6 +334,13 @@ pub(crate) struct Tree {
     basis: Basis,
     nodes: Vec<Node>,
     positions: HashMap<String, usize>,
+    /// Which rows are starred.
+    stars: Vec<bool>,
+}
+
+/// A folder's glyph in the tree: an open one shows its flap.
+fn folder(open: bool) -> Icon {
+    if open { Icon::FolderOpen } else { Icon::FolderClosed }
 }
 
 impl Tree {
@@ -392,7 +399,7 @@ impl Builder {
     /// Adds a section and says whether it is open; a search opens them all.
     fn folder(&mut self, key: &'static str, depth: usize, title: &str, section: Section) -> bool {
         let open = self.narrowed() || !self.closed.contains(&key);
-        self.fixed(format!("browser.folder.{key}"), depth, (Some(Icon::Folder), section), title, Some(open), Kind::Folder(key));
+        self.fixed(format!("browser.folder.{key}"), depth, (Some(folder(open)), section), title, Some(open), Kind::Folder(key));
         open
     }
 
@@ -413,7 +420,7 @@ impl Builder {
     /// still open.
     fn directory(&mut self, listing: &Listing, path: &str, name: &str, depth: usize, root: bool) {
         let listed = listing.dirs.get(path);
-        let look = (Some(Icon::Folder), Section::Files);
+        let look = (Some(folder(listed.is_some())), Section::Files);
         self.fixed(format!("browser.dir.{path}"), depth, look, name, Some(listed.is_some()), Kind::Dir { path: path.to_string(), root });
         for (name, full, kind) in listed.into_iter().flatten() {
             if kind != "folder" {
@@ -483,8 +490,13 @@ pub(super) fn build(app: &mut LoopcraftApp, query: String, folders: Vec<String>)
     for (at, row) in rows.iter().enumerate() {
         positions.entry(row.id.clone()).or_insert(at);
     }
-    let tree = Arc::new(Tree { basis, nodes: rows, positions });
-    app.browser.tree_revision = app.browser.tree_revision.wrapping_add(1);
+    let mut tree = Tree { basis, nodes: rows, positions, stars: Vec::new() };
+    tree.stars = tree.nodes.iter().map(|node| tree.is_favorite(&session.project, node)).collect();
+    // Most edits (a fader dragged, a clip moved) leave every row as it was, and the list then replays.
+    if browser.tree.as_ref().is_none_or(|last| last.nodes != tree.nodes || last.stars != tree.stars) {
+        app.browser.tree_revision = app.browser.tree_revision.wrapping_add(1);
+    }
+    let tree = Arc::new(tree);
     app.browser.tree = Some(Arc::clone(&tree));
     tree
 }

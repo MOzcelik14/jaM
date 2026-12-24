@@ -803,6 +803,11 @@ pub(crate) fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
     })
 }
 
+/// The colour theme in force.
+pub fn theme() -> Theme {
+    with(|prefs| prefs.theme)
+}
+
 /// The saved preferences.
 pub fn stored() -> Prefs {
     with(Prefs::clone)

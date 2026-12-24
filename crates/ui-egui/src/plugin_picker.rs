@@ -49,7 +49,7 @@ fn groups(track: &str) -> Vec<IconPickerGroup<Pick>> {
     let kinds = loopcraft_engine::workspace::visible_kinds();
     let installed = loopcraft_engine::hosting::offered();
     let mut groups = Vec::new();
-    for (title, generators, tone) in [("Instruments", true, Tone::Good), ("Effects", false, Tone::Accent)] {
+    for (title, generators) in [("Instruments", true), ("Effects", false)] {
         let items = kinds
             .iter()
             .filter(|kind| kind.is_generator() == generators)
@@ -63,14 +63,14 @@ fn groups(track: &str) -> Vec<IconPickerGroup<Pick>> {
                 IconPickerItem::new(Pick::Kind(kind.id().to_string(), generators), label.clone())
                     .glyph(label)
                     .glyph_layout(GlyphLayout::Wide)
-                    .lamp(tone)
+                    .lamp(Tone::Accent)
                     .automation_key(format!("picker.plugin.{}", kind.id()))
                     .tooltip(hint)
             })
             .collect();
         groups.push(IconPickerGroup::new(title, items));
     }
-    for (title, instruments, tone) in [("Installed instruments", true, Tone::Good), ("Installed effects", false, Tone::Accent)] {
+    for (title, instruments) in [("Installed instruments", true), ("Installed effects", false)] {
         // Keyed by the place in the full list, which `plugin.addInstalled` takes, whatever the filter shows.
         let items = installed
             .iter()
@@ -85,7 +85,7 @@ fn groups(track: &str) -> Vec<IconPickerGroup<Pick>> {
                 IconPickerItem::new(Pick::Installed(*n), f.name.clone())
                     .glyph(f.name.clone())
                     .glyph_layout(GlyphLayout::Wide)
-                    .lamp(tone)
+                    .lamp(Tone::Accent)
                     .keywords(vec![f.vendor.clone()])
                     .automation_key(format!("picker.installed.{n}"))
                     .tooltip(hint)

@@ -8,7 +8,7 @@
 //! adds a marker. An audio clip stretches with STR or Shift on either edge and slides what it plays under it
 //! with Ctrl+Alt in its body.
 
-use std::cell::{Cell, LazyCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::sync::Arc;
 
 use craft::behavior::geometry::SnapSuspend;
@@ -308,8 +308,43 @@ struct ClipDrag {
     key: String,
     ticks: i64,
     tracks: i64,
+    /// The targets of a live body move, valid only at this project revision.
+    moving: Vec<usize>,
+    revision: u64,
     /// A speed limit can keep a stretched clip longer than the request.
     stretch_from: Option<u32>,
+}
+
+/// Clips held by the body of one of them: they follow the pointer over time and tracks.
+struct Carried {
+    clips: Vec<usize>,
+    /// The clip under the press, where it stood, and how far into it the press was.
+    clip: usize,
+    from: (u32, usize),
+    grab: f32,
+    /// The last place asked for, so a track that refuses the clips is asked once.
+    asked: Cell<(u32, usize)>,
+    /// The project as the drag last left it, to find the clips again after an edit from elsewhere.
+    left: RefCell<Arc<Project>>,
+}
+
+impl Carried {
+    /// The same clips in `now`, by their place in it. `None` when that edit changed or removed one of them, or changed
+    /// how many tracks there are: where the drag began is then no place to go back to.
+    fn found(mut self, now: &Arc<Project>) -> Option<Self> {
+        let then = self.left.replace(Arc::clone(now));
+        let find = |i: usize| {
+            let clip = then.clips.get(i)?;
+            if now.clips.get(i) == Some(clip) {
+                return Some(i);
+            }
+            let mut alike = now.clips.iter().enumerate().filter(|(_, other)| *other == clip);
+            alike.next().filter(|_| alike.next().is_none()).map(|(i, _)| i)
+        };
+        self.clip = find(self.clip)?;
+        self.clips = self.clips.into_iter().map(find).collect::<Option<_>>()?;
+        (then.tracks.len() == now.tracks.len()).then_some(self)
+    }
 }
 
 /// What the playlist keeps between passes.
@@ -324,6 +359,9 @@ pub(crate) struct View {
     stroke: StepStroke,
     held_drag: Option<pointers::Drag>,
     placed: Option<crate::gesture::Placement<(usize, u32)>>,
+    carried: Option<crate::gesture::Placement<Carried>>,
+    /// The lane's gesture `carried` took over: what the lane still reports of it is not applied.
+    taken: Option<craft::behavior::GestureId>,
     gesture: u64,
     focus_selection: bool,
     /// The track stack and visible clip lanes for the next frame's input.
@@ -377,6 +415,8 @@ impl Default for View {
             stroke: StepStroke::default(),
             held_drag: None,
             placed: None,
+            carried: None,
+            taken: None,
             gesture: 0,
             focus_selection: false,
             quantize_grid: None,
@@ -439,7 +479,13 @@ impl LoopcraftApp {
     /// Runs a command that leaves the clips in place or adds some, keeping the selection: on the
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
+        let moving = (command == "playlist.moveClips" && params["drag"].is_string()).then(|| (Arc::clone(&self.session.project), self.session.revision));
         let result = self.exec(command, params)?;
+        if let Some((before, revision)) = moving
+            && ["dstart", "dtrack"].iter().any(|&key| result[key].as_i64().is_some_and(|by| by != 0))
+        {
+            self.desk.moved_clips(&before, revision, &self.session);
+        }
         self.playlist.held.keep(&self.session.project);
         if let Some(made) = result["clips"].as_array() {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
@@ -650,6 +696,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let playhead = song_mode.then(|| at(song_tick));
     let pinned = app.input_batched()
         || app.playlist.placed.is_some()
+        || app.playlist.carried.is_some()
         || app.playlist.sweep.pins_view(ui)
         || app.playlist.knife.pins_view(ui)
         || app.playlist.muting.pins_view(ui);
@@ -893,6 +940,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 // The lane's parts are the row's (the row draws the lane), so the row
                                 // carries the tool's hint: a clip's menu arrow and handles say it too.
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false)
+                                    .live_moves(true)
                                     .automation_key(format!("playlist.track{row}"))
                                     .tooltip(tool_hint)
                             });
@@ -965,6 +1013,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(out) = stack_out {
         let handled = pointers::apply(app, ui, &project, &rows, &out);
         lane_events(app, &project, &groups, &rows, out, stretch_min, handled);
+        pointers::carry(app, ui.ctx(), &rows);
     }
     if cursor_before != app.playlist.cursor {
         cursor_moved(app, &project, cursor_before, &*divisions, mods);
@@ -2242,6 +2291,85 @@ mod tests {
         rig.frames(3);
         assert!(rig.app().session.project.tracks[0].locked);
         assert_eq!(on_screen(&rig, "playlist.grid").left(), origin);
+    }
+
+    /// A clip held by its body is on the track under the pointer while the drag still runs, keeps
+    /// following back and forth, is one undo step, and goes back on Escape.
+    #[test]
+    fn a_dragged_clip_follows_the_pointer_across_tracks() {
+        for tool in ["select", "draw"] {
+            let mut session = Session::default();
+            session.view.browser = false;
+            session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
+            let mut rig = Rig::with(session, 1.0 / 60.0);
+            let beat = rig.app().playlist.px_per_tick() * 96.0;
+            rig.click(&format!("playlist.tool.{tool}"));
+            let from = on_screen(&rig, &clip_key(0)).center();
+            let row = on_screen(&rig, "playlist.track1").center().y - on_screen(&rig, "playlist.track0").center().y;
+            let point = |(beats, tracks): (f32, f32)| json!({"x": from.x + beat * beats, "y": from.y + row * tracks});
+            let place = |rig: &Rig| clips(rig).iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
+            for escaped in [false, true] {
+                rig.send("ui.pointer_down", point((0.0, 0.0)));
+                for (to, expected) in [((1.0, 1.0), (1, 480)), ((2.0, 2.0), (2, 576)), ((1.0, 0.0), (0, 480)), ((1.0, 3.0), (3, 480))] {
+                    rig.send("ui.move", point(to));
+                    rig.frames(1);
+                    assert_eq!(place(&rig), [expected], "{tool}: live, while the button is down");
+                }
+                if escaped {
+                    rig.key("Escape");
+                    assert_eq!(place(&rig), [(0, 384)], "{tool}: Escape puts it back");
+                }
+                rig.send("ui.pointer_up", point((1.0, 3.0)));
+                rig.frames(2);
+                if !escaped {
+                    assert_eq!(place(&rig), [(3, 480)], "{tool}: let go where it was dropped");
+                    rig.run("edit.undo", json!({}));
+                }
+                assert_eq!(place(&rig), [(0, 384)], "{tool}: one undo step, none after Escape");
+            }
+        }
+    }
+
+    /// Escape brings a clip back to a locked track that held nothing like it since, and still finds the clip after
+    /// something else edited the project during the drag, whose edit stays.
+    #[test]
+    fn escape_puts_a_dragged_clip_back_on_a_locked_track_and_after_an_edit_from_elsewhere() {
+        type Edit = Option<(&'static str, Value)>;
+        let edits: [Edit; 3] = [None, Some(("mixer.set", json!({"insert": 1, "volume": 0.5}))), Some(("playlist.removeClip", json!({"clip": 0})))];
+        for edit in edits {
+            let mut session = Session::default();
+            session.view.browser = false;
+            session.execute("playlist.addClip", &json!({"start": 3072, "track": 4})).unwrap();
+            session.execute("playlist.addClip", &json!({"start": 384, "track": 0})).unwrap();
+            // Only the drag itself knows the way back to a locked track.
+            session.execute("playlist.track", &json!({"track": 0, "locked": edit.is_none()})).unwrap();
+            let mut rig = Rig::with(session, 1.0 / 60.0);
+            let from = on_screen(&rig, &clip_key(1)).center();
+            let row = on_screen(&rig, "playlist.track1").center().y - on_screen(&rig, "playlist.track0").center().y;
+            let beat = rig.app().playlist.px_per_tick() * 96.0;
+            let point = |beats: f32, tracks: f32| json!({"x": from.x + beat * beats, "y": from.y + row * tracks});
+            let place = |rig: &Rig| clips(rig).last().map(|c| (c.0, c.1));
+            rig.send("ui.pointer_down", point(0.0, 0.0));
+            rig.send("ui.move", point(1.0, 1.0));
+            rig.frames(1);
+            assert_eq!(place(&rig), Some((1, 480)));
+            if let Some((command, params)) = &edit {
+                rig.run(command, params.clone());
+                rig.send("ui.move", point(2.0, 2.0));
+                rig.frames(1);
+                assert_eq!(place(&rig), Some((2, 576)), "{edit:?}: the drag goes on");
+            }
+            rig.key("Escape");
+            rig.send("ui.pointer_up", point(2.0, 2.0));
+            rig.frames(2);
+            assert_eq!(place(&rig), Some((0, 384)), "{edit:?}: {}", rig.app().status);
+            let (count, volume) = (clips(&rig).len(), rig.app().session.project.mixer[1].volume);
+            match edit {
+                Some(("mixer.set", _)) => assert_eq!((count, volume), (2, 0.5)),
+                Some(_) => assert_eq!(count, 1),
+                None => assert_eq!(count, 2),
+            }
+        }
     }
 
     /// The clipboard keys inside the playlist's scope, and the selection that rides out a drag of

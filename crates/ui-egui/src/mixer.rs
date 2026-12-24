@@ -27,7 +27,7 @@ use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{Env, Label, with_env};
 use craft::ui::runtime::focus::{self, FocusTarget, focus_in_run};
 use craft::ui::runtime::measure;
-use craft::ui::style::{DataColor, StyleCx, SurfaceKind};
+use craft::ui::style::{DataColor, StyleCx, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderCapLook, SliderScale, TrackPress};
 use egui::{Pos2, Rect, Response, Ui};
@@ -36,6 +36,7 @@ use loopcraft_project::{EffectSlot, MAX_EFFECTS, Project};
 use serde_json::{Value, json};
 
 use crate::dialogs::Then;
+use crate::dock::{PanelModel, Stamps};
 use crate::{DragPayload, FileDialog, LoopcraftApp, PluginTarget, gesture, widgets};
 
 const SLOTS: usize = 10;
@@ -69,6 +70,8 @@ pub struct State {
     /// Whether the strip row, when it last ran, was still bringing the strip it was asked for into view
     /// (`StripRowOutput::revealing`).
     revealing: bool,
+    /// When each insert last changed.
+    stamps: Stamps,
 }
 
 impl State {
@@ -114,9 +117,12 @@ pub(crate) fn gain_to_fader(gain: f32) -> f32 {
     (gain.max(0.0).sqrt() * 0.8).clamp(0.0, 1.0)
 }
 
+/// The gain under which a reading counts as silence.
+const SILENT: f32 = 1e-4;
+
 /// A linear gain in decibels, as the readouts show it.
 fn db(gain: f32) -> String {
-    if gain < 1e-4 { "-inf".to_string() } else { format!("{:+.1}", 20.0 * gain.log10()) }
+    if gain < SILENT { "-inf".to_string() } else { format!("{:+.1}", 20.0 * gain.log10()) }
 }
 
 /// A pan position (-1 to 1) as a screen reader says it: `30% left`.
@@ -213,20 +219,10 @@ enum Act {
     SavePreset(Value),
 }
 
-/// Shared by all strips. Project edits include routing, solo and mute changes that
-/// can affect other strips. The layout key includes selection, channel and preferences.
-/// Explicit reveals and open menus run the whole bank for as long as they need it.
-#[derive(Clone, Copy, MemoProps)]
-pub(super) struct StripModel {
-    pub(super) layout: u64,
-    pub(super) revision: u64,
-    pub(super) generation: u64,
-    pub(super) live_pass: Option<u64>,
-}
-
 /// What the strips read of the app this pass.
 struct Desk<'a> {
-    model: StripModel,
+    model: PanelModel,
+    stamps: &'a Stamps,
     project: &'a Project,
     selected: usize,
     together: Vec<usize>,
@@ -234,7 +230,8 @@ struct Desk<'a> {
     session: &'a Session,
     held: &'a [f32],
     focused_strip: Option<usize>,
-    meters: &'a [[f32; 2]],
+    /// The tracks whose meters own a live room.
+    live: Vec<bool>,
     layout: MixerLayout,
     acts: &'a RefCell<Vec<Act>>,
 }
@@ -283,10 +280,18 @@ fn column_widths(ui: &Ui, layout: MixerLayout) -> (LeastWidth, LeastWidth) {
     (LeastWidth::Points(bank), LeastWidth::Points(rack))
 }
 
-/// A silent bridge can replay with its strip. While either channel is moving the bridge
-/// owns a live room and receives the exact stereo reading outside both memoized views.
-fn live_meter(pair: &[f32; 2]) -> bool {
-    pair.iter().any(|&level| level > METER_FLOOR)
+/// Whether the bridge of track `i` owns a live room, which receives the exact stereo reading outside both memoized
+/// views. A silent bridge replays with its strip. The room comes with the track's first sound and stays until the song
+/// stops and the level has fallen: a strip that takes or leaves one lays the whole mixer out again.
+fn live_meter(app: &LoopcraftApp, i: usize) -> bool {
+    let sounded = app.transport.playing && app.mixer.held.get(i).is_some_and(|&held| held > METER_FLOOR);
+    sounded || app.meters.get(i).into_iter().flatten().any(|&level| level > METER_FLOOR)
+}
+
+/// The held peak as its readout shows it, in tenths of a decibel (`None`: silent, as [`db`] has it), and whether it is
+/// over full scale: a peak that rises by less changes nothing on the strip.
+fn peak_shown(held: f32) -> (Option<i32>, bool) {
+    ((held >= SILENT).then(|| (level_db(held) * 10.0).round() as i32), held > 1.0)
 }
 
 /// Reuse a settled desk only while its active bridges, peak holds and controls match.
@@ -302,20 +307,24 @@ pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
     }
     let mut state = DefaultHasher::new();
     (mixer.focused_strip, &mixer.search).hash(&mut state);
-    for level in &mixer.held {
-        level.max(METER_FLOOR).to_bits().hash(&mut state);
-    }
-    for pair in &app.meters {
-        live_meter(pair).hash(&mut state);
+    for (i, held) in mixer.held.iter().enumerate() {
+        (peak_shown(*held), live_meter(app, i)).hash(&mut state);
     }
     Some(state.finish())
 }
 
 /// The mixer panel's body, as the dock shows it.
-pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: StripModel) {
+pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: PanelModel) {
     app.follow_mixer();
     let project = app.session.project.clone();
+    // Another track's solo can silence this one, and the selected one can feed it: its strip shows both.
     let selected = app.session.insert;
+    app.mixer.stamps.follow(
+        &project,
+        project.mixer.len(),
+        |p| p.mixer.iter().skip(1).any(|insert| insert.solo),
+        |a, b, i| a.mixer.get(i) == b.mixer.get(i) && fed(a, selected, i) == fed(b, selected, i),
+    );
     let layout = app.session.view.mixer_layout;
     // The ask stays through a sizing run, which registers no reveal: the real run asks the strip row.
     let sizing = ui.is_sizing_pass();
@@ -335,20 +344,21 @@ pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: StripModel) {
     let acts = RefCell::new(Vec::new());
     let desk = Desk {
         model,
+        stamps: &app.mixer.stamps,
         project: &project,
         selected,
         together: app.session.inserts(),
         session: &app.session,
         held: &app.mixer.held,
         focused_strip: app.mixer.focused_strip,
-        meters: &app.meters,
+        live: (0..project.mixer.len()).map(|i| live_meter(app, i)).collect(),
         layout,
         acts: &acts,
     };
     let mut revealing = None;
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::Item)).show(ui, |ui, _| {
         revealing = Some(strips(ui, &desk, reveal, bank));
-        let inputs = EffectsInputs { model, desk: &desk, width: rack, search: &mut search };
+        let inputs = EffectsInputs { model, stamp: desk.stamps.of(selected), desk: &desk, width: rack, search: &mut search };
         MemoView::new("mixer.effects.rack", inputs, |inputs, ui| effects(ui, inputs.desk, inputs.width, inputs.search))
             .shown_out_of_view()
             .layout_version(model.layout)
@@ -390,6 +400,11 @@ fn apply(app: &mut LoopcraftApp, acts: Vec<Act>) {
 /// The strip id of insert `i`: stable within a session, and never 0.
 fn strip_id(i: usize) -> u64 {
     i as u64 + 1
+}
+
+/// What insert `from` sends insert `to`, by its name.
+fn fed(project: &Project, from: usize, to: usize) -> Option<(&str, bool, Option<&loopcraft_project::Send>)> {
+    project.mixer.get(from).map(|src| (src.name.as_str(), src.to_master, src.sends.iter().find(|send| send.to == to)))
 }
 
 /// The cables of the selected insert: a send or sidechain to every track it feeds (a send at
@@ -480,9 +495,9 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
                     }
                     // StripRow already decides which strips are in sight. Keep its focus
                     // tracking around both real and replayed controls.
-                    let live = desk.meters.get(i).is_some_and(live_meter);
-                    let peak = desk.held.get(i).copied().unwrap_or_default().max(METER_FLOOR).to_bits();
-                    let inputs = StripInputs { desk, model: desk.model, i, short, live, peak };
+                    let live = desk.live.get(i).is_some_and(|live| *live);
+                    let peak = peak_shown(desk.held.get(i).copied().unwrap_or_default());
+                    let inputs = StripInputs { desk, model: desk.model, stamp: desk.stamps.of(i), i, short, live, peak };
                     MemoView::new(("mixer.strip", i), inputs, draw_strip).shown_out_of_view().layout_version(desk.model.layout).show(ui)
                 });
                 if i == 0 || ui.is_sizing_pass() {
@@ -560,12 +575,17 @@ fn pick(desk: &Desk<'_>, i: usize, (ctrl, shift): (bool, bool)) {
 /// bars can keep falling while all of the strip's controls replay.
 #[derive(MemoProps)]
 struct StripInputs<'a> {
-    model: StripModel,
+    model: PanelModel,
+    /// Its insert's own.
+    stamp: u64,
     i: usize,
     short: bool,
     live: bool,
-    peak: u32,
-    #[memo_props(covered_by = "model", reason = "model tracks edits, selections and layout. The strip keys its held peak and whether it leaves a meter room")]
+    peak: (Option<i32>, bool),
+    #[memo_props(
+        covered_by = "model",
+        reason = "stamp tracks edits, model selections and layout. The strip keys its held peak and whether it leaves a meter room"
+    )]
     desk: &'a Desk<'a>,
 }
 
@@ -577,7 +597,7 @@ fn meter_room(i: usize) -> LiveRoom {
 /// and their clips are managed by Craft, including when the bank scrolls.
 pub(super) fn show_live_meters(app: &LoopcraftApp, ui: &mut Ui) {
     for (i, pair) in app.meters.iter().enumerate() {
-        if live_meter(pair) {
+        if live_meter(app, i) {
             let held = app.mixer.held.get(i).copied().unwrap_or_default();
             let _ = meter_room(i).show(ui, |ui| meter_bridge(ui, i, *pair, held));
         }
@@ -585,7 +605,7 @@ pub(super) fn show_live_meters(app: &LoopcraftApp, ui: &mut Ui) {
 }
 
 fn meter_bridge(ui: &mut Ui, i: usize, [left, right]: [f32; 2], held: f32) {
-    let peak = (held >= 1e-4).then(|| level_db(held));
+    let peak = (held >= SILENT).then(|| level_db(held));
     let levels = [ChannelLevel { level: level_db(left), peak }, ChannelLevel { level: level_db(right), peak }];
     with_env(
         ui,
@@ -643,7 +663,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
                 desk.exec("mixer.set", json!({"insert": i, "muted": !muted}));
             }
         }
-        if craft::ui::contract::overlay::Opener::context_release_at(&out.response).is_some() {
+        if widgets::right_clicked(&out.response) {
             if i > 0 {
                 desk.exec("mixer.set", json!({"insert": i, "solo": !ins.solo}));
             }
@@ -722,8 +742,11 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
         // Use a quiet tile at rest and reserve the warning colour for a clipped peak.
         let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Filled, Tone::Neutral) };
         let button = Button::new(db(held))
+            // One width for every reading: a readout that took another would measure the whole mixer again as it plays.
+            .room_for("+88.8")
             .frame(craft::ui::buttons::ButtonFrame::Dropdown)
             .tight()
+            .text_role(TypeRole::Mono)
             .sizing(Sizing::FillWidth)
             .variant(look)
             .automation_key(id("peak"))
@@ -1102,8 +1125,13 @@ impl ItemSource<usize> for Slots<'_> {
 /// insert's effects separately, keeping the rows live for menu input and slot edits.
 #[derive(MemoProps)]
 struct EffectsInputs<'a> {
-    model: StripModel,
-    #[memo_props(covered_by = "model", reason = "the model tracks the selected insert, layout, project edits and open menus. The desk receives actions")]
+    model: PanelModel,
+    /// The selected insert's own.
+    stamp: u64,
+    #[memo_props(
+        covered_by = "model",
+        reason = "stamp tracks the selected insert's edits, the model the selection, layout and open menus. The desk receives actions"
+    )]
     desk: &'a Desk<'a>,
     #[memo_props(hash = "the width role and its points determine the room for the effect names")]
     width: LeastWidth,
@@ -1130,7 +1158,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String)
     .show(ui, |ui, _| {
         // Keep the layout key inside the header menu's edge without shortening the fader rails.
         widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight).pad(Pad::Control).pad_edges(PadEdges::Inline)).show(ui, |ui, _| {
-            Text::new(format!("Mixer – {}", name_of(desk.project, insert))).elide(Elide::End).show(ui);
+            Text::new(format!("Mixer – {}", name_of(desk.project, insert))).role(TypeRole::Label).elide(Elide::End).show(ui);
             let add = IconButton::new(IconSpec::svg(IconId::new("plus")))
                 .variant(Variant::look(Emphasis::Outline, Tone::Neutral))
                 .label("Add a mixer track after this one")
@@ -1182,6 +1210,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String)
                     let Some(fx) = ins.effects.get(s) else {
                         return ListRow::new(format!("Slot {}", s + 1))
                             .row_surface(SurfaceKind::Sunken)
+                            .role(TypeRole::Label)
                             .layer(true)
                             .ink(RowInk::Muted)
                             .automation_key(key)
@@ -1205,6 +1234,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String)
                     let (mixes, ctx) = (&mixes, &ctx);
                     // A bypassed effect's name is dimmed.
                     ListRow::new(fx.plugin.kind.label())
+                        .role(TypeRole::Label)
                         .layer(true)
                         .ink(if fx.enabled { RowInk::Normal } else { RowInk::Muted })
                         .automation_key(key.clone())
@@ -1376,6 +1406,15 @@ mod tests {
         Rig::with(session, 1.0 / 60.0)
     }
 
+    /// A strip replays while this stays the same, so it tells apart all its peak readout does.
+    #[test]
+    fn a_peak_that_reads_differently_is_shown_differently() {
+        for (one, other) in [(0.00005, 0.0001002), (0.5, 0.51), (1.0, 1.0001)] {
+            assert_ne!(peak_shown(one), peak_shown(other), "{} and {}", db(one), db(other));
+        }
+        assert_eq!(peak_shown(0.5), peak_shown(0.5001));
+    }
+
     #[test]
     fn an_effect_mix_stays_live_for_the_keyboard_and_automation_while_the_meters_move() {
         let mut rig = rig();
@@ -1402,6 +1441,19 @@ mod tests {
         assert!(!rig.has(key));
         rig.run("mixer.select", json!({"insert": 1}));
         assert_eq!(rig.value(key).unwrap(), widgets::percent(mix(&rig)));
+    }
+
+    /// The knob at a strip's foot is the selected insert's send, which an edit of that insert moves.
+    #[test]
+    fn a_strip_shows_what_the_selected_insert_sends_it() {
+        let mut rig = rig();
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.run("mixer.select", json!({"insert": 1}));
+        for (level, shown) in [(1.0, "100%"), (0.4, "40%")] {
+            rig.run("mixer.send", json!({"insert": 1, "to": 2, "level": level}));
+            rig.frames(2);
+            assert_eq!(rig.value("mixer.2.send").as_deref(), Some(shown));
+        }
     }
 
     #[test]

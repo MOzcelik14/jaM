@@ -856,9 +856,14 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
             let visible = in_sight(p)?;
-            for clip in chosen() {
+            let began = s.gesture_base("playlist.moveClips", p);
+            for (i, clip) in list.iter().filter_map(|i| Some((*i, s.project.clips.get(*i)?))) {
                 let to = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
-                fits_track(&s.project, to, &clip.source)?;
+                // A drag may bring a clip back to the track it took it from, locked or not.
+                let home = began.and_then(|began| began.clips.get(i)).is_some_and(|from| from.track == to && from.source == clip.source);
+                if !home {
+                    fits_track(&s.project, to, &clip.source)?;
+                }
                 in_sight_of(s, visible, to)?;
             }
         }
@@ -1785,6 +1790,35 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_left_no_room_by_its_parents_arpeggio_starts_nothing_at_a_cut() {
+        use loopcraft_audio::{PlayMode, render_span};
+        use loopcraft_project::PPQ;
+        let mut s = Session::default();
+        let mut synth = || run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].as_u64().unwrap() as usize;
+        let (parent, child) = (synth(), synth());
+        // The parent is heard on the left, the child on the right.
+        s.edit().channels[parent].pan = -1.0;
+        s.edit().channels[child].pan = 1.0;
+        run(&mut s, "channel.layer", json!({"channel": parent, "children": [child]}));
+        run(&mut s, "channel.settings", json!({"channel": parent, "arp": "up", "arp_rate": "1 step"}));
+        run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 60, "len": 12}));
+        run(&mut s, "note.add", json!({"channel": parent, "start": 0, "key": 64, "len": 2 * PPQ}));
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": 2 * PPQ}));
+        run(&mut s, "options.playCutNotes", json!({"on": true}));
+        let render = |s: &Session| render_span(s.project.clone(), s.bank(), 8000, PlayMode::Song, Some((0, 2 * PPQ)), 0.0).0.channels;
+        // The child's chord while its first key is held: both keys, with room or without.
+        let first = |s: &Session| render(s)[1][..200].iter().map(|v| v * v).sum::<f32>();
+        let roomy = first(&s);
+        // The parent's arpeggio and its echoes take every event the first key becomes.
+        run(&mut s, "channel.settings", json!({"channel": parent, "echoes": 16}));
+        let full = first(&s);
+        assert!(roomy > 0.01 && full > roomy * 0.9, "the child still plays the first key: {full} against {roomy}");
+        let whole = render(&s);
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 6}));
+        assert!(render(&s) == whole, "the cut starts nothing the unsliced chord does not play");
+    }
+
+    #[test]
     fn sliced_layers_end_at_each_instruments_note_off() {
         use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
         use loopcraft_project::PPQ;
@@ -1970,6 +2004,15 @@ mod tests {
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1e12}));
         assert_eq!(spans(&s), [(last - 1, 0), (last, 384), (2, 768)]);
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": -1e12}));
+        // A drag brings a clip back to the locked track it left, which takes nothing else, and leaves no undo step.
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": true}));
+        let steps = s.undo.len();
+        let drag = |dtrack: i32, key: &str| json!({"clips": [0], "dtrack": dtrack, "drag": key});
+        run(&mut s, "playlist.moveClips", drag(3, "a"));
+        assert!(s.execute("playlist.moveClips", &drag(-3, "b")).is_err(), "another drag began elsewhere");
+        run(&mut s, "playlist.moveClips", drag(-3, "a"));
+        assert_eq!((spans(&s)[0].0, s.undo.len()), (0, steps));
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": false}));
         // A move that goes nowhere is not an undo step.
         let revision = s.revision;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1, "dtrack": -1}));

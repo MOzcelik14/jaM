@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use crate::autocurve::{self, LineHost};
 use crate::glyphs::Icon;
 use crate::grid::{self, MusicGrid};
-use crate::widgets::{percent, tool_window};
+use crate::widgets::{fine, percent, tool_window};
 use crate::{LoopcraftApp, gesture};
 
 /// How far apart the pencil's points are with snap off.
@@ -89,10 +89,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             window
                 .button_place(ButtonPlace::Body)
                 .footer(|ui, _| show_reading(ui, &project, auto, &reading))
-                .show(ui, |ui, cx| editor(app, ui, cx, &project, clip, auto, &reading))
+                .show(ui, |ui, cx| drop(fine().show(ui, |ui, _| editor(app, ui, cx, &project, clip, auto, &reading))))
         } else {
             window.show(ui, |ui, cx| {
-                properties(app, ui, &project, clip, auto);
+                fine().show(ui, |ui, _| properties(app, ui, &project, clip, auto));
                 publish_history(app, cx);
                 while let Some((_, taken)) = cx.take_command::<EditCommands>() {
                     app.run_fired(&taken);

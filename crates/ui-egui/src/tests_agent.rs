@@ -569,8 +569,7 @@ fn a_count_in_of_two_bars_in_three_four_waits_six_beats_and_keeps_nothing_played
     rig.run("options.precount", json!({"bars": 1}));
     advance(&mut rig, 1.25);
     assert_eq!(transport(&rig), (true, f64::from(start), LeadIn::Count, true), "changing the choice leaves the current count running");
-    let hint_visible =
-        rig.h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Counting in before recording"));
+    let hint_visible = rig.painted().iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Counting in before recording"));
     assert!(hint_visible, "the hint describes the running count after the choice changes");
     assert!(notes(&rig).is_empty());
     advance(&mut rig, 0.25);
@@ -1730,7 +1729,7 @@ fn the_song_position_switches_to_real_time_follows_tempo_automation_and_is_remem
     rig.run("transport.seek", json!({"tick": 768}));
     assert_eq!(shown(&mut rig).as_deref(), Some("Position in time: 0:03:00"));
     let painted = |area: egui::Rect, value: &str| {
-        rig.h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if area.contains(text.pos) && text.galley.text() == value))
+        rig.painted().iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if area.contains(text.pos) && text.galley.text() == value))
     };
     let position = rig.rect("transport.position");
     assert!(painted(position, "M:S:CS"));

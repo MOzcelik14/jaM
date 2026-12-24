@@ -6,21 +6,29 @@ use craft::behavior::NavMove;
 use craft::color_ui::ui::SwatchPalette;
 use craft::theme::{Contrast, Rgba, Srgba};
 use craft::ui::choice::GroupStyle;
+use craft::ui::contract::overlay::Opener;
+use craft::ui::contract::overlay::OverlayFit;
 use craft::ui::contract::{
-    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, Politeness, Props as _, Role, Show as _, Sizing,
+    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, MemoProps, MemoView, Pad, Politeness, Props as _, Role, Show as _,
+    ShowContainer as _, Sizing, ThemeScope,
 };
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::{Select, SelectLook};
+use craft::ui::runtime::Shift;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::focus::KeyUse;
+use craft::ui::runtime::pointer::press_state;
 use craft::ui::style::{StyleCx, SurfaceKind};
 use egui::{Pos2, Rect, Response, Ui};
 use loopcraft_engine::views::Snap;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
+
+use crate::LoopcraftApp;
 
 /// One keyboard stop for a read-only, scrollable log. Expose the whole history
 /// even when only a few messages fit in its viewport.
@@ -81,6 +89,55 @@ impl History {
 pub(crate) fn menu_or_modal_open(ctx: &egui::Context) -> bool {
     use craft::ui::runtime::overlay::{OpenFilter, any_open, open_popups};
     any_open(ctx, OpenFilter::AnyModal) || !open_popups(ctx).is_empty()
+}
+
+/// The running pass while a replayed view must run in every pass: an open menu reads lists that change outside the project.
+/// A release elsewhere is no reason to run: a view that lays out again in its frame would lose the drop it makes.
+pub(crate) fn live_pass(ui: &Ui) -> Option<u64> {
+    menu_or_modal_open(ui.ctx()).then(|| ui.ctx().cumulative_pass_nr())
+}
+
+/// What a part shown by [`kept`] reads.
+#[derive(MemoProps)]
+struct Kept<'a, R> {
+    shown: u64,
+    live_pass: Option<u64>,
+    #[memo_props(covered_by = "shown", reason = "the caller hashes what the part shows. Input runs the part before it edits")]
+    app: &'a mut LoopcraftApp,
+    #[memo_props(covered_by = "shown", reason = "each id has one body")]
+    show: fn(&mut LoopcraftApp, &mut Ui) -> R,
+}
+
+/// Shows the part `id` of a panel, which runs again only when `shown` (all it draws from the app) changes or input reaches
+/// it. What it returns is about its layout only: a replay returns it again.
+pub(crate) fn kept<R>(
+    app: &mut LoopcraftApp,
+    ui: &mut Ui,
+    id: &'static str,
+    shown: impl std::hash::Hash,
+    show: fn(&mut LoopcraftApp, &mut Ui) -> R,
+) -> Option<R>
+where
+    R: Clone + PartialEq + Shift + Send + Sync + 'static,
+{
+    let kept = Kept { shown: hash_of(shown), live_pass: live_pass(ui), app, show };
+    // One layout version: the key changes in every pass a menu is open, and a new version would measure the part afresh each time.
+    let part = MemoView::new(id, kept, |kept: &mut Kept<'_, R>, ui| (kept.show)(kept.app, ui));
+    part.shown_out_of_view().layout_version(0).show(ui)
+}
+
+/// What a replayed view shows, as one number to key it by.
+pub(crate) fn hash_of(shown: impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut state = DefaultHasher::new();
+    shown.hash(&mut state);
+    state.finish()
+}
+
+/// Whether a right click landed on `anchor` in this pass. Asking where it landed reads the pointer, which would run the
+/// memoized view around `anchor` again on every move, so ask only in a pass that brings a release.
+pub(crate) fn right_clicked(anchor: &Response) -> bool {
+    press_state(&anchor.ctx).release.is_some() && Opener::context_release_at(anchor).is_some()
 }
 
 /// Speak tenths of a percent without a trailing zero at whole values.
@@ -230,12 +287,51 @@ pub(crate) fn snap_picker(ui: &mut Ui, key: &str, main: Snap, local: Option<Snap
         .chain(SNAPS.iter().enumerate().map(|(n, snap)| Entry::new(n + 1, snap.label()).key((n + 1).to_string())))
         .collect();
     let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
-    let picked = Select::new("Snap", Bind::given(current), &entries)
-        .lists_every_option()
-        .automation_key(key.to_owned())
-        .tooltip("Snap in this window: a grid of its own, or Main to follow the toolbar's")
-        .show(ui);
-    picked.value().map(|n| n.checked_sub(1).and_then(|at| SNAPS.get(at)).copied())
+    let picked = fine()
+        .show(ui, |ui, _| {
+            Select::new("Snap", Bind::given(current), &entries)
+                .lists_every_option()
+                .automation_key(key.to_owned())
+                .tooltip("Snap in this window: a grid of its own, or Main to follow the toolbar's")
+                .show(ui)
+                .value()
+                .copied()
+        })
+        .inner
+        .flatten();
+    picked.map(|n| n.checked_sub(1).and_then(|at| SNAPS.get(at)).copied())
+}
+
+/// `window` opening `controls` controls wide and high, and resizable from there: what it lists comes and goes
+/// without moving its edges.
+pub(crate) fn opening<'a>(window: Dialog<'a>, ui: &Ui, controls: egui::Vec2) -> Dialog<'a> {
+    let size = controls * Env::of(ui).tokens.size.control.md;
+    window.overlay(|layer| layer.fit(OverlayFit::Resizable).size(size))
+}
+
+/// What a tool window holds, lettered a step smaller than the desk.
+pub(crate) fn fine() -> Stack<'static> {
+    built_apart(|| Stack::new().theme(crate::theme::fine(ThemeScope::new())))
+}
+
+/// The inset a tool window's lists and controls stand in.
+pub(crate) fn inset() -> Stack<'static> {
+    fine().surface(SurfaceKind::Canvas).pad(Pad::Control)
+}
+
+/// The inset a picker's lists stand in, the chosen row in the accent.
+pub(crate) fn picker_inset(ui: &Ui) -> Stack<'static> {
+    picker_stack(crate::theme::Part::Picker.scope(ui))
+}
+
+/// The inset of the plugin picker: its tiles letter a plugin's name as a title, which the roomier density has at the
+/// size of a control's text.
+pub(crate) fn plugin_inset(ui: &Ui) -> Stack<'static> {
+    picker_stack(crate::theme::Part::Picker.scope(ui).density(craft::theme::Size::Comfortable))
+}
+
+fn picker_stack(scope: ThemeScope) -> Stack<'static> {
+    built_apart(|| Stack::new().theme(crate::theme::fine(scope)).surface(SurfaceKind::Canvas).pad(Pad::Control))
 }
 
 /// A tool window as all of them are: modeless (the workspace behind it stays live), titled `title`,

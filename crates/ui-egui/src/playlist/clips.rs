@@ -4,11 +4,11 @@
 //! waveform and fade ramps of a sound, the X where two clips cross over, a group's bracket), the
 //! gain and fade handles' edits, and the clip menu.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, SelectionChange};
+use craft::behavior::{CancelReason, EditEvent, EditEvents, SelectionChange};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::TrackEvent;
 use craft::timeline::ui::{ClipContent, ClipFace, ClipHandleEdit, ContextTarget, LineOwner, ValueLineEdit};
@@ -367,11 +367,16 @@ pub(super) fn events(
     rows: &[super::TimelineRow],
     ctx: &egui::Context,
 ) {
-    // Let the originating lane retain the gesture until release. Dropping
-    // on another row then moves the same clips under the horizontal edit's
-    // undo key. Group headers and space off the stack take no drops.
-    let destination = event.pointer.and_then(|at| rows.iter().find(|row| row.visible.y_range().contains(at.y))).map(|row| row.track);
-    clip_edits(app, &event.clip, stretch_min, destination);
+    // A clip that leaves its row takes the row's hold on the press with it, so the playlist
+    // carries a move itself from its first motion. A drag that began and ended in one pass is
+    // over by now: its row's report is applied where it was dropped.
+    take_move(app, project, &event.clip, track, rows, ctx);
+    if !event.clip.iter().any(|edit| edit.id().is_some() && edit.id() == app.playlist.taken) {
+        // Follow the pointer across visible rows while the source lane keeps the press.
+        // A group header or space off the stack leaves the clips on the last valid row.
+        let destination = event.pointer.and_then(|at| rows.iter().find(|row| row.visible.y_range().contains(at.y))).map(|row| row.track);
+        clip_edits(app, &event.clip, stretch_min, destination);
+    }
     lay(app, event, track, ctx);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
     // Mute owns pointer presses as a cross-track sweep. Its remaining single-clip
@@ -516,11 +521,52 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize, ctx: &egui::Con
     }
 }
 
+/// Takes over the move of clips that track `track`'s row began ([`super::pointers::carry`]).
+fn take_move(app: &mut LoopcraftApp, project: &Project, edits: &EditEvents<ClipEdit>, track: usize, rows: &[super::TimelineRow], ctx: &egui::Context) {
+    // A Shift press on the body copies: the clip stays where it is.
+    if app.playlist.held_drag.is_some() {
+        return;
+    }
+    let taken = app.playlist.taken;
+    let begun = edits.iter().find_map(|edit| match edit {
+        EditEvent::Update { id, value: ClipEdit::Move { clips, .. }, .. } if Some(*id) != taken => Some((*id, clips)),
+        _ => None,
+    });
+    let Some((id, ids)) = begun else { return };
+    // The row's own report of this drag was applied already.
+    if app.playlist.dragged.as_ref().is_some_and(|dragged| dragged.key == gesture::drag_key("clip", id)) {
+        return;
+    }
+    let clips: Vec<usize> = ids.iter().map(|id| id.0 as usize).filter(|i| project.clips.get(*i).is_some()).collect();
+    let (Some(origin), Some(row)) = (ctx.input(|input| input.pointer.press_origin()), rows.iter().find(|row| row.track.0 as usize == track)) else { return };
+    let at = grid::app_tick(app.playlist.view.time_at(origin.x, row.lane_left));
+    let under = |i: &&usize| project.clips.get(**i).is_some_and(|c| c.track == track && (c.start as f32..=c.end() as f32).contains(&at));
+    let Some((clip, c)) = clips.iter().rev().find(under).and_then(|i| Some((*i, project.clips.get(*i)?))) else { return };
+    let from = (c.start, c.track);
+    let carried = super::Carried { clip, from, grab: at - c.start as f32, asked: Cell::new(from), left: RefCell::new(Arc::clone(&app.session.project)), clips };
+    app.playlist.carried = gesture::Placement::carry(ctx, app.session.revision, id, "clip", origin, carried);
+    if app.playlist.carried.is_some() {
+        app.playlist.taken = Some(id);
+    }
+}
+
 /// Applies the moves and edge trims a row reported as the steps of their gesture (one undo step
 /// per gesture). An edit carries its shift since the press, so each step applies the part not
 /// yet applied (`Playlist::dragged`). STR or Shift on either edge of an audio clip stretches what it plays.
 fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min: u32, destination: Option<TrackId>) {
-    let dropped = destination.filter(|_| edits.committed().is_some());
+    // On Escape the track returns its idle edit, which has no clip IDs. Undo only the
+    // live movement of this press, and never use stale indices after a project change.
+    if let Some(EditEvent::Cancel { id, reason: CancelReason::Escape, .. }) = edits.ended()
+        && let Some(held) = &app.playlist.dragged
+        && held.key == gesture::drag_key("clip", *id)
+        && !held.moving.is_empty()
+        && held.revision == app.session.revision
+    {
+        let params = json!({"clips": held.moving, "dstart": -held.ticks, "dtrack": -held.tracks, "inSight": true, "drag": held.key});
+        app.clip_command("playlist.moveClips", params);
+        app.playlist.dragged = None;
+        return;
+    }
     for (edit, key) in gesture::steps(edits, "clip") {
         let (done_t, done_k, mut stretch_from) = match (&key, &app.playlist.dragged) {
             (Some(now), Some(held)) if now == &held.key => (held.ticks, held.tracks, held.stretch_from),
@@ -528,15 +574,23 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min:
         };
         let at = |t: Tick| grid::app_tick(t).round() as i64;
         let mut params = serde_json::Map::new();
+        let mut moving = Vec::new();
         let (command, total) = match edit {
             ClipEdit::Move { clips, delta, origin_track, track_delta, .. } => {
-                let k = dropped.zip(origin_track).map_or(i64::from(track_delta), |(to, from)| to.0 as i64 - from.0 as i64);
+                let k = match (destination, origin_track) {
+                    (Some(to), Some(from)) => to.0 as i64 - from.0 as i64,
+                    (None, Some(_)) if track_delta == 0 => done_k,
+                    _ => i64::from(track_delta),
+                };
                 let d = at(delta);
-                let clips: Vec<usize> = clips.iter().map(|id| id.0 as usize).filter(|i| app.session.project.clips.get(*i).is_some()).collect();
-                if clips.is_empty() || (d == done_t && k == done_k) {
+                if d == done_t && k == done_k {
                     continue;
                 }
-                params.insert("clips".into(), json!(clips));
+                moving = clips.iter().map(|id| id.0 as usize).filter(|i| app.session.project.clips.get(*i).is_some()).collect();
+                if moving.is_empty() {
+                    continue;
+                }
+                params.insert("clips".into(), json!(moving));
                 params.insert("dstart".into(), json!(d - done_t));
                 params.insert("dtrack".into(), json!(k - done_k));
                 // (Grouped clips on a folded group's tracks stay where they are.)
@@ -597,8 +651,15 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min:
         if let Some(key) = &key {
             params.insert("drag".into(), json!(key));
         }
-        if app.clip_command(command, Value::Object(params)).is_some() {
-            app.playlist.dragged = key.map(|key| ClipDrag { key, ticks: total.0, tracks: total.1, stretch_from });
+        if let Some(result) = app.clip_command(command, Value::Object(params)) {
+            // A group stops as a whole at the first or last track. Keep the distance
+            // actually travelled, or reversing there moves the group back too early.
+            let (ticks, tracks) = if !moving.is_empty() {
+                (done_t.saturating_add(result["dstart"].as_i64().unwrap_or_default()), done_k.saturating_add(result["dtrack"].as_i64().unwrap_or_default()))
+            } else {
+                total
+            };
+            app.playlist.dragged = key.map(|key| ClipDrag { key, ticks, tracks, moving, revision: app.session.revision, stretch_from });
         }
     }
 }

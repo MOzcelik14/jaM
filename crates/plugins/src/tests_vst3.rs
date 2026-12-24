@@ -393,7 +393,19 @@ impl Component {
 }
 
 /// The stand-in behind a split component's interface pointer.
+///
+/// # Safety
+/// `this` is a pointer [`Component::make`] handed out (or `query` handed back), and the caller
+/// holds a reference to it for as long as the returned borrow is used.
 unsafe fn stand<'a, T>(this: *mut T) -> &'a Stand {
+    // SAFETY: every interface pointer to the component is the address of its `Box`: `Component`
+    // is `repr(C)` with the vtable pointer first, and `make` and `query` hand out that address
+    // itself. The host calls through it only while it holds a reference, so the `Box` is alive and
+    // stays so for the call; the callbacks below use the borrow only within their own call and
+    // never release, so it ends before any release can free the component. It is a shared borrow,
+    // and `Stand` changes only through its `Cell` and `RefCell`, which need one caller at a time:
+    // the host makes component calls (setup, state, teardown) one after another on its main
+    // thread, and audio runs through the processor `query` hands out, a separate `Stand`.
     unsafe { &(*this.cast::<Component>()).stand }
 }
 
@@ -411,9 +423,13 @@ static COMPONENT: IComponentVtbl = IComponentVtbl {
 };
 
 unsafe extern "system" fn query(this: *mut FUnknown, iid: *const TUID, obj: *mut *mut c_void) -> tresult {
+    // SAFETY: the host passes an interface id and a slot for the answer, both valid for the call
+    // or null; null is refused here.
     let (Some(iid), Some(obj)) = (unsafe { iid.as_ref() }, unsafe { obj.as_mut() }) else { return kInvalidArgument };
     let iid = iid.map(byte);
     if [FUnknown::IID, IPluginBase::IID, IComponent::IID].contains(&iid) {
+        // SAFETY: `this` is the live component the host queried through (see `stand`); the
+        // reference this takes is the one the host gets back in `obj` and releases later.
         unsafe { add_ref(this) };
         *obj = this.cast();
         kResultOk
@@ -427,49 +443,72 @@ unsafe extern "system" fn query(this: *mut FUnknown, iid: *const TUID, obj: *mut
 }
 
 unsafe extern "system" fn add_ref(this: *mut FUnknown) -> uint32 {
+    // SAFETY: the caller holds a reference to the component (see `stand`), so its `Box` is alive;
+    // the borrow ends with this statement, and the count is atomic, so other holders may count too.
     unsafe { &*this.cast::<Component>() }.refs.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 unsafe extern "system" fn release(this: *mut FUnknown) -> uint32 {
+    // SAFETY: the caller gives up a reference it holds, so the `Box` is alive until the count goes
+    // down; the borrow ends with this statement, before the `Box` may be freed below.
     let left = unsafe { &*this.cast::<Component>() }.refs.fetch_sub(1, Ordering::SeqCst) - 1;
     if left == 0 {
         RELEASED.lock().unwrap().push("component");
+        // SAFETY: `this` is the pointer `Box::into_raw` gave `make` (see `stand`). The count is
+        // atomic, so only the release that takes it from one to nothing sees `left == 0`: that one
+        // held the last reference, nobody else can reach the component, and it is freed once.
         drop(unsafe { Box::from_raw(this.cast::<Component>()) });
     }
     left
 }
 
 unsafe extern "system" fn initialize(this: *mut IPluginBase, context: *mut FUnknown) -> tresult {
+    // SAFETY: the host calls through a component it holds a reference to (see `stand`), and the
+    // borrow lasts only for this call. `context` is only passed on, never read.
     unsafe { stand(this).initialize(context) }
 }
 unsafe extern "system" fn terminate(this: *mut IPluginBase) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).terminate() }
 }
 unsafe extern "system" fn no_controller(this: *mut IComponent, class_id: *mut TUID) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).getControllerClassId(class_id) }
 }
 unsafe extern "system" fn io_mode(this: *mut IComponent, mode: IoMode) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).setIoMode(mode) }
 }
 unsafe extern "system" fn bus_count(this: *mut IComponent, kind: MediaType, dir: BusDirection) -> int32 {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).getBusCount(kind, dir) }
 }
 unsafe extern "system" fn bus_info(this: *mut IComponent, kind: MediaType, dir: BusDirection, index: int32, bus: *mut BusInfo) -> tresult {
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `bus` for null before writing
+    // through it; it is the host that passes a `BusInfo` of its own, valid and lent to this call
+    // alone until it returns.
     unsafe { stand(this).getBusInfo(kind, dir, index, bus) }
 }
 unsafe extern "system" fn routing_info(this: *mut IComponent, input: *mut RoutingInfo, output: *mut RoutingInfo) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).getRoutingInfo(input, output) }
 }
 unsafe extern "system" fn activate_bus(this: *mut IComponent, kind: MediaType, dir: BusDirection, index: int32, on: TBool) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).activateBus(kind, dir, index, on) }
 }
 unsafe extern "system" fn set_active(this: *mut IComponent, on: TBool) -> tresult {
+    // SAFETY: as in `initialize`.
     unsafe { stand(this).setActive(on) }
 }
 unsafe extern "system" fn set_state(this: *mut IComponent, state: *mut IBStream) -> tresult {
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `state` for null before reading
+    // from it; it is the host that passes a live stream it keeps open until the call returns.
     unsafe { stand(this).setState(state) }
 }
 unsafe extern "system" fn get_state(this: *mut IComponent, state: *mut IBStream) -> tresult {
+    // SAFETY: `this` as in `initialize`. The stand-in only checks `state` for null before writing
+    // to it; it is the host that passes a live stream it keeps open until the call returns.
     unsafe { stand(this).getState(state) }
 }
 
@@ -539,6 +578,8 @@ impl IPluginFactoryTrait for Factory {
             if iid != IComponent::IID {
                 return kResultFalse;
             }
+            // SAFETY: the host passes a slot for the object, valid for the call; the one reference
+            // `make` starts with is the host's, which its release gives back.
             unsafe { *obj = Component::make() };
             return kResultOk;
         }
@@ -627,6 +668,36 @@ fn a_bundle_that_crashes_as_its_factory_is_released_says_so_and_stays_loaded() {
 }
 
 #[test]
+#[cfg(guarded)]
+fn a_scan_leaves_out_a_bundle_that_crashes_as_it_is_let_go() {
+    use crate::scan::{read_answer, reply, scan_files, vst3_found};
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::temp_dir().join(format!("loopcraft-brittle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, cache) = (dir.join("brittle.vst3"), dir.join("plugins.json"));
+    std::fs::write(&file, b"stands for the bundle").unwrap();
+    // What the scanning process does with the file and prints, as the app reads it.
+    let look = |path: &Path| {
+        let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: false, crashes: true }).to_com_ptr().unwrap();
+        let module = Module::with_factory(factory, path, Some(Box::new(Closing)))?;
+        assert!(!module.plugins.is_empty(), "it lists its classes before it goes");
+        read_answer(&reply(vst3_found(module, &path.to_string_lossy())))
+    };
+    let (found, skipped) = scan_files(look, vec![file.clone()], Some(&cache));
+    assert!(found.is_empty(), "{found:?}");
+    assert!(matches!(&skipped[..], [why] if why.contains("crashed")), "{skipped:?}");
+    // And so it is cached: why it was left out, and none of the classes it listed.
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    let entry = &kept["entries"][0];
+    assert_eq!(entry["error"].as_str(), Some(skipped[0].as_str()));
+    assert_eq!(entry["found"].as_array().map(Vec::len), Some(0), "{entry}");
+    // The next scan reports it from the cache, without loading it again.
+    let (found, again) = scan_files(|_| panic!("looked at again"), vec![file], Some(&cache));
+    assert!(found.is_empty() && again == skipped, "{found:?} {again:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_copy_that_goes_lets_its_processor_go_before_its_component() {
     let _module = module();
     let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -638,6 +709,21 @@ fn a_copy_that_goes_lets_its_processor_go_before_its_component() {
     assert!(RELEASED.lock().unwrap().is_empty());
     drop(split);
     assert_eq!(*RELEASED.lock().unwrap(), ["processor", "component"]);
+}
+
+#[test]
+fn the_last_copy_to_go_lets_its_plugin_go_before_its_bundle() {
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    RELEASED.lock().unwrap().clear();
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: true, crashes: false }).to_com_ptr().unwrap();
+    let module = Module::with_factory(factory, Path::new("last.vst3"), None).unwrap();
+    remember(&module);
+    let split = load(Path::new("last.vst3"), &hex(&SPLIT.map(|b| b as std::ffi::c_char)), &[], 48000.0, 512).unwrap();
+    // The copy holds the bundle on its own now.
+    drop(module);
+    assert!(RELEASED.lock().unwrap().is_empty());
+    drop(split);
+    assert_eq!(*RELEASED.lock().unwrap(), ["processor", "component", "factory"]);
 }
 
 #[test]

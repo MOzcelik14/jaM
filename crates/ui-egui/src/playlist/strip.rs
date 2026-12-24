@@ -9,6 +9,7 @@ use craft::ui::contract::{
     Bind, CollectionEvent, Entry, MemoProps, MemoView, PadEdges, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
 };
 use craft::ui::display::Divider;
+use craft::ui::layout_components::Row;
 use craft::ui::list::{LabelLeast, List, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
@@ -20,6 +21,7 @@ use serde_json::json;
 use super::Tool;
 use crate::glyphs::{self, Icon};
 use crate::project_picker::picker_row;
+use crate::theme::{self, Part};
 use crate::{LoopcraftApp, widgets};
 
 /// Each tool with its automation name and hint.
@@ -49,8 +51,8 @@ pub(super) fn title(name: &str) -> String {
 /// the moving playhead. The selected clips are read only when a command runs.
 #[derive(MemoProps)]
 struct ToolInputs<'a> {
-    generation: u64,
-    revision: u64,
+    /// The names of the arrangements, and which one is open.
+    arrangements: u64,
     tool: u8,
     follow: bool,
     tempo_lane: bool,
@@ -60,8 +62,8 @@ struct ToolInputs<'a> {
     snap: Option<u8>,
     live_pass: Option<u64>,
     #[memo_props(
-        covered_by = "generation",
-        reason = "generation and revision cover the arrangement menu. The editing modes, Follow and both snap choices are keyed separately"
+        covered_by = "arrangements",
+        reason = "arrangements covers the arrangement menu. The editing modes, Follow and both snap choices are keyed separately"
     )]
     app: &'a mut LoopcraftApp,
 }
@@ -72,9 +74,9 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let view = &app.session.view;
     // A menu can receive input outside the header. Keep its actions live through release.
     let live = widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+    let project = &app.session.project;
     let inputs = ToolInputs {
-        generation: app.desk.project_generation(),
-        revision: app.session.revision,
+        arrangements: widgets::hash_of((project.arrangement, project.arrangements.iter().map(|arrangement| &arrangement.name).collect::<Vec<_>>())),
         tool: view.arrange.tool as u8,
         follow: app.session.record.auto_scroll,
         tempo_lane: view.arrange.tempo_lane,
@@ -99,8 +101,10 @@ fn tool_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
                 Entry::new(*tool, title(name)).icon(glyphs::tool_icon(*tool).id()).description(*hint).full_key(format!("playlist.tool.{name}"))
             })
             .collect();
-        let picked = Segmented::new("Tool", Bind::given(app.session.view.arrange.tool), &entries).automation_key("playlist.tool").show(ui);
-        if let Some(tool) = picked.events.committed() {
+        let picked = Row::new()
+            .theme(Part::Bright.scope(ui))
+            .show(ui, |ui, _| Segmented::new("Tool", Bind::given(app.session.view.arrange.tool), &entries).automation_key("playlist.tool").show(ui));
+        if let Some(tool) = picked.inner.as_ref().and_then(|picked| picked.events.committed()) {
             app.session.view.arrange.tool = *tool;
         }
 
@@ -114,55 +118,60 @@ fn tool_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("options.autoScroll", json!({}));
         }
 
-        // The zooms, then the switch of the tempo and signature lane.
-        for (key, caption, label, command) in [
-            ("playlist.zoom.fit", "FIT", "Zoom to fit the song", "playlist.zoomFit"),
-            ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection"),
-        ] {
-            if Button::new(caption).variant(Variant::GHOST).tooltip(label).automation_key(key).show(ui).clicked() {
-                app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
-            }
-        }
-        let lane = ToggleButton::new("BPM", Bind::given(app.session.view.arrange.tempo_lane))
-            .variant(Variant::GHOST)
-            .tooltip("Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler")
-            .automation_key("playlist.tempoLane")
-            .show(ui);
-        if lane.events.committed().is_some() {
-            app.exec("playlist.tempoLane", json!({"clips": app.playlist.selected}));
-        }
-
-        if ToggleButton::new("Step drawing", Bind::given(app.session.view.arrange.step_draw))
-            .painted("Step")
-            .variant(Variant::GHOST)
-            .tooltip("Step drawing on automation clips. Hold Shift to keep the previous level until each crossing")
-            .automation_key("playlist.stepDraw")
-            .show(ui)
-            .events
-            .committed()
-            .is_some()
-        {
-            app.exec("playlist.stepDraw", json!({}));
-        }
-        if ToggleButton::new("STR: stretch mode", Bind::given(app.session.view.arrange.stretch_mode))
-            .painted("STR")
-            .variant(Variant::GHOST)
-            .tooltip("STR: stretch mode. Drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)")
-            .automation_key("playlist.stretch")
-            .show(ui)
-            .events
-            .committed()
-            .is_some()
-        {
-            app.exec("playlist.stretchMode", json!({}));
-        }
-        arrangements(app, ui, &project);
+        let _ = Row::new().theme(Part::Quiet.scope(ui)).show(ui, |ui, _| captions(app, ui, &project));
 
         // The playlist's own snap, or Main: the toolbar's.
         if let Some(snap) = widgets::snap_picker(ui, "playlist.snap", app.session.view.snap, app.session.view.arrange.snap) {
             app.exec("playlist.snap", json!({"snap": snap}));
         }
     });
+}
+
+/// The keys lettered in small capitals: the zooms, the editing modes and the arrangement menu.
+fn captions(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
+    // The zooms, then the switch of the tempo and signature lane.
+    for (key, caption, label, command) in [
+        ("playlist.zoom.fit", "FIT", "Zoom to fit the song", "playlist.zoomFit"),
+        ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection"),
+    ] {
+        if Button::new(caption).variant(Variant::GHOST).tooltip(label).automation_key(key).show(ui).clicked() {
+            app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
+        }
+    }
+    let lane = ToggleButton::new("BPM", Bind::given(app.session.view.arrange.tempo_lane))
+        .variant(Variant::GHOST)
+        .tooltip("Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler")
+        .automation_key("playlist.tempoLane")
+        .show(ui);
+    if lane.events.committed().is_some() {
+        app.exec("playlist.tempoLane", json!({"clips": app.playlist.selected}));
+    }
+
+    if ToggleButton::new("Step drawing", Bind::given(app.session.view.arrange.step_draw))
+        .painted("STEP")
+        .variant(Variant::GHOST)
+        .tooltip("Step drawing on automation clips. Hold Shift to keep the previous level until each crossing")
+        .automation_key("playlist.stepDraw")
+        .show(ui)
+        .events
+        .committed()
+        .is_some()
+    {
+        app.exec("playlist.stepDraw", json!({}));
+    }
+    if ToggleButton::new("STR: stretch mode", Bind::given(app.session.view.arrange.stretch_mode))
+        .painted("STR")
+        .variant(Variant::GHOST)
+        .tooltip("STR: stretch mode. Drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)")
+        .automation_key("playlist.stretch")
+        .show(ui)
+        .events
+        .committed()
+        .is_some()
+    {
+        app.exec("playlist.stretchMode", json!({}));
+    }
+    arrangements(app, ui, project);
 }
 
 /// The arrangement key (`playlist.arrangement`). Its menu lists the arrangements with the current one
@@ -235,17 +244,14 @@ fn open_hints(piano: bool) -> (&'static str, &'static str) {
 /// project edits, the placement source, the selection and its editing preference.
 #[derive(MemoProps)]
 struct PickerInputs<'a> {
-    generation: u64,
-    revision: u64,
+    /// The names and colours of the patterns and automation clips.
+    rows: u64,
     pattern: usize,
     source: Option<usize>,
     picks: Option<Vec<usize>>,
     piano: bool,
     live_pass: Option<u64>,
-    #[memo_props(
-        covered_by = "generation",
-        reason = "generation and revision track names and colours. The placement source, picks and editing preference are keyed separately"
-    )]
+    #[memo_props(covered_by = "rows", reason = "rows tracks names and colours. The placement source, picks and editing preference are keyed separately")]
     data: (&'a mut LoopcraftApp, &'a std::sync::Arc<Project>),
 }
 
@@ -262,9 +268,10 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::A
     // Keep the pressed row live through a context-menu release. The menu
     // can then act on that row even after the pointer leaves the picker.
     let live = widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+    let patterns: Vec<_> = project.patterns.iter().map(|pattern| (&pattern.name, pattern.color)).collect();
+    let automation: Vec<_> = project.automation.iter().map(|clip| (&clip.name, clip.color)).collect();
     let inputs = PickerInputs {
-        generation: app.desk.project_generation(),
-        revision: app.session.revision,
+        rows: widgets::hash_of((patterns, automation)),
         pattern: app.session.pattern,
         source: app.playlist.source,
         picks: app.session.view.arrange.pattern_picks.clone(),
@@ -293,37 +300,41 @@ fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::Arc<Pro
             Selection::new(items, Some(current), Some(Source::Pattern(app.session.pattern)))
         }
     };
-    let out = List::new("Patterns")
-        .select(SelectMode::Multi)
-        .current(Some(current))
-        .primary_picks(true)
-        .select_all(false)
-        .selection(Bind::given(selection))
-        .tooltip("Pattern: click to select it, then click the grid to place it")
-        .automation_key("playlist")
-        .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| {
-            let placed = *row == current;
-            match *row {
-                Source::Pattern(i) => {
-                    let pattern = project.patterns.get(i);
-                    let row = picker_row(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()), pattern.map_or([90, 90, 90], |p| p.color))
-                        .label_least(LabelLeast::Short)
-                        .tooltip(row_hint)
-                        .automation_key(format!("playlist.pattern{i}"))
-                        .trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(Icon::Draw.id())), key_hint)
-                        .trailing_key(format!("playlist.pattern{i}.open"));
-                    if placed { row.description("Placed by a click on the grid.") } else { row }
+    // One pick is framed as the pattern a click places; several are filled too.
+    let part = if app.session.view.arrange.pattern_picks.is_none() { Part::Framed.scope(ui) } else { theme::own(ui) };
+    let shown = Row::new().fill().theme(part).show(ui, |ui, _| {
+        List::new("Patterns")
+            .select(SelectMode::Multi)
+            .current(Some(current))
+            .primary_picks(true)
+            .select_all(false)
+            .selection(Bind::given(selection.clone()))
+            .tooltip("Pattern: click to select it, then click the grid to place it")
+            .automation_key("playlist")
+            .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| {
+                let placed = *row == current;
+                match *row {
+                    Source::Pattern(i) => {
+                        let pattern = project.patterns.get(i);
+                        let row = picker_row(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()), pattern.map_or([90, 90, 90], |p| p.color))
+                            .label_least(LabelLeast::Short)
+                            .tooltip(row_hint)
+                            .automation_key(format!("playlist.pattern{i}"))
+                            .trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(Icon::Draw.id())), key_hint)
+                            .trailing_key(format!("playlist.pattern{i}.open"));
+                        if placed { row.description("Placed by a click on the grid.") } else { row }
+                    }
+                    Source::Automation(i) => {
+                        let clip = project.automation.get(i);
+                        picker_row(clip.map_or_else(|| "?".to_owned(), |a| a.name.clone()), clip.map_or([90, 90, 90], |a| a.color))
+                            .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
+                            .automation_key(format!("playlist.automation{i}"))
+                    }
                 }
-                Source::Automation(i) => {
-                    let clip = project.automation.get(i);
-                    picker_row(clip.map_or_else(|| "?".to_owned(), |a| a.name.clone()), clip.map_or([90, 90, 90], |a| a.color))
-                        .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
-                        .automation_key(format!("playlist.automation{i}"))
-                }
-            }
-            .corner_mark(placed)
-            .ink(if placed { RowInk::Normal } else { RowInk::Muted })
-        });
+                .ink(if placed { RowInk::Normal } else { RowInk::Muted })
+            })
+    });
+    let Some(out) = shown.inner else { return };
     let (mut chosen, mut removed, mut opened, mut picked) = (None, None, None, None);
     for event in out.events {
         match event {

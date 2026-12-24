@@ -39,7 +39,7 @@ use craft::ui::contract::{
     Trigger,
 };
 use craft::ui::display::Text;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem, MenuRow, menu_rows};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::{Politeness, announce};
@@ -1093,8 +1093,8 @@ impl LoopcraftApp {
     }
 }
 
-/// The header holds the tools, the channel and the scale. The ghost controls start the
-/// next row ([`strip`]) so both stay visible beside the editor tabs on a tiled desk.
+/// The header holds the tools, the kind of note drawn, the grid's snap, the channel and the
+/// scale's root; the rest is in the next row ([`strip`]), beside the editor tabs on a tiled desk.
 /// `cx` is the header's instance of the roll's
 /// command scope: what is fired at it with focus on a tool, this runs as the body does.
 pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
@@ -1108,38 +1108,53 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let channels: Vec<Entry<usize>> = project.channels.iter().enumerate().map(|(i, c)| Entry::new(i, c.name.clone()).key(i.to_string())).collect();
     // PLAN: the sheet keeps `cycled` (click for the next root or scale, right-click for the one before); the root and the scale are `Select`s by decision, so it has no caller left and goes, as `caption_key` does.
     let roots: Vec<Entry<u8>> = NOTE_NAMES.iter().enumerate().map(|(i, name)| Entry::new(i as u8, *name).key(i.to_string())).collect();
-    // Off comes first, then the scales in their order.
-    let kinds: Vec<Entry<String>> = std::iter::once(Entry::new(String::new(), "Scale: Off").key("0"))
-        .chain(SCALES.iter().enumerate().map(|(i, scale)| Entry::new(scale.0.to_owned(), title(scale.0)).key((i + 1).to_string())))
-        .collect();
     let mut chosen = channel;
+    let mut snapped = None;
+    let (main, set) = (app.session.view.snap, app.session.view.piano.clone());
     let piano = &mut app.session.view.piano;
     Bar::new("Piano roll tools", BarKind::Tool).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
-        Segmented::new("Tool", Bind::bound(&mut piano.tool), &tools).automation_key("piano.tool").show(ui);
-        Select::new("Channel", Bind::bound(&mut chosen), &channels)
-            .automation_key("piano.channel")
-            .tooltip("The channel being edited: pick another to edit its notes without leaving the piano roll")
+        let _ = Row::new()
+            .theme(crate::theme::Part::Bright.scope(ui))
+            .show(ui, |ui, _| Segmented::new("Tool", Bind::bound(&mut piano.tool), &tools).automation_key("piano.tool").show(ui));
+        // The kind of note drawn: one of the two, or plain notes with both off.
+        ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
+            .automation_key("piano.slide")
+            .tooltip("Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound")
             .show(ui);
-        Select::new("Scale root", Bind::bound(&mut piano.root), &roots)
-            .automation_key("piano.scale.root")
-            .tooltip("Scale root: pick the key the scale starts on")
+        ToggleButton::new("Portamento", Bind::bound(&mut piano.porta))
+            .painted("Porta")
+            .automation_key("piano.porta")
+            .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
             .show(ui);
-        Select::new("Scale", Bind::bound(&mut piano.scale), &kinds)
-            .automation_key("piano.scale.kind")
-            .tooltip("Scale highlight: pick a scale. Its notes light up on the keys and rows")
-            .show(ui);
-        let snap = ToggleButton::new("Snap", Bind::bound(&mut piano.snap_to_scale))
-            .automation_key("piano.scale.snap")
-            .tooltip("Scale snap: notes drawn and moved land on the highlighted scale")
-            .show(ui);
-        Menu::context("Input scale snap", &snap.response).show(ui, |ui, _| {
-            for (id, label, on) in [("midi", "MIDI input", &mut piano.snap_midi), ("typing", "Typing keyboard", &mut piano.snap_typing)] {
-                if craft::ui::menu::MenuItem::new(label).automation_key(format!("piano.scale.snap.{id}")).check(*on).show(ui).ran {
-                    *on = !*on;
-                }
-            }
+        if let Some(ch) = project.channels.get(channel) {
+            piano.color = color_button(ui, set.color, widgets::srgba_of(ch.color).into());
+        }
+        snapped = widgets::snap_picker(ui, "piano.snap", main, set.snap);
+        widgets::fine().show(ui, |ui, _| {
+            Select::new("Channel", Bind::bound(&mut chosen), &channels)
+                .automation_key("piano.channel")
+                .tooltip("The channel being edited: pick another to edit its notes without leaving the piano roll")
+                .show(ui);
+        });
+        widgets::fine().show(ui, |ui, _| {
+            Select::new("Scale root", Bind::bound(&mut piano.root), &roots)
+                .automation_key("piano.scale.root")
+                .tooltip("Scale root: pick the key the scale starts on")
+                .show(ui);
         });
     });
+    if let Some(snap) = snapped {
+        app.exec("piano.snap", json!({"snap": snap}));
+    }
+    // Slide and portamento take over from each other: the one switched on turns the other off.
+    let piano = &mut app.session.view.piano;
+    if piano.slide && piano.porta {
+        if set.slide {
+            piano.slide = false;
+        } else {
+            piano.porta = false;
+        }
+    }
     if chosen != channel {
         app.exec("channel.select", json!({"channel": chosen}));
     }
@@ -1178,13 +1193,19 @@ fn color_button(ui: &mut Ui, group: u8, channel: Rgba) -> u8 {
     (group % NOTE_COLORS + step) % NOTE_COLORS
 }
 
-/// The second row holds the ghost controls, stamp, view, note tools, note kind and grid snap.
+/// The second row holds the scale, the ghost controls, stamp, view and note tools.
 fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
     let grid = tool_grid(app, &project);
-    let Some(ch) = project.channels.get(channel) else { return };
+    if project.channels.get(channel).is_none() {
+        return;
+    }
     let set = app.session.view.piano.clone();
+    // Off comes first, then the scales in their order.
+    let kinds: Vec<Entry<String>> = std::iter::once(Entry::new(String::new(), "Scale: Off").key("0"))
+        .chain(SCALES.iter().enumerate().map(|(i, scale)| Entry::new(scale.0.to_owned(), title(scale.0)).key((i + 1).to_string())))
+        .collect();
     let stamp_name = |kind: &str| match kind {
         "" => "Stamp: Off".to_owned(),
         STAMP_RUN => "Stamp: Scale run".to_owned(),
@@ -1208,16 +1229,32 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let scale = set.highlighted().map(|(kind, _)| (set.root, kind));
     let mut picks: Vec<Pick> = Vec::new();
     let mut viewed = None;
-    let mut snapped = None;
     let mut taken = Taken::default();
     let (on_grid, step, bar) = (app.piano.on_grid, snap_step(app, project.bar_ticks()), project.bar_ticks());
-    let (main, can_export) = (app.session.view.snap, app.host.files().can_pick());
+    let can_export = app.host.files().can_pick();
     let piano = &mut app.session.view.piano;
     // The row is in the body's instance of the roll's command scope, so the roll's keys act from its controls (L-213).
     roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
     Bar::new("Piano roll options", BarKind::Tool).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         // A body may run twice in a pass: only the last run's picks count.
         picks.clear();
+        widgets::fine().show(ui, |ui, _| {
+            Select::new("Scale", Bind::bound(&mut piano.scale), &kinds)
+                .automation_key("piano.scale.kind")
+                .tooltip("Scale highlight: pick a scale. Its notes light up on the keys and rows")
+                .show(ui);
+        });
+        let snap = ToggleButton::new("Snap", Bind::bound(&mut piano.snap_to_scale))
+            .automation_key("piano.scale.snap")
+            .tooltip("Scale snap: notes drawn and moved land on the highlighted scale")
+            .show(ui);
+        Menu::context("Input scale snap", &snap.response).show(ui, |ui, _| {
+            for (id, label, on) in [("midi", "MIDI input", &mut piano.snap_midi), ("typing", "Typing keyboard", &mut piano.snap_typing)] {
+                if craft::ui::menu::MenuItem::new(label).automation_key(format!("piano.scale.snap.{id}")).check(*on).show(ui).ran {
+                    *on = !*on;
+                }
+            }
+        });
         ToggleButton::new("Ghosts", Bind::bound(&mut piano.ghosts))
             .automation_key("piano.ghosts")
             .tooltip("Ghost notes: show the pattern's other channels faintly behind the grid")
@@ -1226,11 +1263,13 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             .automation_key("piano.ghosts.lock")
             .tooltip("Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel")
             .show(ui);
-        Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
-            .automation_key("piano.stamp")
-            .lists_every_option()
-            .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
-            .show(ui);
+        widgets::fine().show(ui, |ui, _| {
+            Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
+                .automation_key("piano.stamp")
+                .lists_every_option()
+                .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
+                .show(ui);
+        });
         let opener = Button::new("View")
             .automation_key("piano.view")
             .tooltip("View: zoom to the pattern or the selection, keyboard range, key height, velocity shading")
@@ -1254,31 +1293,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             .opened_by(&opener.response, Trigger::Press)
             .show(ui, |ui, _| tools_menu(ui, set.range.is_some(), grid, scale, can_export));
         picks.extend(shown.inner.flatten());
-        // The kind of note drawn: one of the two, or plain notes with both off.
-        ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
-            .automation_key("piano.slide")
-            .tooltip("Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound")
-            .show(ui);
-        ToggleButton::new("Portamento", Bind::bound(&mut piano.porta))
-            .painted("Porta")
-            .automation_key("piano.porta")
-            .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
-            .show(ui);
-        piano.color = color_button(ui, set.color, widgets::srgba_of(ch.color).into());
-        snapped = widgets::snap_picker(ui, "piano.snap", main, set.snap);
     });
-    if let Some(snap) = snapped {
-        app.exec("piano.snap", json!({"snap": snap}));
-    }
-    // Slide and portamento take over from each other: the one switched on turns the other off.
-    let piano = &mut app.session.view.piano;
-    if piano.slide && piano.porta {
-        if set.slide {
-            piano.slide = false;
-        } else {
-            piano.porta = false;
-        }
-    }
     match viewed {
         Some(ViewPick::Zoom(whole)) => zoom(app, whole),
         Some(ViewPick::Keyboard(range)) => {
@@ -1737,7 +1752,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         // own verdict for a pointer, including when the click followed
         // another release in the same input batch. Keyboard requests and
         // an already open menu still go through the regular menu path.
-        let pointer_menu = craft::ui::contract::overlay::Opener::context_release_at(&out.response).is_some();
+        let pointer_menu = widgets::right_clicked(&out.response);
         if right_empty || !pointer_menu {
             let menu = Menu::context("Note tools", &out.response)
                 .focus_mnemonics(true)
