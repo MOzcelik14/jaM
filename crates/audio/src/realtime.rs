@@ -122,6 +122,14 @@ pub(crate) struct Live {
 }
 
 impl Live {
+    /// Sets the pitch of channel `ch` in the copy, over what automation wrote.
+    pub fn set_pitch(&mut self, ch: usize, pitch: f32) {
+        if let Some(channel) = self.project.channels.get_mut(ch) {
+            channel.pitch = pitch;
+            self.moved = true;
+        }
+    }
+
     /// `None` for a project without automation clips or linked Peak Controllers: it plays as it is stored.
     pub fn of(project: &Project) -> Option<Live> {
         let automated = project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. }));
@@ -288,8 +296,8 @@ pub struct Basis {
 
 /// A change made ready for [`Renderer::install`], and afterwards what it replaced.
 pub struct Staged {
-    /// The project, its copy for automation, its bar map and its tempo map.
-    project: Option<(Arc<Project>, Option<Live>, Bars, Arc<TempoMap>)>,
+    /// The project, its copy for automation, its bar map, its tempo map and its notes by start.
+    project: Option<(Arc<Project>, Option<Live>, Bars, Arc<TempoMap>, Arc<crate::channel::Onsets>)>,
     /// Per insert: its new effect chain, or one not built where the renderer keeps its own.
     fx: Vec<FxChain>,
     /// The delays that make up for the effects that look ahead, when they are not the ones before.
@@ -379,7 +387,8 @@ impl Basis {
         let struck = (channels > self.struck).then(|| Vec::with_capacity(channels));
         // The tempo map is made again only when the tempo or what automates it changed.
         let tempos = if TempoMap::fits(&self.project, &project) { self.tempos.clone() } else { Arc::new(TempoMap::of(&project)) };
-        let project = Some((project.clone(), Live::of(&project), project.bars(), tempos));
+        let onsets = Arc::new(crate::channel::Onsets::of(&project));
+        let project = Some((project.clone(), Live::of(&project), project.bars(), tempos, onsets));
         Staged { fx, pdc, scratch, rate: None, hosts, live: None, lanes, rack, envelopes, project, struck, origin: self.origin(None) }
     }
 
@@ -510,7 +519,7 @@ impl Renderer {
                 envelopes.push(envelope);
             }
         }
-        if let Some((project, live, bars, tempos)) = &mut staged.project {
+        if let Some((project, live, bars, tempos, onsets)) = &mut staged.project {
             // The same project again (a command that changed nothing) keeps the copy as the last
             // block left it; another takes over what drove its controllers there.
             if !Arc::ptr_eq(&self.project, project) || self.live.is_none() {
@@ -522,6 +531,7 @@ impl Renderer {
             std::mem::swap(&mut self.project, project);
             std::mem::swap(&mut self.bars, bars);
             std::mem::swap(&mut self.tempos, tempos);
+            std::mem::swap(&mut self.onsets, onsets);
             // A rack edit moves channels: each voice follows its own, and one whose channel is gone ends.
             let (channels, spare) = (&self.project.channels, &mut self.spare);
             self.voices.retain_mut(|v| match channels.iter().position(|ch| ch.id == v.channel_id) {
@@ -537,7 +547,7 @@ impl Renderer {
             // A key held on a channel that is gone can never come up: what it played elsewhere
             // (a layer's children) is let go now.
             let project = self.project.clone();
-            self.let_go(|held| held.is_some_and(|(id, _)| !project.channels.iter().any(|ch| ch.id == id)));
+            self.let_go(|held| held.is_some_and(|key| !project.channels.iter().any(|ch| ch.id == key.channel)));
         }
         // The plugins' new copies, with the project (and rate) they were loaded for: the ones
         // played from now on, and the live ones.
@@ -651,7 +661,7 @@ pub struct Callback {
 }
 
 impl Callback {
-    /// Fills interleaved stereo `out` and never waits longer than [`SPINS`] tries. `clock` reads the host's clock in seconds
+    /// Fills interleaved stereo `out` and never waits longer than `SPINS` tries. `clock` reads the host's clock in seconds
     /// (the engine has none), for the load the renderer reports.
     pub fn fill(&mut self, renderer: &Mutex<Renderer>, out: &mut [f32], mut clock: impl FnMut() -> f64) {
         let started = clock();

@@ -45,6 +45,11 @@ With the draw or select tool, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+drag inside a trimm
 without moving the clip: left to play a later part of the curve. It stops where the curve starts and
 ends. Other clips of the same curve keep playing the part they did.
 
+Every clip of a curve plays that one curve, so editing its points changes them all. To edit one
+placement on its own, click the triangle at the clip's top right or <kbd>Alt</kbd>+right-click the
+clip, then choose **Make unique**. The clip keeps its place and trim and gets a numbered copy of
+the curve with the same target, points, LFO and colour.
+
 ![An automation clip for the Lead track's volume in the playlist, with the menu of one of its points open on the Mode submenu](images/automation-clip.png)
 
 The point menu:
@@ -64,7 +69,8 @@ Select automation clips of one parameter that follow each other, each starting w
 ends (on one track or on several), open the menu of one of them and choose **Merge selected clips**.
 One new clip takes their place on the first clip's track: its curve is what each of them played, at
 the same song positions, and it drives the first clip's parameter. Where two clips meet at the same
-level the new curve has a single point.
+level the new curve has a single point. The selected clips must have matching Min and Max
+settings. The merged clip keeps that output range, including when it is inverted.
 
 The curves of the clips you merged stay as they were, so their other placements in the playlist play
 on unchanged. Undo brings the clips back. Clips with a gap between them, overlapping clips, clips of
@@ -106,6 +112,20 @@ Along the bottom: **Simplify** (drops points a straight line already covers, wit
 the box beside Paste), **Flip vertically**, **Flip horizontally**, **Copy**, **Paste** (after the
 curve's end), **Delete**, **Scale levels** and **LFO…**.
 
+## Output range
+
+Choose **Properties and LFO…** in the clip's menu or **LFO…** in the editor. **Min** sets the
+output at the bottom of the curve and **Max** sets it at the top. Both knobs show the target's
+units, such as dB for a mixer fader. Set **Min** above **Max** to invert the response.
+
+The range applies after the LFO, even when the LFO is off. For example, a range of 0.4 to 0.8
+sends a level of 0.6 at the midpoint. The points and the Playlist drawing stay the same.
+Double-click each knob to restore the full range.
+
+Recording a fader or linked controller writes the curve level for the requested output.
+Moves beyond the range record at the nearest endpoint. When Min and Max match, the clip sends
+that single level. An enabled LFO still modulates the recorded curve before the range is applied.
+
 ## LFO
 
 **Properties and LFO…** in the clip's menu, or **LFO…** in the editor, adds an oscillation on top of
@@ -128,19 +148,45 @@ the export, the random shape included.
 ## Recording automation
 
 1. Switch on **Options ▸ Record automation**.
-2. Arm **Record** and play the song.
-3. Move a fader or knob. With **Remote control** on, you can also move a MIDI controller
-   [linked to that parameter](#midi-controller-links).
+2. Arm **Record** and play the song in **song mode**: automation is not recorded in pattern mode,
+   though notes are.
+3. Move a fader or knob, or your MIDI keyboard's pitch wheel. With **Remote control** on, you can
+   also move a MIDI controller [linked to that parameter](#midi-controller-links).
 
 The move is written as a curve for that parameter, thinned to a point a sixteenth, in a new clip if
-the parameter had none. The whole pass is one undo step.
+the parameter had none. The whole pass is one undo step, unless you make another edit during it: what is
+recorded after that edit is a step of its own, and Undo takes the steps back newest first.
+
+- **Pitch wheel**: written into the selected channel's **pitch** curve, as its own pitch plus the
+  bend (its **Bend range** of the wheel's travel), back to the middle when you let it go. Where
+  none of the curve's clips plays, a new clip of it is placed there. You hear the bend once, from
+  the wheel, for as long as you hold it: the curve's bend is set aside until you let go. It bends no
+  further than the output range of the curve playing there. A bend still held when you stop, reach a
+  Stop marker, move the playhead, change arrangement or switch Record off is written up to that point. While
+  recording as on playback, every built-in synth bends held notes; the sample players (Sampler,
+  Slicer, SoundFont, Granular, Drum Pads) and the drum synths take the pitch as each note starts and keep it. A plugin instrument's wheel is not recorded: it bends by its own range, which a
+  channel's pitch curve does not reach.
+- **Mod wheel and other controllers**: a controller [linked to a parameter](#midi-controller-links)
+  writes that parameter's curve, with Remote control on. Where none of the curve's clips plays, it
+  only moves the parameter, as a fader does. An unlinked mod wheel does nothing.
+- **Sustain pedal**: not a curve: the notes it holds are recorded that much longer
+  ([Recording](recording.md#playing)).
 
 ## MIDI controller links
 
 Right-click a control and choose **Link to controller…**, then move a knob or slider on your MIDI
 controller. From then on that controller moves the parameter. The hint bar says what is waiting.
 
-**View ▸ Remote control** lists the links and removes them.
+**View ▸ Remote control** lists the links and removes them. The drop-down on each link sets how
+the controller moves its parameter:
+
+- **Default**: one to one.
+- **Inverted**: the other way round.
+- **Log scale** / **Inverted log scale**: more sensitive at the low end / the high end.
+- **Switch**: the bottom of the range until the controller passes halfway, then the top.
+- **First half** / **Last half**: the controller sweeps the lower / upper half of the range.
+
+Changing it is an undo step.
 
 ![The Remote control window listing one link: controller 7 on channel 1 moves the Hats track's volume](images/remote-control.png)
 
@@ -148,17 +194,44 @@ controller. From then on that controller moves the parameter. The hint bar says 
   heard.
 - **Multilink** (also **Options ▸ Multilink to controllers**): every control you tweak waits for a
   controller; move one for each, in the same order.
+- **Auto accept** (on by default): the first controller you move is linked at once. Switched off,
+  it is only detected: the window opens and shows it ("Detected: CC 10 (ch 1) for Kick volume"),
+  keeping the last one you moved. **Accept** links it. **Cancel** or closing the window stops
+  waiting, even before you move a controller.
 - The sustain pedal and the pitch wheel link like any knob. Linked, with Remote control on, they
   move their parameter instead of holding or bending the notes; unlinked, they keep playing the
   selected channel.
 
 Links are saved with the project. Ordinary controller moves stay outside the undo history.
-Moves recorded as automation belong to the pass's single undo step.
+Undo and redo keep pending links in order. A request is canceled if its parameter disappears or
+its slot now belongs to another mixer track or effect.
+Moves recorded as automation belong to the pass's undo step.
+
+### Global links
+
+A global link works in every project and is kept with your preferences, so it survives
+**File ▸ New**, opening another project and restarting LoopCraft. In **View ▸ Remote control**,
+**Global** on a row makes that link global; global links are listed in a section of their own,
+where **Project** makes one this project's own again. A link keeps its mapping as it moves between
+the lists; the mapping of a global link is saved with your preferences at once and is not an undo
+step.
+
+Undo and Redo affect only the project side of a conversion. If you choose **Project** and then
+undo, the link disappears from both lists. Redo restores the project link. Choose **Global** on
+that row to restore it in your preferences.
+
+- A project's own link on the same controller wins over the global link.
+- A global link whose parameter the open project does not have is skipped.
+- A controller is its number and its MIDI channel: sent on another channel, it is another
+  controller and its global link does not apply.
 
 ## Known limits
 
-- Instrument knobs, channel pitch and channel note settings under automation change from note to
-  note, not inside a held note.
+- Channel pitch under automation moves a held note of every built-in synth, once per audio block;
+  the sample players and the drum synths keep the pitch a note started at. Instrument knobs move
+  inside a held note only for the oscillator synths (Triple Osc, Bass Line, FM, SuperSaw and the
+  Wavetable's position, LFO and filter); other knobs and channel note settings change from note
+  to note.
 - Automation is read once per audio block.
 - An installed plugin is sent its automated parameters as each audio block starts, while the song
   plays, in the blocks it processes: switched off, or held by its editor, it is sent nothing. Where

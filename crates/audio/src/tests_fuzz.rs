@@ -89,7 +89,7 @@ fn everything() -> (Project, Arc<SampleBank>) {
             group: 0,
             audio: AudioProps::default(),
         });
-        p.controllers.push(ControllerLink { channel: 0, cc: i as u8, target });
+        p.controllers.push(ControllerLink { channel: 0, cc: i as u8, target, mapping: Default::default() });
     }
     let clip = |track, start, len, source| Clip {
         track,

@@ -31,6 +31,45 @@ fn steps_toggle_and_undo_redo() {
 }
 
 #[test]
+fn boolean_params_take_numbers_and_strings_as_scripts_send_them() {
+    let mut s = Session::default();
+    let step = |s: &mut Session, on: Value| run(s, "channel.step", json!({"channel": 0, "step": 0, "on": on}))["on"].clone();
+    // An `on` the step already has sets it again, never toggles it the other way.
+    for (on, want) in [
+        (json!(1), true),
+        (json!(1), true),
+        (json!(1.0), true),
+        (json!("true"), true),
+        (json!(0), false),
+        (json!(0), false),
+        (json!(0.0), false),
+        (json!("false"), false),
+    ] {
+        assert_eq!(step(&mut s, on.clone()), want, "on: {on}");
+        assert_eq!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), want, "on: {on}");
+    }
+}
+
+#[test]
+fn invalid_boolean_params_leave_the_step_on() {
+    let mut s = Session::default();
+    run(&mut s, "channel.step", json!({"channel": 0, "step": 0, "on": true}));
+    for on in [json!(2), json!(-1), json!(0.5), json!("yes"), json!([]), json!({}), json!(null)] {
+        let result = s.execute("channel.step", &json!({"channel": 0, "step": 0, "on": on}));
+        assert!(matches!(result, Err(Error::BadParam(_))), "on: {on}, result: {result:?}");
+        assert!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), "on: {on}");
+    }
+}
+
+#[test]
+fn invalid_play_flag_leaves_record_disarmed() {
+    let mut s = Session::default();
+    let result = s.execute("transport.record", &json!({"on": true, "play": "yes"}));
+    assert!(matches!(result, Err(Error::BadParam(_))));
+    assert!(!s.live.armed);
+}
+
+#[test]
 fn failed_commands_change_nothing_and_never_panic() {
     let mut s = Session::default();
     let before = s.project.clone();
@@ -424,6 +463,22 @@ fn transport_and_inspect() {
 }
 
 #[test]
+fn asking_for_the_current_mode_keeps_the_position() {
+    let mut s = Session::default();
+    run(&mut s, "file.openDemo", json!({}));
+    let at = |s: &Session| (s.inspect()["transport"]["tick"].as_f64(), s.live.start);
+    for mode in ["song", "pattern"] {
+        run(&mut s, "transport.mode", json!({"mode": mode}));
+        run(&mut s, "transport.seek", json!({"tick": 96}));
+        assert_eq!(run(&mut s, "transport.mode", json!({"mode": mode}))["mode"], mode);
+        assert_eq!(at(&s), (Some(96.0), 96.0), "{mode}");
+    }
+    // A real change, asked for or toggled, still starts over.
+    run(&mut s, "transport.mode", json!({}));
+    assert_eq!(at(&s), (Some(0.0), 0.0));
+}
+
+#[test]
 fn pattern_reordering_keeps_clips_on_their_patterns() {
     let mut s = Session::default();
     run(&mut s, "file.openDemo", json!({}));
@@ -613,6 +668,21 @@ fn concurrent_version_saves_keep_both_projects() {
 }
 
 #[test]
+fn note_edit_snaps_to_a_full_bar_without_passing_the_tick_limit() {
+    use loopcraft_project::{MAX_TICK, PPQ};
+
+    let mut s = Session::default();
+    let bar = 32 * 4 * PPQ; // 32/1
+    for start in [8000, MAX_TICK - 1] {
+        run(&mut s, "note.add", json!({"start": start, "key": 60}));
+    }
+    run(&mut s, "note.edit", json!({"quantize": bar}));
+    let notes = &s.project.patterns[0].notes[&1];
+    assert_eq!(notes[0].start, bar);
+    assert_eq!(notes[1].start, MAX_TICK);
+}
+
+#[test]
 fn editing_several_notes_at_once() {
     let mut s = Session::default();
     for (start, key) in [(0, 60), (30, 62), (50, 64), (96, 65)] {
@@ -647,6 +717,31 @@ fn editing_several_notes_at_once() {
     for bad in [json!({"indexes": [9]}), json!({"indexes": "all"}), json!({"indexes": [-1]})] {
         assert!(s.execute("note.edit", &bad).is_err());
     }
+}
+
+/// A note drag sends `note.edit` with the total since the press on every pass: the engine applies
+/// it to the notes as the drag found them, so a total that went past a clamp edge and came back
+/// lands where the total says, not where the clamped steps would add up to.
+#[test]
+fn a_drag_of_notes_moves_by_its_total_from_where_it_began() {
+    let mut s = Session::default();
+    for (start, key) in [(48, 120), (96, 110)] {
+        run(&mut s, "note.add", json!({"start": start, "key": key, "len": 24}));
+    }
+    let original = s.project.patterns[0].notes[&1].clone();
+    let steps = s.history().0.len();
+    let drag = |s: &mut Session, dstart: i64, dkey: i64| {
+        run(s, "note.edit", json!({"indexes": [0, 1], "dstart": dstart, "dkey": dkey, "drag": "move"}));
+    };
+    // Past the top key and before the start, then back up to two keys and a step later.
+    drag(&mut s, -96, 12);
+    assert_eq!(s.project.patterns[0].notes[&1][0].key, 127, "the first pass clamps at the top key");
+    drag(&mut s, 24, 2);
+    let moved = notes_in(&s, 0);
+    assert_eq!(moved, [(72, 122, 24), (120, 112, 24)], "the total from where the drag began");
+    assert_eq!(s.history().0.len(), steps + 1, "the drag is one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project.patterns[0].notes[&1], original, "and its undo gives the notes back as they were");
 }
 
 #[test]
@@ -971,4 +1066,23 @@ fn note_set_and_remove_refuse_a_negative_or_fractional_index() {
     run(&mut s, "note.remove", json!({"index": 0}));
     let id = s.project.channels[0].id;
     assert_eq!(s.project.patterns[0].notes[&id].iter().map(|n| n.key).collect::<Vec<_>>(), [72, 60]);
+}
+
+#[test]
+fn an_edit_moves_the_revision_of_the_panels_that_show_it_and_no_other() {
+    let mut s = Session::default();
+    run(&mut s, "file.openDemo", json!({}));
+    let panels = |s: &Session| (s.rack_revision, s.mixer_revision);
+    let opened = panels(&s);
+    run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 9, "start": 0}));
+    assert_eq!(panels(&s), opened, "a clip shows in neither panel");
+    run(&mut s, "mixer.set", json!({"insert": 1, "volume": 0.3}));
+    let faded = panels(&s);
+    assert_eq!((faded.0, faded.1), (opened.0, s.revision), "a fader is the mixer's");
+    run(&mut s, "channel.step", json!({"channel": 0, "step": 1, "on": true}));
+    assert_eq!(panels(&s), (s.revision, faded.1), "a step is the rack's");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.rack_revision, s.revision, "taking an edit back shows where the edit did");
+    run(&mut s, "channel.set", json!({"channel": 0, "name": "Boom"}));
+    assert_eq!(panels(&s), (s.revision, s.revision), "a channel shows in both");
 }

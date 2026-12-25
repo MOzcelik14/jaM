@@ -245,7 +245,7 @@ pub struct Frames {
 
 /// Switches the layout (`tiled` given, or the other one), and keeps the choice in the preferences.
 fn layout(s: &mut Session, p: &Value) -> Result<Value> {
-    let tiled = flag(p, "tiled").unwrap_or(s.view.layout == Layout::Windows);
+    let tiled = flag(p, "tiled")?.unwrap_or(s.view.layout == Layout::Windows);
     let layout = if tiled { Layout::Tiled } else { Layout::Windows };
     crate::prefs::set(s, &json!({"layout": layout}))?;
     Ok(json!({"layout": layout}))
@@ -267,7 +267,7 @@ pub const MAX_SEARCH: usize = 64;
 /// Opens or closes a picker. One shows at a time, and it opens with the search it is given.
 fn pick(s: &mut Session, p: &Value, picker: Picker) -> Result<Value> {
     let tools = &mut s.view.tools;
-    let open = flag(p, "open").unwrap_or(tools.picker != Some(picker));
+    let open = flag(p, "open")?.unwrap_or(tools.picker != Some(picker));
     tools.picker = open.then_some(picker);
     tools.search = text(p, "search").unwrap_or_default().chars().take(MAX_SEARCH).collect();
     Ok(json!({"open": open}))
@@ -345,7 +345,7 @@ fn toolbars(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("group '{group}' is not one of {}", known.join(", "))));
     }
     let mut hidden = s.prefs().hidden_toolbars;
-    let shown = flag(p, "shown").unwrap_or(hidden.contains(group));
+    let shown = flag(p, "shown")?.unwrap_or(hidden.contains(group));
     if shown {
         hidden.remove(group);
     } else {
@@ -399,7 +399,7 @@ impl Session {
 }
 
 fn log(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut out = if flag(p, "clear") == Some(true) {
+    let mut out = if flag(p, "clear")? == Some(true) {
         s.log.clear();
         json!({"open": s.view.tools.log})
     } else {

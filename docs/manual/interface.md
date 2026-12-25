@@ -13,19 +13,22 @@ Top row:
   names the project.
 - **PAT / SONG**: what Play plays, the selected pattern or the playlist (<kbd>L</kbd>).
 - **Play**, **Stop**, **Record**. <kbd>Space</kbd> plays and stops.
-- **Tempo**: drag up or down, or scroll the mouse wheel (1 BPM per step; hold <kbd>Shift</kbd> for
-  0.1 BPM). Right-click for **Tap tempo**, **Half speed**, **Presets** (70–220 BPM), **Halve tempo**,
-  **Double tempo**, **Create automation clip** and **Link to controller…**. **Half speed** (ticked
-  while on) plays everything at half the tempo while the tempo shown and saved stays as it is, so a
-  hard part can be recorded slowly: notes land where they belong at the real tempo. Audio clips in
-  the playlist keep to the beat by playing an octave lower. With audio recording armed in Song mode,
-  the menu shows that half speed is suspended and playback runs at full speed. Disarming restores
-  the selected speed. Half speed applies only to the current session. Turn it off to hear the take
-  at full speed.
+- Drag **Tempo** up or down, or turn the mouse wheel to change the tempo by 1 BPM per step.
+  Hold <kbd>Shift</kbd> for fine control (0.1 BPM per wheel step).
+  Right-click for **Tap tempo**, **Half speed**, **Presets** (70–220 BPM), **Halve tempo**,
+  **Double tempo**, **Create automation clip** and **Link to controller…**.
+  **Half speed** (ticked while on) plays everything at half the tempo while the tempo shown
+  and saved stays as it is, so you can record a hard part slowly. Notes land where they belong
+  at the real tempo. Audio clips in the playlist keep to the beat by playing an octave lower.
+  With audio recording armed in Song mode, the menu shows that half speed is suspended and
+  playback runs at full speed. Disarming restores the selected speed. Half speed applies only
+  to the current session. Turn it off to hear the take at full speed.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
   (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing. Right-click **Metronome** to choose its sound.
-- **Song position** in bars, steps and ticks.
+- **Song position** shows bars, steps and ticks (`B:S:T`) or minutes, seconds and centiseconds
+  (`M:S:CS`). Click the readout to switch formats, or right-click to choose one. LoopCraft remembers
+  the selection after a restart.
 - The output monitor: a scope of the output, the master's peaks, and the engine's load: a bar and
   the share of its time the audio thread takes, a graph of the last 15 seconds of it (turning red
   above 80%, where the output comes close to dropping out), the memory LoopCraft holds, and, in
@@ -194,7 +197,7 @@ The Options menu opens the settings window on one of five tabs.
 | Tab | What is there |
 |---|---|
 | Audio | Output device, input device, buffer size, sample rate, **Metronome destination**, **Test tone**, **Rescan devices** |
-| MIDI | Input ports to listen to, **Incoming MIDI** (the latest messages from them), the output port, **Rescan devices** |
+| MIDI | Input ports to listen to, **Incoming MIDI** (the latest messages from them), **Program change**, the output port, **Rescan devices** |
 | General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome and its sound (Beep, Wood, Cowbell or Tick), reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** (interface scale, high contrast and reduce motion can each follow the system: see [Seeing](#seeing)) |
 | Keyboard | Every command with its shortcut |
 | Theme | Charcoal, Dark, Light |
@@ -263,16 +266,17 @@ In a menu:
 On the bar itself <kbd>←</kbd> and <kbd>→</kbd> go from title to title, and <kbd>↓</kbd>,
 <kbd>Enter</kbd> or <kbd>Space</kbd> opens the menu.
 
-On a knob, a fader, a scroll bar, the tempo or a line on a sample's waveform, the arrow keys change
-the value instead of moving on:
+With **Tempo** focused, press <kbd>↑</kbd> or <kbd>↓</kbd> to change the tempo by one BPM.
+With a sample handle focused, use the arrows to move it by one hundredth of the waveform.
+For either control, hold <kbd>Shift</kbd> or <kbd>Alt</kbd> with an arrow for a tenth of a step.
+For ten steps, use <kbd>Page Up</kbd> or <kbd>Page Down</kbd> on **Tempo**. On a sample handle,
+hold <kbd>Ctrl</kbd> (<kbd>Command</kbd> on macOS) with an arrow.
+On a sample handle, <kbd>Home</kbd> and <kbd>End</kbd> move to the limits and
+<kbd>Delete</kbd> restores its default position.
 
-| Key | Change |
-|---|---|
-| <kbd>↑</kbd> <kbd>→</kbd> / <kbd>↓</kbd> <kbd>←</kbd> | One step up or down: a hundredth of the travel, or one BPM |
-| <kbd>Shift</kbd>+arrow | A fine step, a tenth of that |
-| <kbd>Ctrl</kbd>+arrow | A coarse step, ten times that |
-| <kbd>Home</kbd>, <kbd>End</kbd> | The lowest and highest value |
-| <kbd>Delete</kbd> | The default value (what a double-click gives) |
+Drag a scroll bar to move through a long list or across mixer strips. With focus inside a
+scrolling area, use <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd> or <kbd>End</kbd>
+when the focused control leaves those keys available.
 
 <kbd>F6</kbd> alone is the channel rack's shortcut. Take it off that command in **Options ▸
 Keyboard shortcuts** and <kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F6</kbd> move between panels too.
@@ -290,10 +294,22 @@ not have to visit every one:
 | The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track and onto a track group's header row (the playlist scrolls along; a folded group's tracks are stepped over), <kbd>←</kbd> <kbd>→</kbd> along a header: name, menu key, padlock, record-arm light, mute light (a track under 40 points tall has only the name and the mute light), or along a group's row: fold arrow, name, mute light. <kbd>Enter</kbd> on the name renames the track; on the menu key it opens the track's menu; on a light it switches it |
 | The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
 
-A knob or a fader in a grid is turned with <kbd>↑</kbd> and <kbd>↓</kbd> (and
-<kbd>Home</kbd>, <kbd>End</kbd>, <kbd>Delete</kbd>): there <kbd>←</kbd> and <kbd>→</kbd> go on to
-the control beside it, and <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd> steps off it up or
-down a mixer strip.
+Use the arrows to move between mixer controls. With a knob focused, press <kbd>+</kbd> or
+<kbd>−</kbd> to turn it one step. On a strip’s pan or stereo width knob, hold <kbd>Alt</kbd>
+with <kbd>+</kbd>, <kbd>=</kbd> or <kbd>−</kbd> for a fine step. Use <kbd>Page Up</kbd> or
+<kbd>Page Down</kbd> for a larger change. Each press is one undo step. On a mixer fader, <kbd>↑</kbd> and <kbd>↓</kbd> change
+the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
+
+Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
+step. On plugin parameter knobs, the rack’s pan, volume and swing knobs, **Master volume**, **Master pitch** and
+**Tempo**, <kbd>Shift</kbd> with an arrow also takes a fine step. For larger changes on these
+controls, press <kbd>Page Up</kbd> or <kbd>Page Down</kbd>, or hold <kbd>Ctrl</kbd>
+(<kbd>Command</kbd> on macOS) and press <kbd>↑</kbd> or <kbd>↓</kbd>. On other knobs outside
+a grid, <kbd>Shift</kbd> with an arrow takes a larger step.
+Drag a knob up to increase its value or down to decrease it.
+Sideways movement has no effect. Hold <kbd>Shift</kbd> as you drag for fine control.
+Double-click a knob or fader cap to restore its default. A single click on a mixer fader’s
+track leaves the level unchanged. Drag the track or the cap to change the level.
 
 ### The piano roll and the playlist
 
@@ -305,6 +321,8 @@ any focused control:
 |---|---|---|
 | <kbd>←</kbd> <kbd>→</kbd> | A snap step earlier or later; with <kbd>Ctrl</kbd> a bar | The same |
 | <kbd>↑</kbd> <kbd>↓</kbd> | A key up or down; with <kbd>Ctrl</kbd> an octave | A track up or down |
+| <kbd>Page Up</kbd> or <kbd>Page Down</kbd> | | Moves the cursor up or down a page of tracks at the same song position |
+| <kbd>Home</kbd> or <kbd>End</kbd> | | Moves the cursor to the first or last track outside folded groups |
 | <kbd>Insert</kbd> | Writes a note at the cursor, as long as the last one drawn, and selects it until the cursor moves | Places the selected pattern (or automation clip); on a clip, selects it |
 | <kbd>Enter</kbd> | Selects the note under the cursor (where notes overlap, the one that started last); where there is none, writes one | As <kbd>Insert</kbd> |
 | <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Removes the selection, else the note under the cursor | Removes the selection, else the clip under the cursor |
@@ -318,10 +336,10 @@ With snap off the step is a sixteenth in the piano roll and a beat in the playli
 scrolls to keep the cursor in sight. These keys are the grid's only while it has the keyboard; the
 piano roll's and playlist's other keys (on their pages) go by where the pointer is.
 
-On the playlist's grid, every key but the plain and <kbd>Shift</kbd> arrows runs a command of its
-own (`playlist.cursorPlace`, `playlist.cursorDelete`, `playlist.cursorEarlier`,
-`playlist.cursorEndLater`, `playlist.cursorStartLater` and the rest), one step to undo each, and
-**Options ▸ Keyboard shortcuts** changes their keys like any other. Their keys work on that grid
+On the playlist grid, the keys that place, remove, move or trim clips run commands
+(`playlist.cursorPlace`, `playlist.cursorDelete`, `playlist.cursorEarlier`,
+`playlist.cursorEndLater`, `playlist.cursorStartLater` and the rest). Each edit takes one step to
+undo. You can change these keys in **Options ▸ Keyboard shortcuts**. They work on that grid
 only and are taken only from one another: binding <kbd>Q</kbd> there leaves <kbd>Q</kbd> a note of
 the typing keyboard everywhere else. A horizontal move or trim key with <kbd>Ctrl</kbd> added does the same by a
 bar, there too: bind one to <kbd>S</kbd> and <kbd>Ctrl</kbd>+<kbd>S</kbd> on the grid is that

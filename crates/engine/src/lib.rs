@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use craft_mcp::roots::Roots;
 use loopcraft_audio::{PlayMode, Renderer, SampleBank};
 pub use loopcraft_audio::{SPECTRUM_BINS, Snapshot};
 use loopcraft_dsp::{AudioBuffer, SoundFont};
@@ -53,6 +54,7 @@ mod stretch;
 pub mod surface;
 pub mod templates;
 pub mod tempolane;
+mod unpack;
 pub mod userpresets;
 pub mod views;
 pub mod workspace;
@@ -164,6 +166,11 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// What the commands of one gesture share: the command and its `drag`.
+fn gesture_key(id: &str, params: &Value) -> Option<String> {
+    params.get("drag").and_then(Value::as_str).map(|drag| format!("{id}:{drag}"))
+}
 
 /// The colour theme. Serde data like the rest of the view, so agents can read and set it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,6 +310,21 @@ impl Held {
     }
 }
 
+/// A command's answer with `warnings` added to those it gave (an answer of nothing becomes one of them).
+fn with_warnings(value: Value, warnings: Vec<String>) -> Value {
+    if warnings.is_empty() {
+        return value;
+    }
+    let mut value = if value.is_null() { json!({}) } else { value };
+    if let Some(answer) = value.as_object_mut() {
+        let listed = answer.entry("warnings").or_insert_with(|| json!([]));
+        if let Some(list) = listed.as_array_mut() {
+            list.extend(warnings.into_iter().map(Value::from));
+        }
+    }
+    value
+}
+
 /// Drops the note lists that hold nothing: a channel without notes in a pattern is one the
 /// pattern does not list. Kept true of every project a session holds, so that a command which
 /// only looked at a channel's notes, or took the last of them away, leaves the project as one
@@ -327,19 +349,65 @@ fn same_project(a: &Arc<Project>, b: &Arc<Project>) -> bool {
     Arc::ptr_eq(a, b) || (**a == **b && loopcraft_project::same_effects(a, b))
 }
 
+/// Whether the edit from `a` to `b` changed what the channel rack shows, and what the mixer shows. Every field is
+/// named, so a new one has to say here who shows it.
+fn shown_in_panels(a: &Project, b: &Project) -> (bool, bool) {
+    let Project {
+        swing,
+        beats_per_bar,
+        beat_unit,
+        channels,
+        patterns,
+        mixer,
+        tempo,
+        master_pitch,
+        controllers,
+        surface,
+        jumps,
+        play_cut_notes,
+        // The file's own, and the playlist's.
+        version: _,
+        title: _,
+        info: _,
+        tracks: _,
+        track_groups: _,
+        clips: _,
+        automation: _,
+        markers: _,
+        arrangements: _,
+        arrangement: _,
+    } = a;
+    let both = (swing, beats_per_bar, beat_unit, tempo, master_pitch, jumps, play_cut_notes)
+        != (&b.swing, &b.beats_per_bar, &b.beat_unit, &b.tempo, &b.master_pitch, &b.jumps, &b.play_cut_notes)
+        || (channels, controllers, surface) != (&b.channels, &b.controllers, &b.surface);
+    (both || *patterns != b.patterns, both || *mixer != b.mixer || !loopcraft_project::same_effects(a, b))
+}
+
+type HistoryStep = (Arc<Project>, &'static str, bool, Arc<Vec<u64>>);
+
 pub struct Session {
+    /// Checked at dispatch so that a script cannot bypass its caller's restrictions.
+    command_guard: Option<Box<dyn Fn(&str, &Value) -> Result<()> + Send + Sync>>,
+    /// The folders an agent may read from, for the files a command finds by a name (a preset and
+    /// what it plays) instead of being given: they are checked where they are opened.
+    pub(crate) read_roots: Option<Roots>,
     pub project: Arc<Project>,
     /// Earlier states, oldest first, each with the label of the command that left it and whether
     /// that step put playlist tracks elsewhere: an undo or redo of such a step disarms the armed
     /// track, as the history keeps projects, not where each track went.
-    undo: Vec<(Arc<Project>, &'static str, bool)>,
-    redo: Vec<(Arc<Project>, &'static str, bool)>,
+    undo: Vec<HistoryStep>,
+    redo: Vec<HistoryStep>,
+    /// Session-only pattern identities, shared with history until the pattern order changes.
+    pattern_ids: Arc<Vec<u64>>,
     /// How many times playlist tracks have been put elsewhere: by a command (insert, delete,
     /// move) or by an undo or redo of such a step. A command or script that changed it is one.
     pub(crate) track_edits: u64,
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
+    /// How many times audio was registered under each sample name: what is drawn from a sample is
+    /// made again when its audio is replaced under the same name.
+    sample_revisions: std::collections::HashMap<String, u64>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
@@ -358,6 +426,7 @@ pub struct Session {
     pub metronome: bool,
     /// Saved preference and its track instance, retained while deletion can be undone.
     metronome_insert: Option<(i32, u64)>,
+    monitor_insert: Option<(i32, u64)>,
     /// The mixer tracks in the order the project's file has them (as opened or last saved), by
     /// instance: the click's saved slot counts in this order, so a revert finds its track.
     saved_mixer: Vec<u64>,
@@ -382,15 +451,22 @@ pub struct Session {
     pub dirty: bool,
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
+    /// The revision that last changed what the channel rack shows, and the one for the mixer: a clip dragged in the
+    /// playlist moves neither, so neither panel is laid out again for it.
+    pub rack_revision: u64,
+    pub mixer_revision: u64,
     last_drag: Option<String>,
     /// Clock readings of the current run of tempo taps.
     pub(crate) taps: Vec<f64>,
     /// The revision the recovery copy holds.
     pub(crate) autosaved: Option<u64>,
+    /// The recovery copy this session wrote or adopted, and the one it offered that waits for an answer.
+    pub(crate) copy: Option<std::path::PathBuf>,
+    pub(crate) offered: Option<std::path::PathBuf>,
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
     /// The steps of a channel rack row taken by `step.copyRow`.
-    pub(crate) steps: Vec<loopcraft_project::Note>,
+    pub(crate) steps: Option<Vec<loopcraft_project::Note>>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
     /// The jumps that follow the marker held in the `marker.set` drag going on.
@@ -431,12 +507,16 @@ impl Session {
         let saved_mixer = project.mixer.iter().map(|t| t.instance).collect();
         let bank = Arc::new(SampleBank::new());
         let mut s = Session {
+            command_guard: None,
+            read_roots: None,
             renderer: Arc::new(Mutex::new(Renderer::new(project.clone(), bank.clone(), DEFAULT_SAMPLE_RATE))),
             project,
+            pattern_ids: Arc::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             track_edits: 0,
             bank,
+            sample_revisions: std::collections::HashMap::new(),
             restretch: Arc::default(),
             pattern: 0,
             channel: 0,
@@ -447,6 +527,7 @@ impl Session {
             song_mode: false,
             metronome: false,
             metronome_insert: None,
+            monitor_insert: None,
             saved_mixer,
             half_speed: false,
             loop_range: None,
@@ -460,11 +541,15 @@ impl Session {
             path: None,
             dirty: false,
             revision: 0,
+            rack_revision: 0,
+            mixer_revision: 0,
             last_drag: None,
             taps: Vec::new(),
             autosaved: None,
+            copy: None,
+            offered: None,
             clipboard: Vec::new(),
-            steps: Vec::new(),
+            steps: None,
             clips: arrange::Clipboard::default(),
             marker_drag: None,
             effect_clip: None,
@@ -523,8 +608,9 @@ impl Session {
         let (lead_in, count_bars, recording) = (self.lead_in(), self.record.precount_bars, self.live.armed);
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
         let performing = (self.perform.on, f64::from(self.perform.home));
-        let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
-        let metronome_track = match self.follow_metronome() {
+        let (monitor, click) = self.follow_input_routes();
+        let monitor = self.monitor_input.then_some(monitor as usize);
+        let metronome_track = match click {
             -1 => Some(0),
             0 => None,
             insert => usize::try_from(insert).ok(),
@@ -587,9 +673,14 @@ impl Session {
     /// reverb's impulse response) that isn't in the bank yet. Missing or unreadable files stay
     /// silent (a reverb plays its synthesised space) and are reported, never fatal.
     pub(crate) fn load_samples(&mut self) -> Vec<String> {
-        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
         let project = self.project.clone();
-        for (plugin, path) in project.plugins().flat_map(|plugin| plugin.files().map(move |path| (plugin, path))) {
+        self.load_files(project.plugins())
+    }
+
+    /// [`Session::load_samples`] for the files of `plugins` alone.
+    fn load_files<'a>(&mut self, plugins: impl Iterator<Item = &'a Plugin>) -> Vec<String> {
+        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
+        for (plugin, path) in plugins.flat_map(|plugin| plugin.files().map(move |path| (plugin, path))) {
             let font = plugin.kind == PluginKind::SoundFont;
             // (A file that several pads or channels play is read, and reported, once.)
             if if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) } || !tried.insert((path, font)) {
@@ -618,7 +709,19 @@ impl Session {
     /// played, or not at the output's rate, whether its file was read now or was in the bank
     /// already. A file is reported once.
     pub(crate) fn load_impulses(&mut self, plugins: &[Plugin]) -> Vec<String> {
-        let mut problems = self.load_samples();
+        let problems = self.load_samples();
+        self.check_impulses(plugins, problems)
+    }
+
+    /// [`Session::load_impulses`] for an effect just added, reading its own files alone: the rest of
+    /// the project's missing files are neither tried again nor reported.
+    pub(crate) fn load_added(&mut self, plugin: &Plugin) -> Vec<String> {
+        let problems = self.load_files(std::iter::once(plugin));
+        self.check_impulses(std::slice::from_ref(plugin), problems)
+    }
+
+    /// `problems`, with the warnings for the impulse responses of `plugins` that cannot be played.
+    fn check_impulses(&mut self, plugins: &[Plugin], mut problems: Vec<String>) -> Vec<String> {
         let rate = self.with_renderer(|r| r.sample_rate()) as u32;
         for path in plugins.iter().filter(|p| p.kind == PluginKind::Convolution).flat_map(Plugin::files) {
             let told = format!("{path}: ");
@@ -654,15 +757,45 @@ impl Session {
             bank.markers.insert(name.to_string(), markers.into());
         }
         bank.insert(name.to_string(), Arc::new(buf));
+        *self.sample_revisions.entry(name.to_string()).or_default() += 1;
     }
 
     pub fn sample(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
         self.bank.get(name)
     }
 
+    /// The revision of the sample `name`: it changes each time audio is registered under the name
+    /// ([`Session::add_sample`]), so a picture of the sample is redrawn only when the sample
+    /// changes. 0 for a name with no audio.
+    pub fn sample_revision(&self, name: &str) -> u64 {
+        self.sample_revisions.get(name).copied().unwrap_or(0)
+    }
+
     /// Registers a parsed SoundFont under `name`, as [`Session::add_sample`] does audio.
     pub fn add_soundfont(&mut self, name: &str, font: SoundFont) {
         Arc::make_mut(&mut self.bank).fonts.insert(name.to_string(), Arc::new(font));
+    }
+
+    /// Drops what the bank holds of each file in `paths`, so the next load reads it again, and the
+    /// audio editor's edits of any of them: a file written where one was read before (a package
+    /// unpacked into a folder that was removed and freed its name) must not play, or be edited
+    /// from, what was read then.
+    pub(crate) fn forget_files(&mut self, paths: &[String]) {
+        audioedit::forget_files(self, paths);
+        let held = |bank: &SampleBank, path: &String| bank.contains_key(path) || bank.fonts.contains_key(path);
+        if !paths.iter().any(|path| held(&self.bank, path)) {
+            return;
+        }
+        let bank = Arc::make_mut(&mut self.bank);
+        for path in paths {
+            let (audio, font) = (bank.remove(path), bank.fonts.remove(path));
+            bank.onsets.remove(path);
+            bank.markers.remove(path);
+            if audio.is_some() || font.is_some() {
+                // A picture of the old audio is redrawn even if the new file does not load.
+                *self.sample_revisions.entry(path.clone()).or_default() += 1;
+            }
+        }
     }
 
     pub fn soundfont(&self, name: &str) -> Option<&Arc<SoundFont>> {
@@ -710,7 +843,7 @@ impl Session {
 
     pub(crate) fn step_history(&mut self, back: bool) -> bool {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some((p, label, moves_tracks)) = from.pop() else { return false };
+        let Some((p, label, moves_tracks, ids)) = from.pop() else { return false };
         // The focus is an index: it follows its channel to where the step leaves it.
         let focus = self.project.channels.get(self.channel).map(|c| c.id);
         self.channel = p.channels.iter().position(|c| Some(c.id) == focus).unwrap_or(self.channel);
@@ -721,7 +854,8 @@ impl Session {
             self.view.arrange.armed = None;
             self.track_edits = self.track_edits.wrapping_add(1);
         }
-        to.push((std::mem::replace(&mut self.project, p), label, moves_tracks));
+        self.controllers.retain_waiting(|target| routing::same_target(&self.project, &p, target));
+        to.push((std::mem::replace(&mut self.project, p), label, moves_tracks, std::mem::replace(&mut self.pattern_ids, ids)));
         self.last_drag = None;
         self.scripts.stepped = self.scripts.stepped.wrapping_add(1);
         // The step may hold any number of mixer track moves (a script's), and tracks alike look the
@@ -733,6 +867,8 @@ impl Session {
         self.dirty = true;
         midiio::forget_places(self);
         self.live.follow_patterns(&|_| None);
+        // What a control was last written at may be what the step takes back: nothing holds it on.
+        self.live.automation.end();
         true
     }
 
@@ -751,9 +887,12 @@ impl Session {
         });
         self.cancel_placing_jobs();
         self.metronome_insert = None;
+        self.monitor_insert = None;
         self.project = Arc::new(project);
         prune(&mut self.project);
         self.saved_mixer = self.project.mixer.iter().map(|t| t.instance).collect();
+        self.pattern_ids = Arc::default();
+        self.view.composer.render = None;
         self.undo.clear();
         self.redo.clear();
         self.path = path;
@@ -777,9 +916,24 @@ impl Session {
         warnings
     }
 
+    /// Apply the host's command policy, including to nested commands in scripts.
+    pub fn with_command_guard(mut self, guard: impl Fn(&str, &Value) -> Result<()> + Send + Sync + 'static) -> Self {
+        self.command_guard = Some(Box::new(guard));
+        self
+    }
+
+    /// Holds the files a named preset reads to `roots`.
+    pub fn with_read_roots(mut self, roots: Roots) -> Self {
+        self.read_roots = Some(roots);
+        self
+    }
+
     /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
     /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if let Some(check) = &self.command_guard {
+            check(id, params)?;
+        }
         let result = self.run(id, params);
         if result.is_ok() {
             controllers::tweaked(self, id, params);
@@ -789,19 +943,44 @@ impl Session {
         result
     }
 
+    /// The pitch wheel of the selected channel is held at `amount` as a key is about to end the wait
+    /// for input: the key starts at the pitch the take it opens will hold, if the wheel is recorded.
+    pub fn expect_wheel(&mut self, amount: f32) {
+        autoedit::expect_wheel(self, amount);
+    }
+
+    /// The project as the gesture in progress found it, the start of its undo step, when command `id` with `params`
+    /// carries that gesture on.
+    pub(crate) fn gesture_base(&self, id: &str, params: &Value) -> Option<&Arc<Project>> {
+        let key = gesture_key(id, params)?;
+        self.undo.last().filter(|_| self.last_drag.as_ref() == Some(&key)).map(|(began, ..)| began)
+    }
+
     fn run(&mut self, id: &str, params: &Value) -> Result<Value> {
         let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
         let (before, selected, armed) = (self.project.clone(), (self.pattern, self.channel, self.insert), self.view.arrange.armed);
+        patterns::identify_appended(self);
+        let pattern_ids = self.pattern_ids.clone();
         let track_edits = self.track_edits;
+        let drag = gesture_key(id, params);
+        // A gesture-relative command applies its totals to the project as the gesture found it: a total clamps once.
+        if cmd.from_gesture_base
+            && cmd.history
+            && let Some(began) = self.gesture_base(id, params).cloned()
+        {
+            self.project = began;
+        }
+        autoedit::leaving(self, id, params);
         let result = (cmd.run)(self, params);
         if result.is_err() {
             // The selection and the armed track go back with the project: they may name what the
             // command made or moved before it failed.
             (self.project, (self.pattern, self.channel, self.insert), self.view.arrange.armed) = (before, selected, armed);
+            self.pattern_ids = pattern_ids;
             return result;
         }
         // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.
-        let pass = autoedit::follow(self, id, params, &before);
+        let (pass, failed) = autoedit::follow(self, id, params, &before);
         if !Arc::ptr_eq(&before, &self.project) {
             prune(&mut self.project);
             midiio::follow_channel(self);
@@ -815,20 +994,31 @@ impl Session {
         // same but not the same ones (a paste over its like, a copy moved past its original) are
         // a change: the renderer tells them apart. So is a track that took the armed one elsewhere
         // among tracks like it: an undo of the step disarms.
-        if !Arc::ptr_eq(&before, &self.project) && same_project(&before, &self.project) && self.view.arrange.armed == armed {
+        if !Arc::ptr_eq(&before, &self.project) && same_project(&before, &self.project) && self.view.arrange.armed == armed && self.pattern_ids == pattern_ids {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {
-            // A recorded pass is a step even when its moves are not (a linked controller's).
+            let (rack, mixer) = shown_in_panels(&before, &self.project);
+            self.revision += 1;
+            if rack {
+                self.rack_revision = self.revision;
+            }
+            if mixer {
+                self.mixer_revision = self.revision;
+            }
+            // A recorded pass is one undo step even for linked controller moves.
             if cmd.history || pass.is_some() {
-                let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
+                let drag = pass.or(drag);
                 if drag.is_none() || drag != self.last_drag {
-                    self.undo.push((before, cmd.label, self.track_edits != track_edits));
+                    if drag.is_some() && drag.as_deref() == self.live.take_key() {
+                        self.live.take_began(&before);
+                    }
+                    self.undo.push((before, cmd.label, self.track_edits != track_edits, pattern_ids));
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
                     }
                     self.last_drag = drag;
-                } else if self.undo.last().is_some_and(|(began, ..)| same_project(began, &self.project)) {
+                } else if self.undo.last().is_some_and(|(began, _, _, ids)| same_project(began, &self.project) && ids == &self.pattern_ids) {
                     // The gesture is back where it began: its step would undo nothing. What it
                     // does next starts a step again.
                     self.undo.pop();
@@ -837,23 +1027,22 @@ impl Session {
                 self.redo.clear();
                 self.dirty = true;
             }
-            self.revision += 1;
         }
         self.sync();
-        result
+        result.map(|value| with_warnings(value, failed))
     }
 
-    /// The engine half of the control protocol (`engine.execute`, `engine.commands`,
-    /// `engine.inspect`), shared by the running app and the headless MCP server. `None` when
+    /// The engine half of the control protocol (`engine.execute`, `engine.executeWithin`,
+    /// `engine.commands`, `engine.inspect`), shared by the running app and the headless MCP server. `None` when
     /// `method` isn't an engine method.
     pub fn control(&mut self, method: &str, p: &Value) -> Option<std::result::Result<Value, String>> {
         // A host with no frames of its own (the headless MCP server) carries its jobs on here.
         self.poll_jobs();
         Some(match method {
-            "engine.execute" => match p.get("command").and_then(Value::as_str) {
-                Some(command) => self.execute(command, p.get("params").unwrap_or(&json!({}))).map_err(|e| e.to_string()),
-                None => Err("'command' is required".into()),
-            },
+            "engine.execute" => self.execute_request(p),
+            // The bridge's `engine.execute` for a command that names a preset, which this process
+            // looks up and reads: an app that does not know the method refuses, rather than reads unchecked.
+            "engine.executeWithin" => self.execute_within(p),
             "engine.commands" => Ok(COMMANDS
                 .iter()
                 .map(|c| json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": prefs::shortcut_of(c.id), "scope": c.scope, "params": c.params}))
@@ -861,6 +1050,25 @@ impl Session {
             "engine.inspect" => Ok(self.inspect()),
             _ => return None,
         })
+    }
+
+    fn execute_request(&mut self, p: &Value) -> std::result::Result<Value, String> {
+        let command = p.get("command").and_then(Value::as_str).ok_or("'command' is required")?;
+        self.execute(command, p.get("params").unwrap_or(&json!({}))).map_err(|e| e.to_string())
+    }
+
+    /// [`Session::execute_request`] with the request's `read_roots` in force while it runs.
+    fn execute_within(&mut self, p: &Value) -> std::result::Result<Value, String> {
+        let folders = p.get("read_roots").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        let folders: Vec<std::path::PathBuf> = folders.map(Into::into).collect();
+        if folders.is_empty() {
+            return Err("'read_roots' is required".into());
+        }
+        let roots = Roots::new(&folders, &[]).map_err(|e| e.to_string())?;
+        let own = self.read_roots.replace(roots);
+        let reply = self.execute_request(p);
+        self.read_roots = own;
+        reply
     }
 
     /// Why a requested half speed is temporarily inactive, if it is.
