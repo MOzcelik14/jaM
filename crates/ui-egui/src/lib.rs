@@ -2090,9 +2090,10 @@ impl eframe::App for LoopcraftApp {
         if self.settings.persistent() {
             self.exec("options.set", json!({}));
         }
-        // A clean exit: whatever was unsaved was let go on purpose.
+        // A clean exit: whatever was unsaved was let go on purpose. Work that was offered and not
+        // answered was not, nor was another window's.
         if self.recovery {
-            loopcraft_engine::autosave::clear();
+            self.session.clear_autosave();
         }
     }
 

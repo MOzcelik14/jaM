@@ -224,9 +224,8 @@ pub(crate) fn ask_unsaved(app: &mut LoopcraftApp, id: &str, params: Value) {
 
 /// Offers the work a session that ended badly left behind.
 pub(crate) fn offer_recovery(app: &mut LoopcraftApp) {
-    let Some(project) = loopcraft_engine::autosave::recovery() else { return };
+    let Some((project, age)) = app.session.offer_recovery() else { return };
     let name = if project.title.trim().is_empty() { "Untitled project".to_owned() } else { project.title.clone() };
-    let age = loopcraft_engine::autosave::recovery_age().unwrap_or_default();
     let document = RecoveredDocument::new("recovery", name, age).note("LoopCraft did not close cleanly last time. The work that was not saved has been kept.");
     app.dialogs.open(RecoveryDialog::new(document));
 }
@@ -418,6 +417,7 @@ fn answers(app: &mut LoopcraftApp, ui: &Ui) {
         match result.ok().map(|choice| choice.answer) {
             Some(RecoveryAnswer::Recover) => drop(app.exec("file.recover", json!({}))),
             Some(RecoveryAnswer::Discard) => drop(app.exec("file.discardRecovery", json!({}))),
+            // Dismissed: the copy stays, and is offered again at the next start.
             _ => {}
         }
     }

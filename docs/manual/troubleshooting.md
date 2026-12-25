@@ -72,7 +72,7 @@ Work down the list.
 While a project has unsaved changes, LoopCraft keeps a recovery copy and refreshes it every fifteen
 seconds (set under **Options ▸ General settings**). If the app did not close cleanly, the next start
 asks **Recover your work?** with **Recover** and **Discard**. Recovered work opens as an unsaved
-project: save it.
+project: save it. Escape decides nothing: the copy stays, and the next start asks again.
 
 Each save also keeps the version it replaced as a backup. **Options ▸ File settings** lists them,
 newest first; click one to open it.
@@ -114,7 +114,7 @@ reports it too.
 |---|---|
 | `prefs.json` | Settings, shortcuts, theme |
 | `library.json` | The browser's folders and favourites |
-| `autosave.loopproj` | The recovery copy, present only while there is unsaved work |
+| `autosave.loopproj` | The recovery copy, present while there is unsaved work or work left to recover (`autosave-2.loopproj` and so on when there are several) |
 | `backups` | Earlier saves of each project (the folder can be changed in File settings) |
 | `templates` | Your templates |
 | `presets` | [Your presets](instruments.md#your-own-presets), a folder per plugin |
