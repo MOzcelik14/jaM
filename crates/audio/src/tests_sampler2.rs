@@ -651,6 +651,30 @@ fn a_wheel_being_written_is_heard_no_further_than_its_curve_can_hold() {
 }
 
 #[test]
+fn a_wheel_being_written_is_heard_as_the_curve_under_an_empty_one_holds_it() {
+    // An octave up, written into the whole-range curve; `over` it lies a narrow one, with a point or empty.
+    let heard = |over: Option<bool>| {
+        let (r, ch) = sample_under_pitch(0.625);
+        let mut p = Project::clone(&r.project);
+        if let Some(empty) = over {
+            let points = if empty { vec![] } else { vec![loopcraft_project::AutoPoint::at(0, 1.0)] };
+            p.automation.push(loopcraft_project::AutomationClip { points, min: 0.4, max: 0.55, ..p.automation[0].clone() });
+            p.clips.push(Clip { track: 1, source: ClipSource::Automation { index: 1 }, ..p.clips[0].clone() });
+        }
+        let mut r = Renderer::new(Arc::new(p), r.bank.clone(), SR as f32);
+        r.mode = PlayMode::Song;
+        r.play();
+        r.bend(ch, 1.0);
+        r.bend_written(ch, true);
+        r.note_on(ch, 60, 1.0);
+        heard_pitch(&mut r)
+    };
+    let (alone, under_empty, under_narrow) = (heard(None), heard(Some(true)), heard(Some(false)));
+    assert!((under_empty / alone - 1.0).abs() < 0.03, "{under_empty} under an empty curve, {alone} alone");
+    assert!(under_narrow < alone * 0.8, "{under_narrow} within the narrow curve that plays, {alone} alone");
+}
+
+#[test]
 fn a_wheel_being_written_bends_its_held_note_again_once_the_curve_is_undone() {
     const RATE: f32 = 48000.0;
     let pitch = |x: &[f32]| {

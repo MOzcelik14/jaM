@@ -154,7 +154,8 @@ the export, the random shape included.
    also move a MIDI controller [linked to that parameter](#midi-controller-links).
 
 The move is written as a curve for that parameter, thinned to a point a sixteenth, in a new clip if
-the parameter had none. The whole pass is one undo step.
+the parameter had none. The whole pass is one undo step, unless you make another edit during it: what is
+recorded after that edit is a step of its own, and Undo takes the steps back newest first.
 
 - **Pitch wheel**: written into the selected channel's **pitch** curve, as its own pitch plus the
   bend (its **Bend range** of the wheel's travel), back to the middle when you let it go. Where
@@ -204,7 +205,7 @@ Changing it is an undo step.
 Links are saved with the project. Ordinary controller moves stay outside the undo history.
 Undo and redo keep pending links in order. A request is canceled if its parameter disappears or
 its slot now belongs to another mixer track or effect.
-Moves recorded as automation belong to the pass's single undo step.
+Moves recorded as automation belong to the pass's undo step.
 
 ### Global links
 

@@ -184,6 +184,9 @@ pub(crate) struct Take {
     /// Where the song was as the running command began, while a wheel is held in the pass: after a
     /// stop or a seek nothing else says how far it was held.
     left: Option<f64>,
+    /// A move after the song looped was written before the take reported the loop: that report
+    /// finds the new lap's moves, not the ones held through it.
+    looped: bool,
     /// The undo key the pass last wrote under: what it holds up to a stop joins that step.
     key: Option<String>,
     /// Why what was held up to a switch of arrangements could not be written, for its warnings.
@@ -213,6 +216,7 @@ impl Take {
         self.pass = self.pass.wrapping_add(1);
         self.at = 0.0;
         self.last.clear();
+        self.looped = false;
         self.key = None;
     }
 }
@@ -838,8 +842,11 @@ fn flush(s: &mut Session, song: f64) -> Result<bool> {
         }
         if let Some((_, at, place, clip)) = placed_clip(s, &target, song) {
             let from = Tick::try_from(since.saturating_add(1).max(i64::from(place.1)) - place.0).unwrap_or(at).min(at);
-            let curve = own(s, clip, (from, at.saturating_add(1)))?;
-            hold(s, curve, (from, at), level, None)?;
+            // (A clip that only starts here has played nothing of the hold.)
+            if from < at {
+                let curve = own(s, clip, (from, at.saturating_add(1)))?;
+                hold(s, curve, (from, at), level, None)?;
+            }
         }
         wrote = true;
     }
@@ -1048,6 +1055,30 @@ fn flush_whole(s: &mut Session, song: f64) -> std::result::Result<bool, String> 
     })
 }
 
+/// The song looped at tick `to` while it was recorded: each wheel held off its middle holds its level
+/// up to there and, when the pass goes `on` from a tick, from that tick in the next lap, in the same
+/// step. (One at rest leaves the next lap the curve it plays.) All of it is written or none.
+fn wrap(s: &mut Session, to: f64, on: Option<f64>) -> std::result::Result<bool, String> {
+    let kept = s.project.clone();
+    let standing = |w: &Written| kept.automation_level(&w.target);
+    s.live.automation.last.retain(|w| w.played && standing(w) != Some(w.level));
+    let held: Vec<_> = s.live.automation.last.iter().map(|w| (w.target.clone(), w.level, standing(w))).collect();
+    let flushed = flush_whole(s, to);
+    let take = &mut s.live.automation;
+    take.last.clear();
+    take.at = 0.0;
+    let wrote = flushed?;
+    let Some(from) = on else { return Ok(wrote) };
+    for (target, level, before) in held {
+        if let Err(e) = write(s, &target, level, before, from, (true, false)) {
+            s.project = kept;
+            s.live.automation.last.clear();
+            return Err(format!("the held level was not recorded into the next lap: {e}"));
+        }
+    }
+    Ok(wrote)
+}
+
 /// Runs after every command, with the project as it was `before`. A parameter that the command
 /// set is recorded into its curve when automation is being recorded; the editor and the clip
 /// properties follow their clips when clips were added or removed; a move of the transport ends
@@ -1069,10 +1100,25 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     // The renderer stopped by itself (a Stop marker): the take's end says where the song was.
     let closed = num(p, "to").filter(|to| id == "record.pass" && s.song_mode && to.is_finite() && !s.with_renderer(|r| r.playing));
     let left = left.or(closed);
+    // The song looped: the take says where it left and where it went on.
+    let looped = num(p, "to").zip(num(p, "from")).filter(|(to, from)| to.is_finite() && from.is_finite());
+    let looped = looped.filter(|_| id == "record.pass" && s.song_mode && p.get("seek").and_then(as_flag) != Some(true));
+    // (What moved in the new lap already is held there.)
+    let looped = looped.filter(|_| !std::mem::take(&mut s.live.automation.looped));
     // An undo or redo into another arrangement, or the current one deleted: its clips are not those written.
     let gone = before.arrangement != s.project.arrangement && matches!(id, "edit.undo" | "edit.redo") || crate::arrangements::removes_current(before, id, p);
     let mut flushed = None;
-    if moved || off || gone || closed.is_some() {
+    if let Some((to, from)) = looped {
+        // (With Loop record off, the take ends here.)
+        match wrap(s, to, recording.then_some(from)) {
+            Ok(true) => flushed = Some(s.live.automation.key.clone()),
+            Ok(false) => {}
+            Err(e) => failed.push(e),
+        }
+        if off {
+            s.live.automation.end();
+        }
+    } else if moved || off || gone || closed.is_some() {
         // A wheel still held when it ends holds its level up to there, in the pass's step: ended by
         // the transport, by Record or Record automation going off, or by a take closing. (An undo
         // that takes recording back writes nothing into the project it puts back.)
@@ -1118,6 +1164,7 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
         levels.extend(played(s, id, p).map(|(target, level)| (target, level, true)));
         // The pitch wheel let go: its middle is written, however small the last bend was.
         let at_rest = id == "channel.bend" && num(p, "amount").filter(|a| a.is_finite()).unwrap_or(0.0) == 0.0;
+        let looped = !levels.is_empty() && song < s.live.automation.at;
         for (target, level, played) in levels {
             // A curve that cannot be written (it is full of points) never takes the move back with it, and a
             // move too small for a point of its own still belongs to the pass; a fader or a linked controller
@@ -1144,6 +1191,7 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
                 s.with_renderer(|r| r.bend_written(index, drawn.is_some()));
             }
         }
+        s.live.automation.looped |= looped;
     }
     let take = &mut s.live.automation;
     let (wrote, pass) = (std::mem::take(&mut take.wrote), take.pass);
@@ -3136,6 +3184,118 @@ mod tests {
                 assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "{id}");
             }
         }
+    }
+
+    /// Ticks 0 to 1152 going round and recorded in a take, under a flat pitch curve, up to tick `at`;
+    /// from 1152 on another curve plays, with a jump at its start.
+    fn recorded_loop(at: f64) -> (Session, Target) {
+        let mut s = Session::default();
+        run(&mut s, "channel.settings", json!({"bend_range": 12}));
+        let pitch = Target::ChannelPitch { channel: s.project.channels[0].id };
+        for (index, (start, level)) in [(0, 0.5), (1152, 0.4)].into_iter().enumerate() {
+            run(&mut s, "automation.add", json!({"target": pitch, "points": [[0, level], [1152, level]]}));
+            run(&mut s, "playlist.addClip", json!({"automation": index, "track": 1, "start": start, "len": 1152}));
+        }
+        s.loop_range = Some((0, 1152));
+        s.record.loop_record = true;
+        record_song(&mut s);
+        run(&mut s, "record.pass", json!({"from": 0, "song": true, "drag": "take"}));
+        play_to(&s, at);
+        (s, pitch)
+    }
+
+    /// Plays on past the loop's end, to just after its start.
+    fn go_round(s: &Session) {
+        let mut block = vec![0.0f32; 2 * 256];
+        s.with_renderer(|r| {
+            let from = r.pos_ticks();
+            for _ in 0..10_000 {
+                if r.pos_ticks() < from {
+                    break;
+                }
+                r.render(&mut block);
+            }
+            assert!(r.pos_ticks() < from, "the song went round");
+        });
+    }
+
+    fn assert_levels(s: &Session, pitch: &Target, expected: &[(f64, f32)]) {
+        for &(at, level) in expected {
+            assert!(heard(s, pitch, at).is_some_and(|heard| close(heard, level)), "at {at}: {:?}, not {level}", heard(s, pitch, at));
+        }
+    }
+
+    #[test]
+    fn a_wheel_held_as_the_song_goes_round_is_written_to_the_end_and_from_the_start() {
+        let (mut s, pitch) = recorded_loop(480.0);
+        let before = s.project.clone();
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        go_round(&s);
+        run(&mut s, "record.pass", json!({"to": 1152, "from": 0, "drag": "take"}));
+        play_to(&s, 192.0);
+        run(&mut s, "transport.stop", json!({}));
+        assert_levels(&s, &pitch, &[(0.0, 0.625), (100.0, 0.625), (190.0, 0.625), (500.0, 0.625), (1151.0, 0.625), (1152.0, 0.4), (1300.0, 0.4)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips));
+    }
+
+    #[test]
+    fn a_wheel_held_over_clips_as_the_song_goes_round_is_written_into_each() {
+        let (mut s, pitch) = recorded_loop(48.0);
+        // The first bar's clip alone is left of the curve.
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 384}));
+        let before = s.project.clone();
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        for _ in 0..2 {
+            go_round(&s);
+            run(&mut s, "record.pass", json!({"to": 1152, "from": 0, "drag": "take"}));
+        }
+        play_to(&s, 192.0);
+        run(&mut s, "record.pass", json!({"to": 192, "drag": "take"}));
+        run(&mut s, "transport.stop", json!({}));
+        assert_levels(&s, &pitch, &[(0.0, 0.625), (190.0, 0.625), (400.0, 0.625), (1151.0, 0.625), (1152.0, 0.4)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips));
+    }
+
+    #[test]
+    fn a_wheel_held_as_a_take_ends_with_its_lap_is_written_to_the_end_alone() {
+        let (mut s, pitch) = recorded_loop(480.0);
+        s.record.loop_record = false;
+        let before = s.project.clone();
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        go_round(&s);
+        run(&mut s, "record.pass", json!({"to": 1152, "from": 0, "drag": "take"}));
+        play_to(&s, 192.0);
+        run(&mut s, "transport.stop", json!({}));
+        assert_levels(&s, &pitch, &[(0.0, 0.5), (190.0, 0.5), (470.0, 0.5), (500.0, 0.625), (1151.0, 0.625), (1152.0, 0.4)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips));
+    }
+
+    #[test]
+    fn a_wheel_let_go_before_the_song_goes_round_leaves_the_next_lap_as_it_plays() {
+        let (mut s, pitch) = recorded_loop(48.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        play_to(&s, 288.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 0}));
+        go_round(&s);
+        run(&mut s, "record.pass", json!({"to": 1152, "from": 0, "drag": "take"}));
+        play_to(&s, 600.0);
+        run(&mut s, "transport.stop", json!({}));
+        assert_levels(&s, &pitch, &[(20.0, 0.5), (100.0, 0.625), (280.0, 0.625), (400.0, 0.5), (1000.0, 0.5)]);
+    }
+
+    #[test]
+    fn a_wheel_moved_in_the_new_lap_before_the_take_reports_it_is_not_written_over_the_old_one() {
+        let (mut s, pitch) = recorded_loop(480.0);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": 1}));
+        go_round(&s);
+        run(&mut s, "channel.bend", json!({"channel": 0, "amount": -1}));
+        run(&mut s, "record.pass", json!({"to": 1152, "from": 0, "drag": "take"}));
+        play_to(&s, 192.0);
+        run(&mut s, "transport.stop", json!({}));
+        assert_levels(&s, &pitch, &[(100.0, 0.375), (190.0, 0.375), (500.0, 0.625), (1151.0, 0.625)]);
     }
 
     #[test]

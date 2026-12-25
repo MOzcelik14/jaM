@@ -1426,7 +1426,9 @@ impl Renderer {
         let bent = stored + 12.0 * self.bends.get(channel).map_or(1.0, |bend| bend[1]).log2();
         let Some(ch) = self.project.channels.get(channel).filter(|_| self.mode == PlayMode::Song) else { return bent };
         let target = Target::ChannelPitch { channel: ch.id };
-        let curve = automation_of(&self.project, self.pos, |of| *of == target).last();
+        // (An empty curve gives no pitch: the wheel is written into the one that does, as [`automation_clip_at`] picks.)
+        let plays = |(_, auto, local): &(&Clip, &AutomationClip, f64)| auto.value_at(*local, self.project.tempo).is_some();
+        let curve = automation_of(&self.project, self.pos, |of| *of == target).filter(plays).last();
         curve.zip(self.project.automation_scale(&target)).map_or(bent, |((_, auto, _), scale)| {
             let range = auto.output_range();
             scale.units(range.units(range.level(scale.level(bent))))

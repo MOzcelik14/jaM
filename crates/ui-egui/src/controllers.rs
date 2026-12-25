@@ -497,7 +497,6 @@ pub(crate) fn touch_strike(app: &mut LoopcraftApp, note: u8, vel: f32) {
         app.input_key(InputSource::Touch, old, false, None);
     }
     app.input_key(InputSource::Touch, note, true, Some(vel));
-    app.tell_unwritten();
 }
 
 /// Ends `note` of the touch controller, when it is the one held.

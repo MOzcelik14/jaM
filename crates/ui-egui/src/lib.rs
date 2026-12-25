@@ -463,7 +463,7 @@ pub struct LoopcraftApp {
     bent: Option<(usize, u8)>,
     /// Where that wheel stands (-1 to 1).
     wheel: f32,
-    /// Why a wheel held as a take opened was not written, for the end of the poll.
+    /// Why a wheel or a controller was not written, until the frame tells it ([`Self::tell_unwritten`]).
     unwritten: Option<String>,
     /// The engine's commands and the user's scripts with their bindings, the user's shortcuts over
     /// them: what the shortcuts page shows ([`LoopcraftApp::keymap`]) and the runtime fires.
@@ -1029,7 +1029,6 @@ impl LoopcraftApp {
             self.session.with_renderer(|r| r.go());
             self.open_take();
             self.write_waited(waited);
-            self.tell_unwritten();
         }
         let want = self.recording && self.session.record_audio && self.transport.playing && self.lead != LeadIn::Count;
         if want == std::mem::replace(&mut self.capture_wanted, want) {
@@ -1692,8 +1691,9 @@ impl LoopcraftApp {
         }
     }
 
-    /// Says why a wheel held through the wait was not recorded, unless something else is being said.
-    pub(crate) fn tell_unwritten(&mut self) {
+    /// Says why a wheel or a controller was not recorded, unless something else is being said: once a
+    /// frame, from [`Self::frame`], so the hint is painted before a key of the next frame clears it.
+    fn tell_unwritten(&mut self) {
         if let Some(warning) = self.unwritten.take().filter(|_| self.status.is_empty()) {
             self.status = warning;
         }
@@ -1772,7 +1772,6 @@ impl LoopcraftApp {
                         self.settings.struck.insert(port.clone(), note.vel);
                     }
                     self.input_key(InputSource::Midi(port, note.channel), note.key, vel > 0, Some(f32::from(vel) / 127.0));
-                    warned = self.unwritten.take().or(warned);
                 }
                 midi::MidiEvent::Control(control) => {
                     let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
@@ -1843,22 +1842,23 @@ impl LoopcraftApp {
                     if matches!(message, loopcraft_midi::sync::SyncMessage::Start | loopcraft_midi::sync::SyncMessage::Continue) {
                         self.open_take();
                         self.write_waited(waited);
-                        warned = self.unwritten.take().or(warned);
                     }
                 }
             }
         }
         warned = self.midi_moves(bend, pressed, moved).or(warned);
         // A wheel or controller that could not be written says so, though a key after it in the
-        // poll ran a command of its own since.
-        if let Some(warning) = warned.filter(|_| self.status.is_empty()) {
-            self.status = warning;
-        }
+        // poll or typed in the frame ran a command of its own since.
+        self.unwritten = warned.or(self.unwritten.take());
     }
 
     /// Acts on where the pitch wheel, key pressure and the controllers of a MIDI poll stand by now.
     /// Answers what they warned of (a move not written), if anything.
     fn midi_moves(&mut self, bend: Option<(f32, u8)>, pressed: Vec<(usize, Option<u8>, f32)>, moved: Vec<(midi::MidiControl, usize)>) -> Option<String> {
+        // (Nothing moved: what is being said is not about this.)
+        if bend.is_none() && pressed.is_empty() && moved.is_empty() {
+            return None;
+        }
         let mut warned = None;
         if let Some((amount, wheel)) = bend {
             let channel = self.session.channel;
@@ -1915,7 +1915,6 @@ impl LoopcraftApp {
         for (offset, pressed) in events {
             self.input_key(InputSource::Typing, loopcraft_project::ROOT_KEY + offset, pressed, None);
         }
-        self.tell_unwritten();
     }
 
     /// Forgets the peaks held when the mixer tracks may have been renumbered since: before the
@@ -2039,6 +2038,8 @@ impl LoopcraftApp {
             && !craft::ui::runtime::overlay::any_open(ui.ctx(), craft::ui::runtime::overlay::OpenFilter::Modal)
             && craft::ui::runtime::overlay::open_popups(ui.ctx()).is_empty();
         self.typing_keyboard(ui.ctx());
+        // After every key of the frame, which clears the hint, and before the desk bar paints it.
+        self.tell_unwritten();
         let chrome = self.chrome;
         let shell = widgets::built_apart(|| {
             // The desk is two rows: both its slots are as tall as the bar, where the slots' defaults
@@ -3987,6 +3988,8 @@ mod tests {
             advance(&mut app, 1000);
             queued.borrow_mut().extend(poll.iter().map(|message| message.to_vec()));
             app.midi_input();
+            // (As the frame does after its keys.)
+            app.tell_unwritten();
         }
         let hz = app.session.with_renderer(|r| {
             let mut out = vec![0.0; 2 * 8192];
@@ -4028,8 +4031,59 @@ mod tests {
         let (_, mut app) = waited("wait-wheel-screen", true, &[&[WHEEL_UP], &[]]);
         app.status.clear();
         controllers::touch_strike(&mut app, 60, 0.8);
+        app.tell_unwritten();
         assert!(app.status.contains("not recorded"), "status: {:?}", app.status);
         assert!(app.unwritten.is_none(), "nothing is left to tell at a later key");
+    }
+
+    /// The app in a window, its song armed to record automation with no track free for a wheel's
+    /// curve, and the MIDI messages its next frame takes.
+    fn unwritable(wait: bool) -> (rig::Rig, std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) {
+        let queued = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        rig::scratch_data();
+        let (mut session, input) = (Session::default(), Queued(queued.clone()));
+        let mut run = |id: &str, params: Value| session.execute(id, &params).unwrap();
+        run("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run("playlist.setClip", json!({"clip": 0, "len": 8 * 384}));
+        run("transport.mode", json!({"mode": "song"}));
+        run("options.startOnInput", json!({"on": wait}));
+        run("options.recordAutomation", json!({"on": true}));
+        for track in 0..session.project.tracks.len() {
+            session.execute("playlist.track", &json!({"track": track, "locked": true})).unwrap();
+        }
+        let mut rig = rig::Rig::hosted(session, 0.02, move |mut app| {
+            app.attach_midi_input(Box::new(input));
+            app
+        });
+        rig.run("transport.record", json!({"on": true}));
+        rig.run("transport.play", json!({}));
+        (rig, queued)
+    }
+
+    #[test]
+    fn a_wheel_not_written_is_shown_though_a_key_follows_before_the_next_paint() {
+        let (mut rig, queued) = unwritable(true);
+        queued.borrow_mut().push(WHEEL_UP.to_vec());
+        rig.frames(2);
+        assert_eq!(rig.app().lead, LeadIn::Input);
+        // The key on screen is struck in the body, after the desk bar painted; a MIDI key opens the next frame.
+        controllers::touch_strike(rig.h.state_mut(), 60, 0.8);
+        queued.borrow_mut().push(vec![0x90, 64, 100]);
+        rig.frames(1);
+        assert!(rig.rendered_hint().contains("not recorded"), "{:?}", rig.rendered_hint());
+    }
+
+    #[test]
+    fn a_wheel_not_written_is_shown_though_a_key_is_typed_in_its_frame() {
+        let (mut rig, queued) = unwritable(false);
+        rig.run("options.typingKeyboard", json!({"on": true}));
+        rig.h.state_mut().session.with_renderer(|r| r.render(&mut vec![0.0; 2 * 2000]));
+        rig.frames(1);
+        queued.borrow_mut().push(WHEEL_UP.to_vec());
+        rig.h.key_down(egui::Key::Z);
+        rig.frames(1);
+        assert!(!rig.app().held.is_empty(), "the key plays");
+        assert!(rig.rendered_hint().contains("not recorded"), "{:?}", rig.rendered_hint());
     }
 
     #[test]
@@ -4125,6 +4179,7 @@ mod tests {
         }
         queued.borrow_mut().extend([vec![0xE0, 0x7F, 0x7F], vec![0x90, 60, 100]]);
         app.midi_input();
+        app.tell_unwritten();
         assert!(app.status.contains("not recorded"), "status: {:?}", app.status);
     }
 
