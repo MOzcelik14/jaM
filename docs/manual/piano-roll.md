@@ -57,6 +57,9 @@ phrase's end a grid cell (with <kbd>Ctrl</kbd> a bar), each press an undo step o
 
 Click a key at the left to hear it.
 
+Drag with the middle mouse button to move around the grid. With <kbd>Ctrl</kbd> held, dragging up
+makes the keys taller and down shorter; with <kbd>Alt</kbd>, up zooms in time and down zooms out.
+
 ## Selection and clipboard
 
 With the Select tool, drag from empty grid space to replace the selection with the notes inside the box.

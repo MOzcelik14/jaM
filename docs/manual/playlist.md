@@ -49,6 +49,10 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
 - **The ruler** with bar numbers; under it the [marker lane](#time-markers) while the song has
   markers; then the grid.
 
+Drag with the middle mouse button to move around the grid. With <kbd>Ctrl</kbd> held, dragging up
+makes the track you pressed on taller and down shorter (one step to undo); with <kbd>Alt</kbd>, up
+zooms in time and down zooms out.
+
 Any kind of clip can go on any track.
 
 ## Tools
