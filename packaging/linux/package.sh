@@ -59,12 +59,16 @@ fi
 
 echo "==> LoopCraft $VERSION for Linux $ARCH ($FORMATS, channel=${LOOPCRAFT_BUILD_CHANNEL:-stable})"
 
-if [ "$SKIP_BUILD" = 0 ]; then
-  if [ -n "${CROSS_TARGET:-}" ]; then
+# The man-and-completions example writes loopcraft-cli's man pages and shell completions below. It
+# is built in its own cargo run: built with the binaries, its dev-dependencies' features would be
+# unified into them. It runs on the build host, so a cross build still builds it for the host.
+if [[ "$SKIP_BUILD" = 0 ]]; then
+  if [[ -n "${CROSS_TARGET:-}" ]]; then
     (cd "$ROOT" && cargo build --release --locked -p loopcraft -p loopcraft-cli --target "$CROSS_TARGET")
   else
     (cd "$ROOT" && cargo build --release --locked -p loopcraft -p loopcraft-cli)
   fi
+  (cd "$ROOT" && cargo build --release --locked -p loopcraft-cli --example man-and-completions)
 fi
 BIN="$CARGO_TARGET_DIR/${CROSS_TARGET:+$CROSS_TARGET/}release"
 WORK="$CARGO_TARGET_DIR/linux-package"
@@ -75,6 +79,22 @@ rm -rf "$WORK"
 install -Dm755 "$BIN/loopcraft" "$STAGE/usr/bin/loopcraft"
 install -Dm755 "$BIN/loopcraft-cli" "$STAGE/usr/bin/loopcraft-cli"
 "${CROSS_COMPILE:-}strip" "$STAGE/usr/bin/loopcraft" "$STAGE/usr/bin/loopcraft-cli" 2>/dev/null || true
+# loopcraft-cli's man pages and shell completions, from its clap definition, written by the example
+# built above (a --skip-build run needs it built too). The example is a host binary, so it sits in
+# the host's release directory even when the packaged binaries are cross-compiled. zsh reads
+# site-functions on Fedora and openSUSE; the deb also links the completion into Debian's
+# vendor-completions (nfpm.yaml).
+CLI_DOCS="$CARGO_TARGET_DIR/release/examples/man-and-completions"
+if [[ ! -x "$CLI_DOCS" ]]; then
+  echo "error: $CLI_DOCS is not built (cargo build --release -p loopcraft-cli --example man-and-completions)" >&2
+  exit 1
+else
+  "$CLI_DOCS" "$WORK/cli-docs"
+  install -Dm644 -t "$STAGE/usr/share/man/man1" "$WORK"/cli-docs/*.1
+  install -Dm644 "$WORK/cli-docs/loopcraft-cli.bash" "$STAGE/usr/share/bash-completion/completions/loopcraft-cli"
+  install -Dm644 "$WORK/cli-docs/_loopcraft-cli" "$STAGE/usr/share/zsh/site-functions/_loopcraft-cli"
+  install -Dm644 "$WORK/cli-docs/loopcraft-cli.fish" "$STAGE/usr/share/fish/vendor_completions.d/loopcraft-cli.fish"
+fi
 install -Dm644 "$HERE/$APP_ID.desktop" "$STAGE/usr/share/applications/$APP_ID.desktop"
 if [[ "$IS_NIGHTLY" = 1 ]]; then
   sed -e 's|^StartupWMClass=.*|StartupWMClass=ai.storyteller.loopcraft.nightly-v1|' \
@@ -210,14 +230,14 @@ if has appimage; then
     aarch64) APPIMAGE_RUNTIME_SHA256=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
     *) APPIMAGE_RUNTIME_SHA256="" ;;
   esac
-  if [ -z "$APPIMAGE_RUNTIME_SHA256" ]; then
+  if [[ -z "$APPIMAGE_RUNTIME_SHA256" ]]; then
     echo "no pinned AppImage runtime for $ARCH; build the AppImage on x86_64 or aarch64" >&2
     exit 2
   fi
   APPDIR="$WORK/LoopCraft.AppDir"
   cp -R "$STAGE" "$APPDIR"
   mv "$APPDIR/usr/share/doc" "$WORK/doc-unused"
-  if [ -f "$ROOT/NOTICE" ]; then
+  if [[ -f "$ROOT/NOTICE" ]]; then
     install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/loopcraft/NOTICE"
   fi
   if [[ "$IS_NIGHTLY" = 1 ]]; then
@@ -269,13 +289,13 @@ APPRUN
   fi
 
   TOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
-  if [ -z "$TOOL" ]; then
-    if [ -z "$APPIMAGETOOL_SHA256" ]; then
+  if [[ -z "$TOOL" ]]; then
+    if [[ -z "$APPIMAGETOOL_SHA256" ]]; then
       echo "no pinned appimagetool for $ARCH; set APPIMAGETOOL or put appimagetool on PATH" >&2
       exit 2
     fi
     TOOL="$CARGO_TARGET_DIR/appimagetool-$APPIMAGETOOL_VERSION-$ARCH.AppImage"
-    if [ ! -x "$TOOL" ]; then
+    if [[ ! -x "$TOOL" ]]; then
       download="$TOOL.download"
       curl --proto '=https' -fsSL -o "$download" \
         "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage"
@@ -286,7 +306,7 @@ APPRUN
     printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$TOOL" | sha256sum -c -
   fi
   RUNTIME="$CARGO_TARGET_DIR/appimage-runtime-$APPIMAGE_RUNTIME_VERSION-$ARCH"
-  if [ ! -f "$RUNTIME" ]; then
+  if [[ ! -f "$RUNTIME" ]]; then
     download="$RUNTIME.download"
     curl --proto '=https' -fsSL -o "$download" \
       "https://github.com/AppImage/type2-runtime/releases/download/$APPIMAGE_RUNTIME_VERSION/runtime-$ARCH"
@@ -313,14 +333,14 @@ APPRUN
   fi
   (cd "$DIST" && ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream --runtime-file "$RUNTIME" -u "$UPDATE_INFO" "$APPDIR" "$OUT")
   echo "wrote $OUT"
-  if [ -s "$OUT.zsync" ]; then
+  if [[ -s "$OUT.zsync" ]]; then
     echo "wrote $OUT.zsync"
   else
     warn "zsyncmake not found, so $OUT.zsync was not written; AppImage delta updates need it"
   fi
 fi
 
-if [ -z "${CROSS_TARGET:-}" ]; then
+if [[ -z "${CROSS_TARGET:-}" ]]; then
   "$STAGE/usr/bin/loopcraft-cli" --version
 fi
 echo "==> done"

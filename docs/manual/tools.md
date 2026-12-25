@@ -56,9 +56,10 @@ button, and **Remove**s it. Each of these, and each move, is an undo step (a dra
 
 Moving a control counts as tweaking its parameter, so the rest of LoopCraft's linking follows it:
 **Tools ▸ Last tweaked** names it, **Add ▸ Automation for last tweaked parameter** makes a curve for
-it, and with **Options ▸ Multilink to controllers** on, the next hardware knob you move is linked to
-it (see [Automation](automation.md)). While automation is being recorded, a control's moves are
-written to the curve.
+it. With **Options ▸ Multilink to controllers** on, move a hardware knob to link it to the parameter.
+If **Auto accept** is off, select **Accept** in the Remote control window to confirm the detected
+knob, or **Cancel** (or close the window) to stop waiting. See [Automation](automation.md). While automation is being
+recorded, a control's moves are written to the curve.
 
 When what a control moves goes away (its channel is deleted, its effect removed), the control
 stays on the surface, linked to nothing, ready to be linked again. When a mixer track or effect
@@ -100,9 +101,9 @@ between taps. Taps more than two seconds apart start again.
 
 ## Patterns menu
 
-**New pattern** (<kbd>F4</kbd>), **Find first empty** (<kbd>Shift</kbd>+<kbd>F4</kbd>), **Insert
-one**, **Move up**, **Move down**, **Random color**, **Split by channel** (one new pattern per
-channel that plays in it), **Clone** (<kbd>Ctrl</kbd>+<kbd>B</kbd>), **Delete**, **Clear**, the
+**New pattern**, **Find next empty** (<kbd>F4</kbd>; <kbd>Ctrl</kbd>+<kbd>F4</kbd> without naming),
+**Find first empty** (<kbd>Shift</kbd>+<kbd>F4</kbd>), **Insert one**, **Move up**, **Move down**,
+**Random color**, **Split by channel** (one new pattern per channel that plays in it), **Clone** (<kbd>Ctrl</kbd>+<kbd>B</kbd>), **Delete**, **Clear**, the
 [render commands](files.md#export), **Set time signature** (typed as "3/4"), **Select in playlist**
 and **Open in project browser**.
 

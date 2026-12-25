@@ -15,11 +15,18 @@ Work down the list.
 3. **Is the master up?** The knob after the menus in the toolbar is the master volume.
 4. **Does the channel reach the master?** Select its mixer track: the light at the foot of the
    master strip is its route to the master.
-5. **Is a sample missing?** A Sampler whose file has moved shows "not found — click to replace" on
-   its waveform bar and is silent.
+5. **Did a sample or instrument fail to load?** Look for a red outline around the channel name in
+   the rack. Hover over the name to see which file is missing or why the instrument failed to load.
+   For a missing Sampler file, click the channel name, click the waveform bar and choose the moved
+   file or a replacement. The outline clears as soon as the sample loads.
 6. **Is the output open?** **Options ▸ Audio settings** says which device is open, or "No audio" and
-   why. Pick another output device, press **Rescan devices** after plugging one in, and try
-   **Test tone**: it plays a short note on the selected channel.
+   why. While the output is not playing (the sound server was not up when LoopCraft started, or
+   the device was unplugged), LoopCraft tries to open it again every 2 seconds, on the system
+   default device if the chosen one is gone, and the status line says "Audio output back" when it
+   is. If it comes back at another sample rate, installed plugins are loaded again, which may wait
+   until the window is shown. To use a device you have just plugged in, pick it as the output device; press
+   **Rescan devices** if it is not listed. **Test tone** plays a short note on the selected
+   channel.
 7. **Crackle?** Raise the buffer size on the same tab. Smaller is more immediate, larger is safer.
 8. The scope and the voice count in the toolbar's top row show whether the engine is producing
    sound at all. If they move and you hear nothing, the problem is after LoopCraft: the device or
@@ -43,8 +50,19 @@ Work down the list.
 
 ## MIDI keyboard does nothing
 
-- Switch its port on under **Options ▸ MIDI settings**; **Rescan devices** after plugging it in. A
-  port that is switched on but unplugged is shown as "not connected".
+- After plugging in the keyboard, wait a few seconds and choose **Enable** on its notification.
+  If the port is in use, close the application using it and choose **Retry**.
+  If the notification is missing, switch its port on under **Options ▸ MIDI settings**. Use
+  **Rescan devices** if the port is missing from the list. A port that is switched on but unplugged
+  is shown as "not connected".
+- **Incoming MIDI** below the ports lists the last 64 supported messages from enabled inputs in
+  arrival order. Each row shows the source port, the channel when applicable, and the message.
+  Note-on shows the key and velocity. Note-off shows the key. The log also shows controller numbers
+  and values, pitch bend, pressure and transport messages. Scroll up to inspect earlier rows,
+  or Tab to the log and use the arrow keys, Page Up, Page Down, Home and End.
+  Play a key or move a knob to check the connection. Clock ticks and unsupported messages such as
+  program changes do not appear. Inspecting the log works with Record disarmed. With MIDI settings open,
+  query `ui.widgets` with the prefix `settings.midi.monitor` to read the rows in its `value`.
 - It plays the channel selected in the rack.
 - Its knobs do nothing until you [link them](automation.md#midi-controller-links), and
   **Options ▸ Enable MIDI remote control** must be on.
@@ -54,7 +72,7 @@ Work down the list.
 While a project has unsaved changes, LoopCraft keeps a recovery copy and refreshes it every fifteen
 seconds (set under **Options ▸ General settings**). If the app did not close cleanly, the next start
 asks **Recover your work?** with **Recover** and **Discard**. Recovered work opens as an unsaved
-project: save it.
+project: save it. Escape decides nothing: the copy stays, and the next start asks again.
 
 Each save also keeps the version it replaced as a backup. **Options ▸ File settings** lists them,
 newest first; click one to open it.
@@ -96,7 +114,7 @@ reports it too.
 |---|---|
 | `prefs.json` | Settings, shortcuts, theme |
 | `library.json` | The browser's folders and favourites |
-| `autosave.loopproj` | The recovery copy, present only while there is unsaved work |
+| `autosave.loopproj` | The recovery copy, present while there is unsaved work or work left to recover (`autosave-2.loopproj` and so on when there are several) |
 | `backups` | Earlier saves of each project (the folder can be changed in File settings) |
 | `templates` | Your templates |
 | `presets` | [Your presets](instruments.md#your-own-presets), a folder per plugin |

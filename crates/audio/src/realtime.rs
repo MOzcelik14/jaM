@@ -25,7 +25,7 @@ use crate::fx::{FxChain, kinds};
 use crate::more::Envelope;
 use crate::pdc::{Pdc, Plan};
 use crate::perform::Lane;
-use crate::{Hosts, Impulses, LeadIn, Load, Renderer, SampleBank, TempoMap, automation_at, hosted, sane_rate};
+use crate::{Hosts, Impulses, LeadIn, Load, Renderer, SampleBank, Struck, TempoMap, automation_at, hosted, sane_rate};
 
 /// The frames per block the scratch is made for at least: what the offline renders and most
 /// devices ask for. A device that asks for more has it grow once (and counted).
@@ -42,10 +42,10 @@ const FADE: usize = 64;
 const SPINS: usize = 2000;
 
 /// (pattern, local range start and end, local→song shift, performance lane from 1, or 0 for the
-/// song's): a stretch of a pattern a block plays.
-pub(crate) type Span = (usize, f64, f64, f64, usize);
-/// (channel, block frame, key to reach, frames it takes): a slide note a block starts.
-pub(crate) type Slide = (usize, usize, f32, f64);
+/// song's, arrangement clip index, local bounds of the whole placement or launched pass).
+pub(crate) type Span = (usize, f64, f64, f64, usize, Option<usize>, std::ops::Range<f64>);
+/// (channel, block frame, key to reach, frames it takes, source lane): a slide note a block starts.
+pub(crate) type Slide = (usize, usize, f32, f64, usize);
 
 /// The block scratch whose size follows the project: made when a project is staged.
 #[derive(Default)]
@@ -112,9 +112,24 @@ pub(crate) struct Live {
     /// What each controller of the project drives this block (`None`: nothing), worked out before
     /// the copy is put back; made as long as the project has controllers.
     driven: Vec<Option<f32>>,
+    /// What automation and the controllers send installed plugins this block, in the order they
+    /// are read, so that the last for a parameter is what it is left at. Made with room for every
+    /// curve and controller that drives one; the render hands it to the plugins ([`hosted::Sent`]).
+    pub sent: hosted::Sent,
+    /// Whether the transport plays: the curves of the playlist send installed plugins nothing
+    /// while it stands, wherever the playhead is (the controllers go on driving them).
+    pub playing: bool,
 }
 
 impl Live {
+    /// Sets the pitch of channel `ch` in the copy, over what automation wrote.
+    pub fn set_pitch(&mut self, ch: usize, pitch: f32) {
+        if let Some(channel) = self.project.channels.get_mut(ch) {
+            channel.pitch = pitch;
+            self.moved = true;
+        }
+    }
+
     /// `None` for a project without automation clips or linked Peak Controllers: it plays as it is stored.
     pub fn of(project: &Project) -> Option<Live> {
         let automated = project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. }));
@@ -124,6 +139,7 @@ impl Live {
                 mixer: project.mixer.clone(),
                 patterns: Vec::new(),
                 tracks: Vec::new(),
+                track_groups: Vec::new(),
                 clips: Vec::new(),
                 automation: Vec::new(),
                 markers: Vec::new(),
@@ -142,7 +158,20 @@ impl Live {
                     plugin.params.push(plugin.get(missing));
                 }
             }
-            Live { project: copy, moved: false, driven: Vec::with_capacity(controllers(project).count()) }
+            // A curve may be placed on the playlist many times over, and its clips overlap.
+            let curves = project.clips.iter().filter_map(|c| match c.source {
+                ClipSource::Automation { index } => project.automation.get(index),
+                _ => None,
+            });
+            let sent = curves.map(|curve| &curve.target).chain(controllers(project).map(|(.., target)| target));
+            let sent = sent.filter(|target| project.plugin_param(target).is_some()).count();
+            Live {
+                project: copy,
+                moved: false,
+                driven: Vec::with_capacity(controllers(project).count()),
+                sent: hosted::Sent::with_capacity(sent),
+                playing: true,
+            }
         })
     }
 
@@ -216,16 +245,31 @@ impl Live {
         if std::mem::take(&mut self.moved) {
             self.restore(stored);
         }
+        self.sent.clear();
         for (target, value) in pos.into_iter().flat_map(|pos| automation_at(stored, pos)) {
-            self.project.apply_automation(target, value);
-            self.moved = true;
+            self.write(stored, target, value, self.playing);
         }
-        for ((.., target), value) in controllers(stored).zip(&self.driven) {
-            let Some(value) = value else { continue };
-            self.project.apply_automation(target, value.clamp(0.0, 1.0));
-            self.moved = true;
+        for (i, (.., target)) in controllers(stored).enumerate() {
+            let Some(Some(value)) = self.driven.get(i).copied() else { continue };
+            self.write(stored, target, value.clamp(0.0, 1.0), true);
         }
         self.moved
+    }
+
+    /// Writes `value` onto `target` in the copy, or notes it for the installed plugin it is a
+    /// parameter of when it is `sent` there ([`Live::sent`]).
+    fn write(&mut self, stored: &Project, target: &Target, value: f32, sent: bool) {
+        match stored.plugin_param(target) {
+            Some((uid, id)) => {
+                if sent {
+                    self.sent.push(uid, hosted::Change { id, at: 0, value });
+                }
+            }
+            None => {
+                self.project.apply_automation(target, value);
+                self.moved = true;
+            }
+        }
     }
 }
 
@@ -246,12 +290,14 @@ pub struct Basis {
     inserts: usize,
     block: usize,
     bounds: (usize, usize, usize),
+    /// The channels the renderer has room to remember the pitches of ([`crate::Struck`]).
+    struck: usize,
 }
 
 /// A change made ready for [`Renderer::install`], and afterwards what it replaced.
 pub struct Staged {
-    /// The project, its copy for automation, its bar map and its tempo map.
-    project: Option<(Arc<Project>, Option<Live>, Bars, Arc<TempoMap>)>,
+    /// The project, its copy for automation, its bar map, its tempo map and its notes by start.
+    project: Option<(Arc<Project>, Option<Live>, Bars, Arc<TempoMap>, Arc<crate::channel::Onsets>)>,
     /// Per insert: its new effect chain, or one not built where the renderer keeps its own.
     fx: Vec<FxChain>,
     /// The delays that make up for the effects that look ahead, when they are not the ones before.
@@ -267,11 +313,15 @@ pub struct Staged {
     /// The performance lanes, one per playlist track of the project.
     lanes: Option<Vec<Lane>>,
     /// Whether the project has an Envelope Controller, and the ids of its channels in order: the
-    /// gates of the channels that are gone are let go of ([`Renderer::enveloping`]).
+    /// gates of the channels that are gone are let go of ([`Renderer::enveloping`]), and so is
+    /// what is remembered of the pitches they played ([`crate::Struck`]).
     rack: Option<(bool, Vec<u32>)>,
     /// Where each Envelope Controller is now and where it was ([`Basis::moved`]), and the room
     /// [`Renderer::install`] reads their envelopes into before the chains change under them.
     envelopes: (Vec<Moved>, Vec<Envelope>),
+    /// Room to remember the pitches of every channel of the rack, when it has more than there was
+    /// room for ([`crate::Struck`]); what is remembered moves into it.
+    struck: Option<Vec<Struck>>,
     /// What it was made from ([`Renderer::current`]).
     origin: Origin,
 }
@@ -328,14 +378,18 @@ impl Basis {
         let (fx, pdc, scratch) = self.fit(&project, self.rate, hosts.as_deref().unwrap_or(&self.hosts));
         let lanes = Some(vec![Lane::default(); project.tracks.len()]);
         let enveloping = project.mixer.iter().flat_map(|insert| &insert.effects).any(|slot| slot.plugin.kind == PluginKind::EnvelopeController);
-        let mut ids: Vec<u32> = if enveloping { project.channels.iter().map(|ch| ch.id).collect() } else { Vec::new() };
+        let mut ids: Vec<u32> = project.channels.iter().map(|ch| ch.id).collect();
         ids.sort_unstable();
         let rack = Some((enveloping, ids));
         let envelopes = self.moved(&project);
+        // Rounded up as the scratch is, and kept to what no project a person makes goes past.
+        let channels = project.channels.len().clamp(1, MAX_READY).next_power_of_two();
+        let struck = (channels > self.struck).then(|| Vec::with_capacity(channels));
         // The tempo map is made again only when the tempo or what automates it changed.
         let tempos = if TempoMap::fits(&self.project, &project) { self.tempos.clone() } else { Arc::new(TempoMap::of(&project)) };
-        let project = Some((project.clone(), Live::of(&project), project.bars(), tempos));
-        Staged { fx, pdc, scratch, rate: None, hosts, live: None, lanes, rack, envelopes, project, origin: self.origin(None) }
+        let onsets = Arc::new(crate::channel::Onsets::of(&project));
+        let project = Some((project.clone(), Live::of(&project), project.bars(), tempos, onsets));
+        Staged { fx, pdc, scratch, rate: None, hosts, live: None, lanes, rack, envelopes, project, struck, origin: self.origin(None) }
     }
 
     fn origin(&self, responses: Option<(Arc<Impulses>, Arc<SampleBank>)>) -> Origin {
@@ -354,7 +408,7 @@ impl Basis {
             if self.impulses.rate() == rate { self.impulses.clone() } else { Arc::new(Impulses::build(&self.project, &self.bank, rate, &self.impulses)) };
         let envelopes = self.moved(&self.project);
         let origin = self.origin(Some((self.impulses.clone(), self.bank.clone())));
-        Staged { fx, pdc, scratch, rate: Some((rate, impulses)), hosts, live: None, project: None, lanes: None, rack: None, envelopes, origin }
+        Staged { fx, pdc, scratch, rate: Some((rate, impulses)), hosts, live: None, project: None, lanes: None, rack: None, envelopes, struck: None, origin }
     }
 
     /// The effect chains, delays and scratch `project` plays with at `rate`, its installed
@@ -417,6 +471,7 @@ impl Renderer {
             inserts: self.mix.bufs.len(),
             block: self.mix.bufs.first().map_or(0, |sides| sides[0].capacity()).max(MIN_BLOCK),
             bounds: (self.mix.spans.capacity(), self.mix.slides.capacity(), self.mix.defers.capacity()),
+            struck: self.struck.capacity(),
         }
     }
 
@@ -432,7 +487,7 @@ impl Renderer {
 
     /// Swaps `staged` in and answers with what it replaced, for the caller to drop after it has
     /// let go of the renderer. Nothing is allocated or freed here. Setting the sample rate ends
-    /// the sounding notes: their pitch is bound to the old one.
+    /// the sounding notes: their pitch is bound to the old one. Audio clips go on mid-way.
     #[must_use = "drop what was replaced after letting go of the renderer"]
     pub fn install(&mut self, mut staged: Staged) -> Staged {
         if let Some((rate, impulses)) = &mut staged.rate {
@@ -444,11 +499,16 @@ impl Renderer {
             self.sample_rate = *rate;
             std::mem::swap(&mut self.impulses, impulses);
             self.retain_voices(|_| false);
+            self.carried.clear();
+            // The audio clips under the playhead start again from where it is, as after a seek.
+            self.seeked = true;
             // What waited to start was timed at the old rate: it goes with them.
             self.waiting.clear();
             self.handoffs.clear();
             // What the Envelope Controllers heard of those notes ends with them.
             self.gates.clear();
+            // An output opened: the live input goes on from now, not from when the last one went.
+            self.monitor.restart();
         }
         // Where each Envelope Controller stands, read before the chains change under it.
         let (moved, envelopes) = &mut staged.envelopes;
@@ -459,7 +519,7 @@ impl Renderer {
                 envelopes.push(envelope);
             }
         }
-        if let Some((project, live, bars, tempos)) = &mut staged.project {
+        if let Some((project, live, bars, tempos, onsets)) = &mut staged.project {
             // The same project again (a command that changed nothing) keeps the copy as the last
             // block left it; another takes over what drove its controllers there.
             if !Arc::ptr_eq(&self.project, project) || self.live.is_none() {
@@ -471,6 +531,7 @@ impl Renderer {
             std::mem::swap(&mut self.project, project);
             std::mem::swap(&mut self.bars, bars);
             std::mem::swap(&mut self.tempos, tempos);
+            std::mem::swap(&mut self.onsets, onsets);
             // A rack edit moves channels: each voice follows its own, and one whose channel is gone ends.
             let (channels, spare) = (&self.project.channels, &mut self.spare);
             self.voices.retain_mut(|v| match channels.iter().position(|ch| ch.id == v.channel_id) {
@@ -483,6 +544,10 @@ impl Renderer {
                     false
                 }
             });
+            // A key held on a channel that is gone can never come up: what it played elsewhere
+            // (a layer's children) is let go now.
+            let project = self.project.clone();
+            self.let_go(|held| held.is_some_and(|key| !project.channels.iter().any(|ch| ch.id == key.channel)));
         }
         // The plugins' new copies, with the project (and rate) they were loaded for: the ones
         // played from now on, and the live ones.
@@ -496,6 +561,8 @@ impl Renderer {
         if let Some((enveloping, ids)) = &staged.rack {
             self.enveloping = *enveloping;
             self.gates.retain(|g| *enveloping && ids.binary_search(&g.id).is_ok());
+            // Nor does a channel that is gone keep room in what is remembered of pitches.
+            self.struck.retain(|s| ids.binary_search(&s.channel).is_ok());
         }
         if let Some(lanes) = &mut staged.lanes {
             // What a lane plays or waits for carries over, while that clip is still on its track.
@@ -519,6 +586,12 @@ impl Renderer {
         if let Some(pdc) = &mut staged.pdc {
             std::mem::swap(&mut self.pdc, pdc);
         }
+        // (The room made is for more than the renderer remembers, so moving it in allocates nothing.)
+        if let Some(struck) = staged.struck.as_mut().filter(|room| room.capacity() >= self.struck.len()) {
+            struck.clear();
+            struck.append(&mut self.struck);
+            std::mem::swap(&mut self.struck, struck);
+        }
         if let Some(scratch) = &mut staged.scratch {
             std::mem::swap(&mut self.mix, scratch);
             // The meters move over with what they read.
@@ -541,14 +614,21 @@ impl Renderer {
             + mix.slides.capacity()
             + mix.defers.capacity();
         let notes = self.voices.capacity()
+            + self.carried.capacity()
             + self.events.capacity()
             + self.chord.capacity()
             + self.clicks.capacity()
             + self.gates.capacity()
             + self.handoffs.capacity()
             + self.waiting.capacity()
-            + self.later.capacity();
+            + self.later.capacity()
+            + self.struck.capacity();
         scratch + notes + self.fx.capacity() + self.peaks.capacity() + self.scope.capacity()
+    }
+
+    /// Forgets the meters' peaks: they are kept by mixer track place, and the tracks were renumbered.
+    pub fn forget_peaks(&mut self) {
+        self.peaks.iter_mut().chain(self.held.iter_mut()).for_each(|peak| *peak = [0.0; 2]);
     }
 
     /// Copies what the interface shows into `into`, which allocates nothing once its meters, its
@@ -581,7 +661,7 @@ pub struct Callback {
 }
 
 impl Callback {
-    /// Fills interleaved stereo `out` and never waits longer than [`SPINS`] tries. `clock` reads the host's clock in seconds
+    /// Fills interleaved stereo `out` and never waits longer than `SPINS` tries. `clock` reads the host's clock in seconds
     /// (the engine has none), for the load the renderer reports.
     pub fn fill(&mut self, renderer: &Mutex<Renderer>, out: &mut [f32], mut clock: impl FnMut() -> f64) {
         let started = clock();

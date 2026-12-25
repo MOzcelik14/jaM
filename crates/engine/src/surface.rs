@@ -13,7 +13,7 @@
 use loopcraft_project::{ControlKind, MAX_SURFACE, MAX_SURFACE_NAME, SurfaceControl, Target};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, describe_target, index, missing, need, parse_target, text, toggle};
+use crate::commands::{Command, cmd, describe, index, missing, need, parse_target, text, toggle};
 use crate::controllers::last_tweaked;
 use crate::{Error, Result, Session};
 
@@ -121,14 +121,19 @@ fn kind(p: &Value) -> Result<Option<ControlKind>> {
     }))
 }
 
-fn name(p: &Value) -> Option<String> {
-    text(p, "name").map(|name| name.trim().chars().take(MAX_SURFACE_NAME).collect())
+fn name(p: &Value, target_label: Option<&str>) -> Option<String> {
+    text(p, "name").map(str::trim).filter(|name| !name.is_empty()).or(target_label).map(|name| name.chars().take(MAX_SURFACE_NAME).collect())
 }
 
-/// The parameter a command links to, checked against the project, and what it is called.
+/// The parameter a command links to, checked against the project, and what it is called. A
+/// control does not drive an installed plugin's parameter: its moves are written into the
+/// project, which keeps no value for one.
 fn target(s: &Session, p: &Value) -> Result<(Target, String)> {
     let target = parse_target(p)?;
-    let label = describe_target(&s.project, &target)?.0;
+    if matches!(target, Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. }) {
+        return Err(Error::BadParam("a control-surface control cannot drive an installed plugin's parameter: use an automation clip".into()));
+    }
+    let label = describe(s, &target)?.0;
     Ok((target, label))
 }
 
@@ -139,7 +144,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = kind(p)?.unwrap_or_default();
     let target = if p.get("target").is_some_and(|t| !t.is_null()) { Some(target(s, p)?) } else { None };
     let numbered = || format!("{} {}", kind_name(kind), s.project.surface.iter().filter(|c| c.kind == kind).count() + 1);
-    let name = name(p).filter(|name| !name.is_empty()).or_else(|| target.as_ref().map(|t| t.1.clone())).unwrap_or_else(numbered);
+    let name = name(p, target.as_ref().map(|(_, label)| label.as_str())).unwrap_or_else(numbered);
     let surface = &mut s.edit().surface;
     surface.push(SurfaceControl { kind, name, target: target.map(|t| t.0) });
     Ok(json!({"control": surface.len() - 1}))
@@ -147,11 +152,13 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let i = control(s, p)?;
-    let (kind, name) = (kind(p)?, name(p));
+    let (kind, name) = (kind(p)?, name(p, None));
     if let Some(control) = s.edit().surface.get_mut(i) {
         control.kind = kind.unwrap_or(control.kind);
         // A name left empty keeps the one it had.
-        control.name = name.filter(|name| !name.is_empty()).unwrap_or_else(|| control.name.clone());
+        if let Some(name) = name {
+            control.name = name;
+        }
     }
     Ok(Value::Null)
 }
@@ -265,15 +272,19 @@ mod tests {
     #[test]
     fn a_saved_surface_reloads_with_its_links_and_follows_what_it_links_to() {
         let mut s = Session::default();
+        let insert_name = "ö".repeat(MAX_SURFACE_NAME);
+        run(&mut s, "mixer.set", json!({"insert": 3, "name": insert_name}));
         run(&mut s, "surface.add", json!({"kind": "slider", "target": {"type": "insert-volume", "insert": 3}}));
+        assert_eq!(s.project.surface[0].name, insert_name);
         run(&mut s, "surface.add", json!({"target": {"type": "channel-pan", "channel": 2}}));
         run(&mut s, "surface.add", json!({"kind": "button", "name": "Spare"}));
         let path = std::env::temp_dir().join(format!("loopcraft-surface-{}.loopcraft", std::process::id()));
         run(&mut s, "file.save", json!({"path": path.to_string_lossy()}));
 
         let mut again = Session::default();
-        run(&mut again, "file.open", json!({"path": path.to_string_lossy()}));
+        let opened = run(&mut again, "file.open", json!({"path": path.to_string_lossy()}));
         let _ = std::fs::remove_file(&path);
+        assert_eq!(opened["warnings"], json!([]));
         assert_eq!(again.project.surface, s.project.surface);
         assert_eq!(again.inspect()["project"]["surface"][0]["kind"], json!("slider"));
         run(&mut again, "surface.move", json!({"control": 1, "value": 0.0}));

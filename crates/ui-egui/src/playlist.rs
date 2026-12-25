@@ -1,166 +1,477 @@
-//! The playlist: the tool strip, the pattern picker, track headers, the bar ruler and the
-//! arrangement grid. The strip picks what the pointer does (draw, paint, delete, mute, slice,
-//! select); with the draw tool, click an empty cell to place the selected pattern, drag a clip to
-//! move it, drag either edge to resize it (Alt: off the grid). Right-click deletes a clip; its menu
-//! button (or Alt+right-click) opens the clip menu. Selected clips move, duplicate, cut, copy and
-//! paste together. Shift+drag on the ruler selects a stretch of time to cut, copy, paste or delete;
-//! a track's header has its menu on right-click.
+//! The playlist: the pattern picker, the song's tracks with their headers and clip lanes, the bar
+//! ruler, the marker and tempo lanes and the overview, on one time axis. The tool strip in the
+//! panel's header ([`tools`]) picks what the pointer does in the lanes; the panel's own keys (the
+//! clipboard, duplicate, crossfade, split, the cell cursor's moves) work while the focus is in it.
 //!
-//! An audio clip has more to take hold of: a handle at each top corner for its fades (Alt+drag
-//! bends the fade), one on its gain line, Shift+drag on its end to stretch it and Ctrl+Alt+drag
-//! inside it to slide what it plays under it. Two that are crossed over show an X where they overlap.
+//! Ctrl+drag on the ruler sets the loop region and Shift+drag selects time (a click with either
+//! clears it); a right-click on the selected time opens its menu, anywhere else on the ruler it
+//! adds a marker. An audio clip stretches with STR or Shift on either edge and slides what it plays under it
+//! with Ctrl+Alt in its body.
 
-use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::cell::{Cell, LazyCell, RefCell};
+use std::sync::Arc;
+
+use craft::behavior::geometry::SnapSuspend;
+use craft::behavior::{ColumnWidth, DisplayOrder, GestureId, ScrollPos};
+use craft::keymap::{Chord, Keymap, Mods};
+use craft::time::{Tick, TimeRange};
+use craft::timeline::ui::stack::{LANE, TrackSizes, Tracks};
+use craft::timeline::ui::{
+    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
+    SweepSnap, SwitchFaces, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
+    TimelineWords, TopStrip, TrackGroup, TrackNameRole, TrackRow, TrackStack, ValueTool,
+};
+use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{
+    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, Gap, LeastWidth, Props as _, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
+};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::menu::{Menu, MenuRow, menu_rows};
+use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
+use craft::ui::runtime::derived::derived;
+use craft::ui::runtime::env::{Env, with_env};
+use craft::ui::runtime::{focus, keys};
+use craft::ui::style::{StyleCx, TypeRole};
+use egui::{Pos2, Rect, Response, Ui, Vec2};
+use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, prefs};
-use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track};
+use loopcraft_project::{Channel, ClipSource, MAX_TICK, Project};
 use serde_json::{Value, json};
 
-use crate::theme::{self as t, font, line};
-use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, autocurve, focus, markerlane, overview, rack, snap, tempolane};
+use crate::grid::{self, MusicGrid, at};
+use crate::widgets::built_apart;
+use crate::{DragPayload, LoopcraftApp, Panel, markerlane, overview, rack, tempolane};
 
-/// The pattern picker's width, and the least it gives way to in a narrow playlist.
-const PICK_W: f32 = 160.0;
-const PICK_MIN: f32 = 96.0;
-const HEAD_W: f32 = 110.0;
-const RULER_H: f32 = 17.0;
-/// Height of a clip's title strip, which carries its name.
-const CLIP_TITLE: f32 = 15.0;
-/// The pitch of the pattern picker's rows.
-const PICK_ROW: f32 = 31.0;
-/// What a notch of Alt+wheel adds to a track's height; the least height that gives a track a
-/// second line in its header (its menu key, padlock and arm light), and what its name gives up
-/// for the mute light without it; and how long a pause ends a turn of the wheel (one undo step).
-const HEIGHT_NOTCH: f32 = 6.0;
-const TWO_LINES: f32 = 40.0;
-const ONE_LINE_NAME: f32 = 26.0;
-const WHEEL_GESTURE: f64 = 0.6;
-/// The least and most points a tick of song is drawn across.
-pub(crate) const ZOOM: (f32, f32) = (0.01, 3.0);
-const EDGE: f32 = 6.0;
-/// Thickness of the scroll bars.
-const SCROLL: f32 = 9.0;
-/// Side of the menu button on a clip's title bar.
-const MENU: f32 = 10.0;
-/// Side of the fade handles at the top corners of an audio clip, and the gains its menu offers (dB).
-const HANDLE: f32 = 7.0;
-const CLIP_GAINS: [f32; 6] = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0];
-/// The decibels a pixel of drag on a clip's gain handle is worth, and the cut at which its gain
-/// line has reached the foot of the clip.
-const GAIN_PER_PX: f32 = 0.25;
-const GAIN_FLOOR: f32 = -24.0;
-/// How far up or down an Alt+drag on a fade handle goes before the fade bends.
-const BEND: f32 = 6.0;
-/// The straight pieces a bent fade is drawn in.
-const FADE_STEPS: usize = 12;
-/// The most clips the paint tool lays down in one frame, however far the pointer jumped.
-const PAINT_BURST: usize = 64;
+pub(crate) use loopcraft_engine::views::Tool;
 
-pub(crate) use crate::widgets::Tool;
-
-/// Each tool with its automation name and hint.
-const TOOLS: [(Tool, &str, &str); 6] = [
-    (Tool::Draw, "draw", "Draw: click to place the selected pattern, drag a clip to move it or an edge to resize"),
-    (Tool::Paint, "paint", "Paint: drag to lay copies of the selected pattern end to end along a track"),
-    (Tool::Delete, "delete", "Delete: click or drag over clips to remove them"),
-    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it"),
-    (Tool::Slice, "slice", "Slice: click a clip to cut it in two at the grid"),
-    (Tool::Select, "select", "Select: drag a box around clips, click one to pick it, drag the selection to move it"),
-];
-
-#[derive(Clone, Copy)]
-enum Drag {
-    /// Moving: the pointer's distance in ticks from the clip start.
-    Move { clip: usize, grab: f32 },
-    /// Resizing from the start (`left`: what the clip plays stays where it is) or from the end.
-    Resize { clip: usize, left: bool },
-    /// Stretching an audio clip by its end: what it plays stays, and takes longer or shorter.
-    Stretch { clip: usize },
-    /// Sliding what an audio clip plays under it: the tick the pointer took hold at, and where the
-    /// clip started in its sample then.
-    Slip { clip: usize, grab: f32, offset: u32 },
-    /// Dragging a point of an automation clip, or the handle that bends the stretch after one.
-    Curve { clip: usize, automation: usize, hit: autocurve::Hit },
-    /// Rubber-band selection from this corner.
-    Band { origin: Pos2 },
-    /// Clips `step` ticks apart from the tick `origin`, laid wherever the pointer goes; `last` is
-    /// the track and step it was on.
-    Paint { origin: u32, step: u32, last: (usize, i64) },
+mod clips;
+mod pointers;
+mod strip;
+mod tracks;
+use crate::{autocurve, widgets};
+use std::collections::BTreeMap;
+#[derive(Default)]
+struct StepStroke {
+    levels: BTreeMap<u32, (f32, bool)>,
+    len: usize,
 }
 
+impl StepStroke {
+    /// Writes `level` at `tick`, unless the points that makes would not fit in `room(from, to)`, what
+    /// the curve has for the stretch the stroke then spans. Whether it did.
+    fn add(&mut self, tick: u32, level: f32, hold: bool, room: impl Fn(u32, u32) -> usize) -> bool {
+        // A held line is two points (the level held, then the jump), but the first is one alone.
+        let takes = |held: bool, alone: bool| 1 + usize::from(held && !alone);
+        let alone = self.levels.range(..tick).next().is_none();
+        let (gain, loss) = match self.levels.get(&tick) {
+            Some(&(_, was)) => (takes(hold, alone), takes(was, alone)),
+            // A new first line gives the one that was first a level to hold from.
+            None if alone => (takes(hold, true) + self.levels.values().next().map_or(0, |&(_, held)| usize::from(held)), 0),
+            None => (takes(hold, false), 0),
+        };
+        let len = self.len + gain - loss;
+        let (lo, hi) = self.levels.keys().next().zip(self.levels.keys().next_back()).map_or((tick, tick), |(lo, hi)| (tick.min(*lo), tick.max(*hi)));
+        if len > room(lo, hi) {
+            return false;
+        }
+        self.levels.insert(tick, (level, hold));
+        self.len = len;
+        true
+    }
+
+    /// The points: one at each level, and before a held one the level before it, on its tick.
+    fn points(&self) -> Vec<[f64; 2]> {
+        let mut before = None;
+        let mut points = Vec::with_capacity(self.len);
+        for (tick, &(level, hold)) in &self.levels {
+            if let Some(was) = before.filter(|_| hold) {
+                points.push([f64::from(*tick), f64::from(was)]);
+            }
+            points.push([f64::from(*tick), f64::from(level)]);
+            before = Some(level);
+        }
+        points
+    }
+}
+
+/// The playlist panel's command scope: its own chords and the standard edit keys go to it while
+/// the focus is inside it.
+pub(crate) const SCOPE: CommandScope = CommandScope::new("playlist");
+
+/// Quantize has an engine binding, but only the playlist can supply its clip selection and zoom.
+pub(crate) const QUANTIZE: &str = "playlist.quantizeClips";
+
+/// Reserve both the colour strip and an inset beside the four controls (Lock,
+/// More, Arm and Mute), even before the first track is locked.
+const HEADER_CONTROLS: f32 = 4.5;
+
+/// The points a tick of song is drawn across in a new playlist.
+const ZOOM_AT_START: f64 = 0.165;
+
+/// The ruler's sweeps: Ctrl (the platform's command key) drags the loop region, Shift the time
+/// selection.
+const SWEEPS: [(Mods, RulerSpan); 2] = [(Mods::CMD, RulerSpan::WorkArea), (Mods::SHIFT, RulerSpan::InOut)];
+
+/// The selected time's menu: its rows' labels and the commands they run through
+/// [`LoopcraftApp::time_command`]; an empty label is a separator.
+const TIME_MENU: [(&str, &str); 13] = [
+    ("Cut", "playlist.cutTime"),
+    ("Copy", "playlist.copyTime"),
+    ("Paste", "playlist.pasteTime"),
+    ("Delete", "playlist.deleteTime"),
+    ("", ""),
+    ("Insert silence", "playlist.insertSilence"),
+    ("Insert time", "playlist.insertTime"),
+    ("Add markers", "playlist.markTime"),
+    ("Loop", "playlist.loopSelection"),
+    ("Select clips", "playlist.selectClipsInTime"),
+    ("Zoom", "playlist.zoomSelection"),
+    ("", ""),
+    ("Deselect", "playlist.selectTime"),
+];
+
+/// The playlist's own chords, taken in [`SCOPE`]. Ctrl is the platform's command key. The grid
+/// cursor's commands are the engine's of the same id ([`loopcraft_engine::PLAYLIST_GRID`], in
+/// `clipcursor`), run at the cursor: on the selection when there is one, else on the clips under
+/// the cursor. Their keys work only in the playlist, and they are rebound like every command (the
+/// preferences keep a binding under the engine's id). The moves with Ctrl go a bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "playlist", scope = "playlist")]
+enum PlaylistCommand {
+    #[command(id = "playlist.quantizeClips", label = "Quantize start times")]
+    QuantizeSelected,
+    #[command(label = "Select clip span", default = "Cmd+Enter")]
+    SelectSpan,
+    #[command(label = "Duplicate selected clips", default = "Cmd+D", default = "Cmd+B")]
+    DuplicateSelected,
+    #[command(label = "Crossfade selected clips", default = "Cmd+F")]
+    CrossfadeSelected,
+    #[command(label = "Split selected clips at the playhead", default = "Cmd+E")]
+    SplitSelected,
+    #[command(label = "Paste time at the playhead", default = "Cmd+Shift+V")]
+    PasteTimeHere,
+    #[command(id = "playlist.cursorPlace", label = "Place or select clip at cursor", default = "Enter", default = "Insert")]
+    Place,
+    #[command(id = "playlist.cursorDelete", label = "Delete clips at cursor", default = "Delete", default = "Backspace")]
+    Delete,
+    #[command(id = "playlist.cursorEarlier", label = "Move clips a step earlier", default = "Alt+Left")]
+    Earlier,
+    #[command(id = "playlist.cursorLater", label = "Move clips a step later", default = "Alt+Right")]
+    Later,
+    #[command(label = "Move clips a bar earlier", default = "Cmd+Alt+Left")]
+    BarEarlier,
+    #[command(label = "Move clips a bar later", default = "Cmd+Alt+Right")]
+    BarLater,
+    #[command(id = "playlist.cursorUp", label = "Move clips a track up", default = "Alt+Up")]
+    Up,
+    #[command(id = "playlist.cursorDown", label = "Move clips a track down", default = "Alt+Down")]
+    Down,
+    #[command(id = "playlist.cursorEndLater", label = "Lengthen clips at the end", default = "+", default = "=")]
+    EndLater,
+    #[command(id = "playlist.cursorEndEarlier", label = "Shorten clips at the end", default = "-")]
+    EndEarlier,
+    #[command(id = "playlist.cursorStartEarlier", label = "Lengthen clips at the start", default = "Alt++", default = "Alt+=")]
+    StartEarlier,
+    #[command(id = "playlist.cursorStartLater", label = "Shorten clips at the start", default = "Alt+-")]
+    StartLater,
+}
+
+impl PlaylistCommand {
+    const ALL: [PlaylistCommand; 18] = [
+        PlaylistCommand::QuantizeSelected,
+        PlaylistCommand::SelectSpan,
+        PlaylistCommand::DuplicateSelected,
+        PlaylistCommand::CrossfadeSelected,
+        PlaylistCommand::SplitSelected,
+        PlaylistCommand::PasteTimeHere,
+        PlaylistCommand::Place,
+        PlaylistCommand::Delete,
+        PlaylistCommand::Earlier,
+        PlaylistCommand::Later,
+        PlaylistCommand::BarEarlier,
+        PlaylistCommand::BarLater,
+        PlaylistCommand::Up,
+        PlaylistCommand::Down,
+        PlaylistCommand::EndLater,
+        PlaylistCommand::EndEarlier,
+        PlaylistCommand::StartEarlier,
+        PlaylistCommand::StartLater,
+    ];
+
+    /// The engine's grid command it runs at the cursor, and whether it goes a bar instead of a grid
+    /// step; `None` for the selection's own chords.
+    fn on_grid(self) -> Option<(&'static str, bool)> {
+        Some(match self {
+            PlaylistCommand::Place => ("playlist.cursorPlace", false),
+            PlaylistCommand::Delete => ("playlist.cursorDelete", false),
+            PlaylistCommand::Earlier => ("playlist.cursorEarlier", false),
+            PlaylistCommand::Later => ("playlist.cursorLater", false),
+            PlaylistCommand::BarEarlier => ("playlist.cursorEarlier", true),
+            PlaylistCommand::BarLater => ("playlist.cursorLater", true),
+            PlaylistCommand::Up => ("playlist.cursorUp", false),
+            PlaylistCommand::Down => ("playlist.cursorDown", false),
+            PlaylistCommand::EndLater => ("playlist.cursorEndLater", false),
+            PlaylistCommand::EndEarlier => ("playlist.cursorEndEarlier", false),
+            PlaylistCommand::StartEarlier => ("playlist.cursorStartEarlier", false),
+            PlaylistCommand::StartLater => ("playlist.cursorStartLater", false),
+            PlaylistCommand::QuantizeSelected
+            | PlaylistCommand::SelectSpan
+            | PlaylistCommand::DuplicateSelected
+            | PlaylistCommand::CrossfadeSelected
+            | PlaylistCommand::SplitSelected
+            | PlaylistCommand::PasteTimeHere => {
+                return None;
+            }
+        })
+    }
+}
+
+/// The standard edit commands the panel takes for its clips.
+const EDITS: [EditCommands; 5] = [EditCommands::Cut, EditCommands::Copy, EditCommands::Paste, EditCommands::SelectAll, EditCommands::Delete];
+
+/// Route the picker's shortcuts to the same clip selection as the track stack.
+/// Each scope consumes only commands fired while it owns focus.
+fn take_playlist_commands(cx: &mut craft::ui::contract::BodyCx<'_>, fired: &mut Vec<Fired>) {
+    for command in PlaylistCommand::ALL {
+        cx.publish(command, CommandState::new().enabled(true));
+    }
+    for command in EDITS {
+        cx.publish(command, CommandState::new().enabled(true));
+    }
+    while let Some((command, _)) = cx.take_command::<PlaylistCommand>() {
+        fired.push(Fired::Own(command));
+    }
+    while let Some((command, taken)) = cx.take_command::<EditCommands>() {
+        fired.push(if EDITS.contains(&command) { Fired::Edit(command) } else { Fired::App(taken) });
+    }
+}
+
+/// A command the panel's scope took this pass.
+#[derive(Clone)]
+enum Fired {
+    Edit(EditCommands),
+    Own(PlaylistCommand),
+    /// An edit command the panel does not handle (Undo, Redo): the app's, as fired.
+    App(craft::ui::runtime::commands::Fired),
+}
+
+/// The track menu while it is open: the track, where it hangs, and whether it opened from the
+/// colour strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TrackMenu {
+    /// The track's index.
+    pub track: usize,
+    /// Where the menu hangs.
+    pub at: Rect,
+    /// It opened from the colour strip.
+    pub colour: bool,
+}
+
+/// The menu of a group's header row while it is open: the group, and where it hangs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GroupMenu {
+    /// The group's id.
+    pub group: u32,
+    /// Where the menu hangs.
+    pub at: Rect,
+}
+
+/// A Paint stroke: the copies it lays go end to end from the first, one a copy's length apart, as
+/// far as the lane's places reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Painting {
+    /// The stroke's gesture.
+    gesture: GestureId,
+    /// The first copy's start (ticks).
+    origin: u32,
+    /// A copy's length (ticks).
+    step: u32,
+    /// How many copies from the first the stroke has laid up to, back (negative) or forward.
+    last: i64,
+}
+
+/// The clip menu while it is open: the clip, the song position it was opened at and where it hangs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClipMenuAt {
+    /// The clip's index.
+    pub clip: usize,
+    /// The song position the menu was opened at.
+    pub at: Tick,
+    /// Where the menu hangs.
+    pub rect: Rect,
+}
+
+/// The last clip edit sent for a gesture, measured from the press.
+struct ClipDrag {
+    key: String,
+    ticks: i64,
+    tracks: i64,
+    /// The targets of a live body move, valid only at this project revision.
+    moving: Vec<usize>,
+    revision: u64,
+    /// A speed limit can keep a stretched clip longer than the request.
+    stretch_from: Option<u32>,
+}
+
+/// Clips held by the body of one of them: they follow the pointer over time and tracks.
+struct Carried {
+    clips: Vec<usize>,
+    /// The clip under the press, where it stood, and how far into it the press was.
+    clip: usize,
+    from: (u32, usize),
+    grab: f32,
+    /// The last place asked for, so a track that refuses the clips is asked once.
+    asked: Cell<(u32, usize)>,
+    /// The project as the drag last left it, to find the clips again after an edit from elsewhere.
+    left: RefCell<Arc<Project>>,
+}
+
+impl Carried {
+    /// The same clips in `now`, by their place in it. `None` when that edit changed or removed one of them, or changed
+    /// how many tracks there are: where the drag began is then no place to go back to.
+    fn found(mut self, now: &Arc<Project>) -> Option<Self> {
+        let then = self.left.replace(Arc::clone(now));
+        let find = |i: usize| {
+            let clip = then.clips.get(i)?;
+            if now.clips.get(i) == Some(clip) {
+                return Some(i);
+            }
+            let mut alike = now.clips.iter().enumerate().filter(|(_, other)| *other == clip);
+            alike.next().filter(|_| alike.next().is_none()).map(|(i, _)| i)
+        };
+        self.clip = find(self.clip)?;
+        self.clips = self.clips.into_iter().map(find).collect::<Option<_>>()?;
+        (then.tracks.len() == now.tracks.len()).then_some(self)
+    }
+}
+
+/// What the playlist keeps between passes.
 pub(crate) struct View {
-    pub px_per_tick: f32,
-    /// Left edge of the grid in ticks, top edge in pixels.
-    pub scroll: f32,
-    pub scroll_y: f32,
-    drag: Option<Drag>,
+    sweep: widgets::Sweep,
+    knife: widgets::Sweep,
+    /// Mute paints the first crossed clip's new state across lanes, under one undo key.
+    muting: widgets::Sweep,
+    mute_to: Option<(String, bool)>,
+    /// A Ctrl press on a clip owns its release, even if Ctrl goes up first.
+    ctrl_cut: bool,
+    stroke: StepStroke,
+    held_drag: Option<pointers::Drag>,
+    placed: Option<crate::gesture::Placement<(usize, u32)>>,
+    carried: Option<crate::gesture::Placement<Carried>>,
+    /// The lane's gesture `carried` took over: what the lane still reports of it is not applied.
+    taken: Option<craft::behavior::GestureId>,
+    gesture: u64,
+    focus_selection: bool,
+    /// The track stack and visible clip lanes for the next frame's input.
+    quantize_grid: Option<(egui::Id, egui::LayerId, Rect)>,
+    quantize_key: Option<(egui::Id, Chord)>,
+    span: (u32, u32),
+    /// The time axis, bound to the timeline and its overview.
+    pub view: TimeView,
+    /// The keyboard's cell cursor: a time and a track (`TrackId` is the track's index).
+    pub cursor: (Tick, TrackId),
+    /// How far the tracks are scrolled down (`TrackStack::scroll`).
+    pub track_scroll: ScrollPos,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
+    /// The project whose pattern indexes the open transpose dialog targets.
+    pub(crate) transpose_project: std::sync::Weak<Project>,
+    /// The patterns picked together stay picked until they change outside this picker.
+    pub(crate) picks_held: Held,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
-    /// The pointer was over the playlist last frame: its keys win over the app's shortcuts.
-    pub hovered: bool,
-    /// The frame the playlist was last shown in: `hovered` is stale after it.
-    seen: u64,
+    dragged: Option<ClipDrag>,
+    /// The key of the Alt+wheel turn over a track header in progress, and the pointed track's height when it began.
+    pub turn: Option<(String, f32)>,
+    /// The Paint stroke in progress: where it lays its copies.
+    painting: Option<Painting>,
     /// The project whose clips the selection names: kept by the commands that leave the clips in
     /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
     held: Held,
-    /// The tick a Ctrl+drag (the loop region) or a Shift+drag (the time selection) on the ruler
-    /// began at, and the command that sets the range.
-    ruler_from: Option<(u32, &'static str)>,
-    /// The clip the open clip menu is for, and the song position it was opened at.
-    menu: Option<(usize, u32)>,
-    /// The gain a clip had as its gain handle was taken hold of: the drag counts from there.
-    gain_grab: f32,
-    /// The keyboard's cursor on the grid (a tick and a track), and where a selection made with
-    /// Shift and the arrows began ([`keyboard`]).
-    pub cursor: (u32, usize),
+    /// Where a selection made with Shift and the cell cursor began (a tick and a track).
     anchor: Option<(u32, usize)>,
-    /// The tempo and signature lane under the ruler, the marker lane and the overview.
-    pub(crate) tempo: tempolane::State,
-    pub(crate) markers: markerlane::State,
-    pub(crate) overview: overview::State,
-    /// When the wheel last turned a track's height, and the part of a notch it has turned since.
-    wheel: (f64, f32),
+    /// The open track menu.
+    pub track_menu: Option<TrackMenu>,
+    /// The open menu of a group's header row.
+    pub group_menu: Option<GroupMenu>,
+    /// The open clip menu.
+    pub clip_menu: Option<ClipMenuAt>,
+    /// Where the selected time's menu hangs while it is open.
+    time_menu: Option<Pos2>,
 }
 
 impl Default for View {
     fn default() -> Self {
         View {
-            px_per_tick: 0.165,
-            scroll: 0.0,
-            scroll_y: 0.0,
-            drag: None,
+            view: TimeView::new(Tick::ZERO, ZOOM_AT_START / grid::tick(1.0).seconds()),
+            sweep: widgets::Sweep::default(),
+            knife: widgets::Sweep::default(),
+            muting: widgets::Sweep::default(),
+            mute_to: None,
+            ctrl_cut: false,
+            stroke: StepStroke::default(),
+            held_drag: None,
+            placed: None,
+            carried: None,
+            taken: None,
+            gesture: 0,
+            focus_selection: false,
+            quantize_grid: None,
+            quantize_key: None,
+            span: (0, 0),
+            cursor: (Tick::ZERO, TrackId(0)),
+            track_scroll: ScrollPos::default(),
             source: None,
+            transpose_project: Default::default(),
+            picks_held: Held::default(),
             selected: Vec::new(),
-            hovered: false,
-            seen: 0,
+            dragged: None,
+            turn: None,
+            painting: None,
             held: Held::default(),
-            ruler_from: None,
-            menu: None,
-            gain_grab: 0.0,
-            cursor: (0, 0),
             anchor: None,
-            tempo: tempolane::State::default(),
-            markers: markerlane::State::default(),
-            overview: overview::State::default(),
-            wheel: (f64::NEG_INFINITY, 0.0),
+            track_menu: None,
+            group_menu: None,
+            clip_menu: None,
+            time_menu: None,
         }
     }
 }
 
 impl View {
-    /// Whether the playlist, with the pointer over it, takes the key of the app command `id` for
-    /// its clips: cut, copy and paste, and with clips selected the two that duplicate.
-    pub fn claims(&self, ctx: &egui::Context, id: &str) -> bool {
-        let over = self.hovered && ctx.cumulative_frame_nr() <= self.seen + 1;
-        over && match id {
-            "edit.cut" | "edit.copy" | "edit.paste" => true,
-            // (Ctrl+F crosses the selected clips over, Ctrl+E cuts them at the playhead.)
-            "note.duplicate" | "pattern.clone" | "tools.browserFind" | "options.stepEdit" => !self.selected.is_empty(),
-            _ => false,
+    /// Claim the selected clips' key before pane navigation (e.g. F6) and cursor moves.
+    /// Craft routes both native and automated presses to the same owner. The claim and
+    /// the grid lapse each frame, including when another tab hides the playlist.
+    pub(super) fn capture_quantize(&mut self, ctx: &egui::Context, keymap: &Keymap) {
+        self.quantize_key = None;
+        let Some((id, layer, grid)) = self.quantize_grid.take() else { return };
+        if self.selected.is_empty() || ctx.text_edit_focused() || widgets::menu_or_modal_open(ctx) {
+            return;
         }
+        let Some(chord) = keymap.shown_chord(&PlaylistCommand::QuantizeSelected.into()) else { return };
+        if !focus::is_focused(ctx, id) && (!ctx.rect_contains_pointer(layer, grid) || keys::focus_holds(ctx, chord)) {
+            return;
+        }
+        keys::capture(ctx, id, chord);
+        self.quantize_key = Some((id, chord));
+    }
+
+    /// Keep the painted and spoken cursor on the track a grid command will use. After a fold
+    /// or deletion, take the next track in sight, or the nearest above if there is none below.
+    fn visible_cursor_track(&mut self, project: &Project) -> Option<usize> {
+        let len = project.tracks.len();
+        let from = usize::try_from(self.cursor.1.0).unwrap_or(len).min(len);
+        let track = (from..len).chain((0..from).rev()).find(|track| tracks::in_sight(project, *track))?;
+        self.cursor.1 = TrackId(track as u64);
+        Some(track)
+    }
+
+    /// Points a tick.
+    pub fn px_per_tick(&self) -> f32 {
+        (self.view.points_per_second * grid::tick(1.0).seconds()) as f32
     }
 }
 
@@ -168,17 +479,30 @@ impl LoopcraftApp {
     /// Runs a command that leaves the clips in place or adds some, keeping the selection: on the
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
+        let moving = (command == "playlist.moveClips" && params["drag"].is_string()).then(|| (Arc::clone(&self.session.project), self.session.revision));
         let result = self.exec(command, params)?;
-        // New clips go to the end of the list, so the selected indexes still hold.
+        if let Some((before, revision)) = moving
+            && ["dstart", "dtrack"].iter().any(|&key| result[key].as_i64().is_some_and(|by| by != 0))
+        {
+            self.desk.moved_clips(&before, revision, &self.session);
+        }
         self.playlist.held.keep(&self.session.project);
-        if let Some(made) = result["clips"].as_array() {
+        // (A slice names the parts it made, but leaves the selection where it was.)
+        if let Some(made) = result["clips"].as_array().filter(|_| command != "playlist.sliceClip") {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
+        } else if let Some(split) = result["splitAfter"].as_array() {
+            // Each new automation half shifts the clips after its original.
+            for index in &mut self.playlist.selected {
+                let before = split.partition_point(|i| i.as_u64().is_some_and(|at| at < *index as u64));
+                *index = index.saturating_add(before);
+            }
+            self.playlist.clip_menu = None;
         }
         Some(result)
     }
 
     /// Places the picker's choice (the selected pattern, or an automation clip) on a track.
-    fn place_clip(&mut self, track: usize, start: u32, drag: Option<&str>) -> Option<usize> {
+    pub(crate) fn place_clip(&mut self, track: usize, start: u32, drag: Option<&str>) -> Option<usize> {
         let mut params = json!({"track": track, "start": start});
         if let Some(automation) = self.playlist.source {
             params["automation"] = json!(automation);
@@ -191,122 +515,69 @@ impl LoopcraftApp {
 
     /// Runs a command on the selected time. One that takes time out of the song renumbers the
     /// clips, so the clip selection goes; the others keep it, or hand over the clips they name.
-    fn time_command(&mut self, command: &str) {
+    pub(crate) fn time_command(&mut self, command: &str) {
         if matches!(command, "playlist.cutTime" | "playlist.deleteTime") {
             self.playlist.selected.clear();
         }
-        self.clip_command(command, json!({}));
+        // (A paste lands nothing on a folded group's tracks.)
+        self.clip_command(command, json!({"inSight": true}));
     }
-}
 
-/// The keyboard on the grid ([`focus::Focus::canvas`]): a cursor a grid step (`step`) wide on one
-/// track. The arrows move it (Left and Right with Ctrl a `bar`). With Shift they select the clips
-/// between where it stood and where it goes; with Alt they take the selection, or the clips under
-/// the cursor, along. Enter and Insert place what the picker has chosen there (on a clip, they
-/// select it), Delete and Backspace take away the selection or what is under the cursor, + and −
-/// make those clips a grid step longer or shorter.
-fn keyboard(app: &mut LoopcraftApp, keys: &[(Modifiers, Key)], (step, bar): (u32, u32)) {
-    for &(modifiers, key) in keys {
-        // (As the key before left them.)
-        let project = app.session.project.clone();
-        let (tick, track) = app.playlist.cursor;
-        let clips = || project.clips.iter().enumerate().filter(|(_, clip)| !clip.frozen_original());
-        let under: Vec<usize> = clips().filter(|(_, clip)| clip.track == track && (clip.start..clip.end()).contains(&tick)).map(|(i, _)| i).collect();
-        let under = loopcraft_engine::workspace::grouped(&project, under);
-        let group = if app.playlist.selected.is_empty() { under.clone() } else { app.playlist.selected.clone() };
-        let across = i64::from(if modifiers.command { bar } else { step });
-        let (dtick, dtrack) = match key {
-            Key::ArrowLeft => (-across, 0),
-            Key::ArrowRight => (across, 0),
-            Key::ArrowUp => (0, -1),
-            Key::ArrowDown => (0, 1),
-            Key::Enter | Key::Insert => {
-                app.playlist.selected = under;
-                if app.playlist.selected.is_empty() {
-                    app.place_clip(track, tick, None);
+    /// Runs the grid command `id` at the cursor, a grid step being `step`: on the selection, if
+    /// there is one, else on what is under the cursor. What it selects (or moves) is the selection
+    /// after it, and the cursor goes where it says (with the clip it trims, or the clips it moves).
+    fn grid_command(&mut self, id: &str, step: u32) {
+        let Some(track) = self.playlist.visible_cursor_track(&self.session.project) else { return };
+        let tick = ticks(self.playlist.cursor.0);
+        let mut params = json!({"tick": tick, "track": track, "step": step, "inSight": true});
+        match id {
+            "playlist.cursorPlace" => {
+                // On a clip it is selected; else the picker's choice is placed, and nothing is selected.
+                self.playlist.selected.clear();
+                if let Some(automation) = self.playlist.source {
+                    params["automation"] = json!(automation);
                 }
-                continue;
             }
-            Key::Delete | Key::Backspace => {
-                app.playlist.selected.clear();
-                if !group.is_empty() {
-                    app.exec("playlist.removeClips", json!({"clips": group}));
-                }
-                continue;
-            }
-            _ => {
-                // One press is one step to undo, however many clips it is for.
-                app.gesture += 1;
-                let (longer, drag) = (if key == Key::Minus { -i64::from(step) } else { i64::from(step) }, app.drag_key("clipLength"));
-                for (clip, len) in group.iter().filter_map(|i| Some((*i, project.clips.get(*i)?.len))) {
-                    let len = (i64::from(len) + longer).max(i64::from(step.min(len)));
-                    app.clip_command("playlist.setClip", json!({"clip": clip, "len": len, "drag": drag}));
-                }
-                continue;
-            }
-        };
-        let last_track = project.tracks.len().saturating_sub(1) as i64;
-        let to = ((i64::from(tick) + dtick).clamp(0, i64::from(loopcraft_project::MAX_TICK)) as u32, (track as i64 + dtrack).clamp(0, last_track) as usize);
-        if modifiers.alt {
-            let by = json!({"clips": group, "dstart": i64::from(to.0) - i64::from(tick), "dtrack": to.1 as i64 - track as i64});
-            // (Clips that cannot go there stay, and the cursor with them.)
-            if !group.is_empty() && app.clip_command("playlist.moveClips", by).is_none() {
-                continue;
-            }
-            app.playlist.selected = group;
-        } else if modifiers.shift {
-            let from = *app.playlist.anchor.get_or_insert((tick, track));
-            let (first, last, tracks) = (from.0.min(to.0), from.0.max(to.0).saturating_add(step), from.1.min(to.1)..=from.1.max(to.1));
-            let inside = clips().filter(|(_, clip)| tracks.contains(&clip.track) && clip.start < last && clip.end() > first).map(|(i, _)| i).collect();
-            app.playlist.selected = loopcraft_engine::workspace::grouped(&project, inside);
-        } else if app.playlist.anchor.take().is_some() {
-            app.playlist.selected.clear();
+            _ if !self.playlist.selected.is_empty() => params["clips"] = json!(self.playlist.selected),
+            _ => {}
         }
-        app.playlist.cursor = to;
+        if id == "playlist.cursorDelete" {
+            self.playlist.selected.clear();
+            self.exec(id, params);
+            return;
+        }
+        // (Clips that cannot go where they are asked stay, and the cursor with them.)
+        let cursor = self.clip_command(id, params).map(|done| done["cursor"].clone());
+        if let Some([tick, track]) = cursor.as_ref().and_then(Value::as_array).map(Vec::as_slice)
+            && let (Some(tick), Some(track)) = (tick.as_u64(), track.as_u64())
+        {
+            self.playlist.cursor = (at(u32::try_from(tick).unwrap_or(MAX_TICK)), TrackId(track));
+        }
     }
-}
-
-/// The line a fade's level follows: from nothing at the clip's `corner` (at `floor`) to full
-/// level `reach` pixels into the clip (at `top`), shaped as the fade is.
-fn fade_line(corner: f32, reach: f32, top: f32, floor: f32, shape: FadeCurve) -> Vec<Pos2> {
-    let steps = if shape == FadeCurve::Linear { 1 } else { FADE_STEPS };
-    let at = |step: usize| step as f32 / steps as f32;
-    (0..=steps).map(|step| pos2(corner + reach * at(step), floor + (top - floor) * shape.level(f64::from(at(step))) as f32)).collect()
 }
 
 /// What `playlist.crossfade` is asked to cross over: one clip with its neighbours, or several with each other.
-fn crossing(clips: &[usize]) -> Value {
-    if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips}) }
+pub(super) fn crossing(clips: &[usize]) -> Value {
+    if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips, "inSight": true}) }
 }
 
-/// A row of the pattern picker: its colour as a tab at the left end; filled under the pointer;
-/// chosen, outlined in the accent with a mark at the edge of the list.
-fn picked(p: &egui::Painter, picker: Rect, row: Rect, selected: bool, hovered: bool, color: egui::Color32) {
-    if selected || hovered {
-        p.rect_filled(row, t::RADIUS_SMALL, t::WINDOW_TITLE());
-    }
-    p.rect_filled(Rect::from_min_size(row.min + vec2(5.0, 9.0), vec2(3.0, row.height() - 18.0)), 1.5, color);
-    if selected {
-        p.rect_stroke(row, t::RADIUS_SMALL, Stroke::new(1.0, t::ACCENT()), StrokeKind::Inside);
-        let y = row.center().y;
-        p.add(Shape::convex_polygon(
-            vec![pos2(picker.left(), y), pos2(picker.left() + 6.0, y - 5.0), pos2(picker.left() + 6.0, y + 5.0)],
-            t::ACCENT(),
-            Stroke::NONE,
-        ));
+pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8; 3]) {
+    match source {
+        ClipSource::Pattern { index } => project.patterns.get(*index).map_or(("?".into(), [90, 90, 90]), |p| (p.name.clone(), p.color)),
+        ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == *channel).map_or(("?".into(), [90, 90, 90]), |c| (c.name.clone(), c.color)),
+        ClipSource::Automation { index } => project.automation.get(*index).map_or(("?".into(), [90, 90, 90]), |a| (a.name.clone(), a.color)),
     }
 }
-
-/// What [`track_menu`] answers for Rename…: a command no command has.
-const RENAME: &str = "";
 
 /// Opens a pattern for editing and brings its editor forward: what a double-click on a pattern clip
-/// or a picker row (or Enter on one) does. One with notes the channel rack cannot edit as steps
-/// (melodic notes, or steps past the last button a row has) opens in the piano roll, on the first
-/// channel that has such notes; one the rack can edit opens there, unless the user always wants the
-/// piano roll (then on the first channel with notes). Without notes on any channel the selected one
-/// stays. A rack whose group filter hides every channel with notes in the pattern shows them all.
-fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
+/// or a picker row (or Enter on one, or the row's open key) does. One with notes the channel rack
+/// cannot edit as steps (melodic notes, or steps past the last button a row has) opens in the piano
+/// roll, on the first channel that has such notes; one the rack can edit opens there, unless the
+/// user always wants the piano roll (then on the first channel with notes). Without notes on any
+/// channel the selected one stays. A rack whose group filter hides every channel with notes in the
+/// pattern shows them all.
+/// A clip requests its source bar in the piano roll. The picker leaves the roll where it was.
+fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize, at: Option<u32>) {
     app.playlist.source = None;
     app.exec("pattern.select", json!({"pattern": index}));
     let notes = project.patterns.get(index).map(|pat| &pat.notes);
@@ -319,1421 +590,2149 @@ fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
         app.exec("channel.select", json!({"channel": channel}));
     }
     if melodic.is_some() || prefs::always_piano_roll() {
-        app.show_window(crate::Panel::PianoRoll);
+        app.piano.open_at = at;
+        app.show_window(Panel::PianoRoll);
         return;
     }
     if !played.is_empty() && !rack::shown(&app.session).iter().any(|i| played.contains(i)) {
         app.exec("channel.filter", json!({}));
     }
-    app.show_window(crate::Panel::Rack);
+    app.show_window(Panel::Rack);
 }
 
-/// The hints of a picker row and of its open key, `piano` when the user always wants the piano roll
-/// (see [`open_pattern`]). The row's gesture to open comes first, so that a narrow hint bar still
-/// shows it and what it does.
-fn open_hints(piano: bool) -> (&'static str, &'static str) {
-    if piano {
-        ("Pattern: double-click (or Enter) to open it in the piano roll, click (or Space) to select it for placing", "Open for editing in the piano roll")
-    } else {
-        (
-            "Pattern: double-click (or Enter) to open its editor, click (or Space) to select it for placing",
-            "Open for editing: in the channel rack when it is only steps, else in the piano roll",
-        )
+/// The song position of framework time `t`, held to the ticks a clip can have.
+fn ticks(t: Tick) -> u32 {
+    grid::app_tick(t).round().clamp(0.0, MAX_TICK as f32) as u32
+}
+
+/// The active cell in a section. Line follows the zoom, including at meter changes.
+fn playlist_cell(snap: Snap, ppt: f32, section: &loopcraft_project::Section) -> u32 {
+    snap.cell(Snap::playlist_line(ppt, section), section.beat, section.len)
+}
+
+/// The grid point nearest a gesture or clip menu, counting from the local signature.
+fn nearest_line(bars: &loopcraft_project::Bars, snap: Snap, ppt: f32, tick: f32) -> u32 {
+    let (lo, hi) = bars.grid_lines(tick as u32, |section| playlist_cell(snap, ppt, section));
+    if tick - (lo as f32) < hi as f32 - tick { lo } else { hi }
+}
+
+/// Slip's chord, Ctrl+Alt (Ctrl is the platform's command key): held over a clip's body, it slides
+/// what the clip plays under it.
+const SLIP: Mods = Mods { cmd: true, alt: true, ..Mods::NONE };
+
+/// The lane for the strip's `tool`: the slicer cuts; Draw places on empty space and Paint lays
+/// copies along its drag; Delete and Mute take the clips they cross; Select picks and moves.
+/// Stretch (STR or Shift on an edge) and Slip ([`SLIP`] in the body) are modifiers of Draw and Select, and
+/// tools of the lane, which takes them at its own press; Slip's chord is the more specific, so it
+/// goes first.
+fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
+    let lane = lane.backdrop_cursor(crate::glyphs::tool_cursor(tool));
+    let moving =
+        |lane: ClipLane<'a>, tool: TimelineTool| lane.tool(tool).modifier_tool(SLIP, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch);
+    match tool {
+        Tool::Slice => lane.tool(TimelineTool::Razor).sweep_handles(true),
+        // The pencil on a curve's clip: a click on it adds a point, a drag draws.
+        Tool::Draw => moving(lane, TimelineTool::Draw).line_tool(ValueTool::Draw),
+        Tool::Paint => lane.tool(TimelineTool::Paint),
+        Tool::Delete => lane.tool(TimelineTool::Delete).sweep_handles(true),
+        Tool::Mute => lane.tool(TimelineTool::Mute).sweep_handles(true),
+        Tool::Select => moving(lane, TimelineTool::Selection),
     }
+    // Ctrl-drag on an empty lane boxes clips with every tool. The more
+    // specific Ctrl+Alt slip binding above still owns a clip body.
+    .modifier_tool(Mods::CMD, TimelineTool::Selection)
 }
 
-/// The menu of track `i` (`playlist.track<i>.menu.<item>`), from a right-click on its name or a
-/// click on its menu key: the command chosen and its parameters ([`RENAME`] to rename it).
-fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, track: &Track) -> Option<(&'static str, Value)> {
-    let menu = format!("playlist.track{i}.menu");
-    let on = |key: &str, value: Value| json!({"track": i, key: value});
-    let mut action = None;
-    if widgets::menu_item(app, ui, &menu, "rename", "Rename…", true) {
-        action = Some((RENAME, Value::Null));
-    }
-    if let Some(color) = widgets::color_menu(app, ui, &menu, track.color, "Track colour") {
-        action = Some(("playlist.track", on("color", json!(color))));
-    }
-    let last = i + 1 == project.tracks.len();
-    let armed = app.session.view.arrange.armed == Some(i);
-    for (item, label, enabled, command, params) in [
-        ("", "", true, "", Value::Null),
-        ("mute", if track.muted { "Unmute" } else { "Mute" }, true, "playlist.track", on("muted", json!(!track.muted))),
-        ("solo", "Solo", true, "playlist.soloTrack", json!({"track": i})),
-        ("arm", "Arm for recording", !armed, "playlist.armTrack", json!({"track": i})),
-        ("lock", if track.locked { "Unlock from content" } else { "Lock to content" }, true, "playlist.track", on("locked", json!(!track.locked))),
-        // A frozen track plays one audio clip in place of its clips, which wait behind it.
-        if project.clips.iter().any(|c| c.track == i && c.audio.frozen != 0) {
-            ("unfreeze", "Unfreeze", true, "playlist.unfreezeTrack", json!({"track": i}))
-        } else {
-            ("freeze", "Freeze to audio", true, "playlist.freezeTrack", json!({"track": i, "background": true}))
-        },
-        ("", "", true, "", Value::Null),
-        ("insert", "Insert track above", true, "playlist.insertTrack", json!({"track": i})),
-        ("delete", "Delete track", project.tracks.len() > 1, "playlist.deleteTrack", json!({"track": i})),
-        ("moveUp", "Move up", i > 0, "playlist.moveTrack", on("to", json!(i.saturating_sub(1)))),
-        ("moveDown", "Move down", !last, "playlist.moveTrack", on("to", json!(i + 1))),
-        ("", "", true, "", Value::Null),
-    ] {
-        if item.is_empty() {
-            ui.separator();
-        } else if widgets::menu_item(app, ui, &menu, item, label, enabled) {
-            action = Some((command, params));
-        }
-    }
-    // The heights by name; Alt+wheel over the track gives any other.
-    let entry = widgets::sub_menu(ui, "Height", |ui| {
-        for (name, points) in TRACK_HEIGHTS {
-            let label = format!("{}{}", name.get(..1).unwrap_or_default().to_uppercase(), name.get(1..).unwrap_or_default());
-            let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(track.height == points));
-            if widgets::menu_entry(app, ui, &menu, name, &label, row, true) {
-                action = Some(("playlist.trackHeight", json!({"track": i, "height": points})));
-            }
-        }
-    });
-    widgets::submenu(app, ui, &format!("{menu}.height"), "Height", &entry);
-    action
+/// Whether clip `clip` is in sight: not on a folded group's track.
+fn clip_in_sight(project: &Project, clip: usize) -> bool {
+    project.clips.get(clip).is_some_and(|c| tracks::in_sight(project, c.track))
 }
 
-/// The notches the wheel turned this frame with Alt held (a line of scrolling is one; up is more),
-/// and whether Shift was held too.
-fn alt_wheel(ui: &Ui) -> (f32, bool) {
-    let line = ui.ctx().options(|o| o.input_options.line_scroll_speed).max(1.0);
-    ui.input(|i| {
-        i.events.iter().fold((0.0, false), |(sum, every), event| match event {
-            egui::Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.alt => {
-                let turned = delta.x + delta.y;
-                let notches = match unit {
-                    egui::MouseWheelUnit::Line => turned,
-                    egui::MouseWheelUnit::Point => turned / line,
-                    egui::MouseWheelUnit::Page => turned * 3.0,
-                };
-                (sum + notches, every || modifiers.shift)
-            }
-            _ => (sum, every),
-        })
-    })
+/// The playlist panel's header controls: the tool strip and the pattern picker's switches.
+pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
+    strip::tools(app, ui);
 }
 
-pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8; 3]) {
-    match source {
-        ClipSource::Pattern { index } => project.patterns.get(*index).map_or(("?".into(), [90, 90, 90]), |p| (p.name.clone(), p.color)),
-        ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == *channel).map_or(("?".into(), [90, 90, 90]), |c| (c.name.clone(), c.color)),
-        ClipSource::Automation { index } => project.automation.get(*index).map_or(("?".into(), [90, 90, 90]), |a| (a.name.clone(), a.color)),
-    }
-}
-
-/// The arrangement key of the title bar (`playlist.arrangement`). Its menu lists the arrangements
-/// with the current one marked (`….<n>` shows another), then makes a new one, clones, renames,
-/// moves or deletes the current one: each an `arrangement.*` command.
-fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, project: &Project) {
-    const MENU: &str = "playlist.arrangement";
-    let hint = "Arrangements: show and play another version of the song, or make one";
-    let resp = widgets::strip_button(app, ui, p, MENU, key, None, false, hint);
-    p.text(key.center() - vec2(5.0, 0.0), Align2::CENTER_CENTER, "ARR", font(10.5), t::TEXT_DIM());
-    widgets::caret(p, key.right_center() - vec2(8.0, 0.0), t::TEXT_DIM());
-    let (current, count) = (project.arrangement, project.arrangements.len());
-    egui::Popup::menu(&resp).show(|ui| {
-        for (n, arrangement) in project.arrangements.iter().enumerate() {
-            let row = widgets::MenuRow::new(arrangement.name.as_str()).mark(widgets::Mark::Radio(n == current));
-            if widgets::menu_entry(app, ui, MENU, &n.to_string(), &arrangement.name, row, true) {
-                app.exec("arrangement.select", json!({"arrangement": n}));
-            }
-        }
-        ui.separator();
-        let moves = [("left", "Move up", current.checked_sub(1)), ("right", "Move down", Some(current + 1).filter(|to| *to < count))];
-        for (item, label, command, params, enabled) in [
-            ("add", "New arrangement", "arrangement.add", json!({}), true),
-            ("clone", "Clone", "arrangement.clone", json!({}), true),
-            (moves[0].0, moves[0].1, "arrangement.move", json!({"to": moves[0].2}), moves[0].2.is_some()),
-            (moves[1].0, moves[1].1, "arrangement.move", json!({"to": moves[1].2}), moves[1].2.is_some()),
-            ("delete", "Delete", "arrangement.remove", json!({}), count > 1),
-        ] {
-            if widgets::menu_item(app, ui, MENU, item, label, enabled) {
-                app.exec(command, params);
-            }
-        }
-        if widgets::menu_item(app, ui, MENU, "rename", "Rename…", true) {
-            let name = project.arrangements.get(current).map_or("", |a| a.name.as_str());
-            app.ask("Rename arrangement", name, "arrangement.rename", json!({}));
-        }
-    });
-}
-
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+/// The playlist panel's body: the picker beside the overview, the ruler, the marker and tempo
+/// lanes and the tracks, in the panel's command scope.
+pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
-    // The title bar is the top of the panel; the rest is the body.
-    let whole = ui.max_rect();
-    ui.allocate_rect(whole, Sense::hover());
-    let full = whole.with_min_y(app.dock.bar.bottom());
-    let p = ui.painter().with_clip_rect(whole);
-    p.rect_filled(full, 0.0, t::WINDOW());
+    let revision = app.session.revision;
     // The selection names clips by index: it holds only while no clip left or changed place.
-    let view = &mut app.playlist;
-    if view.held.stale(&project, |then, now| then.clips == now.clips) {
-        view.selected.clear();
-        view.menu = None;
+    if app.playlist.held.stale(&project, |then, now| then.clips == now.clips) {
+        app.playlist.selected.clear();
+        app.playlist.clip_menu = None;
     }
     // Patterns ▸ Select in playlist: the engine names the clips, the selection is kept here.
     if let Some(clips) = app.session.view.composer.select.take() {
         app.playlist.selected = clips;
     }
-
-    // The tools in the title bar (the one in hand is view state: `inspect` shows it), then the follow toggle.
-    let strip = app.dock.bar;
-    let rect = full;
-    let key_at = |slot: f32| Rect::from_center_size(pos2(strip.left() + 11.0 + 22.0 * slot, strip.center().y), vec2(21.0, 21.0));
-    for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
-        let active = app.session.view.arrange.tool == tool;
-        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(widgets::tool_icon(tool)), active, hint).clicked() {
-            app.session.view.arrange.tool = tool;
-        }
-    }
-    let follow = app.session.record.auto_scroll;
-    let hint = "Follow the playhead: scroll along while the song plays";
-    if widgets::strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), Some(Icon::Follow), follow, hint).clicked() {
-        app.exec("options.autoScroll", json!({}));
-    }
-    // The zooms, then the switch of the tempo and signature lane: keys with a caption.
-    let lane_on = app.session.view.arrange.tempo_lane;
-    let captioned = [
-        ("playlist.zoom.fit", "FIT", "Zoom to fit the song", "playlist.zoomFit", false),
-        ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection", false),
-        (
-            "playlist.tempoLane",
-            "BPM",
-            "Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler",
-            "playlist.tempoLane",
-            lane_on,
-        ),
-    ];
-    let keys = captioned.len() as f32;
-    for (n, (id, caption, label, command, on)) in captioned.into_iter().enumerate() {
-        let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
-        let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
-        p.text(key.center(), Align2::CENTER_CENTER, caption, font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
-        if resp.clicked() {
-            app.exec(command, json!({"clips": app.playlist.selected}));
-        }
-        app.dock.tools_end(key.right() + 4.0, strip.right());
-    }
-    let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
-    // (Where the bar has room for it: the window keys come first.)
-    if key.right() <= strip.right() {
-        arrangements(app, ui, &p, key, &project);
-        app.dock.tools_end(key.right() + 4.0, strip.right());
-    }
-    let tool = app.session.view.arrange.tool;
-    let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
-
-    // Pattern picker. To the keyboard its rows are one Tab stop, walked by Up and Down, as are the
-    // track headers (a column each for the name, the padlock, the arm light and the mute light).
-    // (The grid keeps the room it needs: a narrow playlist has a narrower picker.)
-    let picker = Rect::from_min_size(rect.min, vec2((rect.width() - HEAD_W - 400.0).clamp(PICK_MIN, PICK_W), rect.height()));
-    let (listed, headed) = (egui::Id::new("playlist.picker"), egui::Id::new("playlist.heads"));
-    let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
-    p.rect_filled(picker, 0.0, t::INSET());
-    let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
-    for (i, pat) in project.patterns.iter().enumerate() {
-        let row = Rect::from_min_size(picker.min + vec2(6.0, 6.0 + PICK_ROW * i as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
-        if row.bottom() > picker.bottom() {
-            break;
-        }
-        // From the keyboard Space selects the focused row, as a click does, and Enter opens it, as a
-        // double-click does. (Which key pressed it is read before the press spends the key.)
-        let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
-        let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
-        app.focus.cell(ui, resp.id, item(i));
-        let selected = app.session.pattern == i && app.playlist.source.is_none();
-        // To a screen reader the row is the pattern by name, a button that is pressed while the
-        // pattern is the one selected for placing (pressing it selects it).
-        widgets::access(app, ui, resp.id, |node| {
-            node.set_label(pat.name.as_str());
-            node.set_toggled(selected.into());
-        });
-        picked(&p, picker, row, selected, resp.contains_pointer(), t::rgb_of(pat.color));
-        // The key at its right end opens it, as a double-click does: a control of its own, so that
-        // assistive technology, which presses a row, can open one as well as select it.
-        let key = Rect::from_center_size(pos2(row.right() - PICK_ROW / 2.0, row.center().y), vec2(20.0, 20.0));
-        let name = Rect::from_min_max(row.min + vec2(15.0, 0.0), pos2(key.left() - 2.0, row.bottom()));
-        widgets::label(&p, name, &pat.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
-        let lit = selected || resp.contains_pointer();
-        let open =
-            widgets::bare_button(app, ui, &format!("playlist.pattern{i}.open"), key, Icon::Draw, false, if lit { t::TEXT() } else { t::TEXT_DIM() }, key_hint);
-        app.focus.cell(ui, open.id, focus::Cell::at(listed, 1, i).stop(listed));
-        widgets::access(app, ui, open.id, |node| node.set_label(format!("Open {} for editing", pat.name)));
-        let keyed = resp.clicked() && !resp.clicked_by(PointerButton::Primary);
-        if resp.double_clicked() || keyed && enter || open.clicked() {
-            open_pattern(app, &project, i);
-        } else if resp.clicked() {
-            app.playlist.source = None;
-            app.exec("pattern.select", json!({"pattern": i}));
-        }
-    }
-    // Automation clips follow the patterns in the picker.
     app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
-    for (i, auto) in project.automation.iter().enumerate() {
-        let row =
-            Rect::from_min_size(picker.min + vec2(6.0, 14.0 + PICK_ROW * (project.patterns.len() + i) as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
-        if row.bottom() > picker.bottom() {
-            break;
-        }
-        let resp = widgets::hit(
-            app,
-            ui,
-            &format!("playlist.automation{i}"),
-            row,
-            Sense::click(),
-            "Automation clip: click to select it, then click the grid to place it; right-click to delete",
-        );
-        app.focus.cell(ui, resp.id, item(project.patterns.len() + i));
-        let selected = app.playlist.source == Some(i);
-        picked(&p, picker, row, selected, resp.hovered(), t::rgb_of(auto.color));
-        let mark = Rect::from_min_size(row.min, vec2(4.0, row.height()));
-        p.line_segment([mark.right_bottom() + vec2(6.0, -8.0), mark.right_top() + vec2(14.0, 8.0)], Stroke::new(1.3, t::rgb_of(auto.color)));
-        widgets::label(&p, Rect::from_min_max(row.min + vec2(24.0, 0.0), row.max), &auto.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
-        if resp.clicked() {
-            app.playlist.source = Some(i);
-        }
-        if resp.secondary_clicked() {
-            app.exec("automation.remove", json!({"automation": i}));
-        }
-    }
+    // A clip on a folded track is out of reach: it leaves the selection as its group folds.
+    app.playlist.selected.retain(|clip| clip_in_sight(&project, *clip));
 
-    // The overview over the ruler; under it the marker lane while there are markers to show, then
-    // the tempo and signature lane while it is switched on. The scroll bar down runs at the right.
-    let top = rect.top() + overview::HEIGHT;
-    let ruler = Rect::from_min_max(pos2(picker.right() + HEAD_W, top), pos2(rect.right(), top + RULER_H));
+    let bar = project.bar_ticks();
+    // The playlist's own snap, or the toolbar's while it follows that.
+    let snap = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
+    let ppt = app.playlist.px_per_tick();
+    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::song(&project, snap, ppt));
+    let platform = craft::keymap::egui::platform(ui.ctx());
+    let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+    let mut targets = SnapTargets::new();
+    targets.grid(Arc::clone(&divisions));
+    // Alt takes edits off the grid.
+    let unsnapped = SnapSuspend::Alt.is_held(mods, platform);
+    targets.suspend(unsnapped);
+    let bars = project.bars();
+    let stretch_min = if unsnapped { 1 } else { playlist_cell(snap, ppt, &bars.base) };
+    let stretch_mode = app.session.view.arrange.stretch_mode;
+    let stretch_edges = |id: ClipId| stretch_mode && project.clips.get(id.0 as usize).is_some_and(|clip| matches!(clip.source, ClipSource::Audio { .. }));
+    let tool = app.session.view.arrange.tool;
+    // What the tool does on the grid: the hint of the tracks, and of each part of a clip without its own.
+    let tool_hint = strip::TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| *hint);
+
+    // In pattern mode the playlist shows no playhead.
+    let song_mode = app.session.song_mode;
+    let song_tick = app.transport.tick as u32;
+    let playhead = song_mode.then(|| at(song_tick));
+    let pinned = app.input_batched()
+        || app.playlist.placed.is_some()
+        || app.playlist.carried.is_some()
+        || app.playlist.sweep.pins_view(ui)
+        || app.playlist.knife.pins_view(ui)
+        || app.playlist.muting.pins_view(ui);
+    let follow = if !song_mode || !app.session.record.auto_scroll || pinned {
+        FollowMode::None
+    } else if app.session.record.smooth_scroll && Env::of(ui).motion.mode == craft::behavior::MotionMode::Full {
+        FollowMode::Center
+    } else {
+        FollowMode::Page
+    };
+    let playing = app.transport.playing;
+    let end = at(project.song_len().saturating_add(bar.saturating_mul(8)));
+    let show_range = app.session.view.arrange.show.take().map(|(from, to)| TimeRange::from_bounds(at(from), at(to.max(from.saturating_add(1)))));
+    let lane_on = app.session.view.arrange.tempo_lane;
     let marks = markerlane::shown(&project, lane_on);
-    let marked = Rect::from_min_size(ruler.left_bottom(), vec2(ruler.width(), if marks.is_empty() { 0.0 } else { markerlane::HEIGHT }));
-    let lane = Rect::from_min_size(marked.left_bottom(), vec2(ruler.width(), if lane_on { tempolane::HEIGHT } else { 0.0 }));
-    let grid = Rect::from_min_max(lane.left_bottom(), pos2(rect.right() - SCROLL, rect.bottom()));
-    let heads = Rect::from_min_max(pos2(picker.right(), grid.top()), grid.left_bottom());
-    // The bars of the song, each as long as the signature in force there makes it; `bar` is one of
-    // the project's own signature, for what only needs a rough measure.
-    let (bars, bar) = (project.bars(), project.bar_ticks());
-    // The top of each track, then the foot of the last.
-    let tops: Vec<f32> = std::iter::once(0.0)
-        .chain(project.tracks.iter().scan(0.0, |y, track| {
-            *y += track.height;
-            Some(*y)
-        }))
-        .collect();
-    let rows_h = tops.last().copied().unwrap_or(0.0);
-    let max_scroll_y = (rows_h - grid.height()).max(0.0);
-    // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
-    let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, *tops.get(track + 1)?)));
-    {
-        let view = &mut app.playlist;
-        if let Some((top, foot)) = heading {
-            view.scroll_y = view.scroll_y.max(foot - grid.height()).min(top);
-        }
-        view.scroll_y = view.scroll_y.clamp(0.0, max_scroll_y);
-        // A zoom command names the stretch of song to show, with a little air after it.
-        if let Some((from, to)) = app.session.view.arrange.show.take() {
-            view.px_per_tick = (grid.width() / (to.saturating_sub(from).max(1) as f32 * 1.04)).clamp(ZOOM.0, ZOOM.1);
-            view.scroll = from as f32;
-        }
-        if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing {
-            crate::follow(&mut view.scroll, app.transport.tick as f32, grid.width() / view.px_per_tick, bar);
-        }
-    }
-    let (ppt, scroll, scroll_y) = (app.playlist.px_per_tick, app.playlist.scroll, app.playlist.scroll_y);
-    let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;
-    let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
-    // A clip on a track the project does not have (a damaged file) draws below the last one.
-    let y_of = |track: usize| grid.top() + tops.get(track).copied().unwrap_or(rows_h) - scroll_y;
-    let h_of = |track: usize| tops.get(track).zip(tops.get(track + 1)).map_or(TRACK_H, |(top, foot)| foot - top);
-    let track_of = |y: f32| tops.partition_point(|top| *top <= y - grid.top() + scroll_y).saturating_sub(1).min(project.tracks.len().saturating_sub(1));
-    // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
-    let mode = app.session.view.snap;
-    let cell = |s: &Section| if alt { 1 } else { crate::snap_cell(mode, s.beat, s.beat, s.len) };
-    let section = |tick: f32| bars.at(tick.max(0.0) as u32);
-    // The least a clip is dragged to: a cell of the project's own signature.
-    let snap_to = cell(&bars.base);
-    // The grid line at or before a song position, and the one nearest a pointer position.
-    let on_grid = |tick: f32| section(tick).tick + snap(tick - section(tick).tick as f32, cell(section(tick)));
-    let nearest = |x: f32| on_grid(tick_of(x) + cell(section(tick_of(x))) as f32 / 2.0);
-
-    // Grid.
-    let g = p.with_clip_rect(grid);
-    g.rect_filled(grid, 0.0, t::GRID());
-    let r = p.with_clip_rect(ruler);
-    r.rect_filled(ruler, 0.0, t::RULER());
-    let (first_bar, last_tick) = (bars.locate(scroll.max(0.0) as u32).0, tick_of(grid.right()).max(0.0) as u32);
-    for (b, from) in (first_bar..u32::MAX).map(|b| (b, bars.bar_tick(b))).take_while(|(_, from)| *from <= last_tick) {
-        let s = bars.at(from);
-        let (x, wide) = (x_of(from as f32), s.len as f32 * ppt);
-        // Thin the bar numbers out when zoomed far out.
-        let label_every = ((36.0 / wide).ceil() as u32).max(1);
-        if b / 4 % 2 == 1 {
-            g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x + wide, grid.bottom())), 0.0, t::GRID_ALT());
-        }
-        if wide > 28.0 {
-            for beat in 1..s.beats {
-                let bx = x + (beat * s.beat) as f32 * ppt;
-                g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
-            }
-        }
-        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(if wide > 40.0 { 2.0 } else { 1.0 }, t::GRID_BAR()));
-        if b % label_every == 0 {
-            let size = if b % 4 == 0 { 15.0 } else { 13.0 };
-            r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (b + 1).to_string(), font(size), if b % 4 == 0 { t::TEXT() } else { t::TEXT_DIM() });
-        }
-    }
-    if lane_on {
-        let head = Rect::from_min_max(pos2(picker.right(), lane.top()), lane.left_bottom());
-        tempolane::show(app, ui, &project, &bars, &tempolane::Place { lane, head, scroll, ppt });
-    }
-    // The time selection and the loop region: each a band over the ruler and, fainter, down the grid.
     let time = app.session.view.arrange.time;
-    for ((from, to), color) in [(time, t::TEXT()), (app.session.loop_range, t::ACCENT())].into_iter().filter_map(|(span, color)| Some((span?, color))) {
-        let (x0, x1) = (x_of(from as f32), x_of(to as f32));
-        r.rect_filled(Rect::from_min_max(pos2(x0, ruler.top()), pos2(x1, ruler.bottom())), 0.0, color.gamma_multiply(0.35));
-        g.rect_filled(Rect::from_min_max(pos2(x0, grid.top()), pos2(x1, grid.bottom())), 0.0, color.gamma_multiply(0.07));
-        for x in [x0, x1] {
-            p.with_clip_rect(ruler.union(grid)).line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], line(color.gamma_multiply(0.7)));
-        }
-    }
+    let in_out = time.map_or((None, None), |(from, to)| (Some(at(from)), Some(at(to) - at(1))));
+    let loop_range = app.session.loop_range.map(|(from, to)| TimeRange::from_bounds(at(from), at(to)));
+    // The loop and the time selection shade the lanes under the ruler's own bands.
+    let bands: Vec<TimeBand> = loop_range
+        .map(|range| TimeBand::new(range, TimeBandLook::Loop))
+        .into_iter()
+        .chain(time.map(|(from, to)| TimeBand::new(TimeRange::from_bounds(at(from), at(to)), TimeBandLook::Selection)))
+        .collect();
+    let selection: Vec<ClipId> = app.playlist.selected.iter().map(|i| ClipId(*i as u64)).collect();
+    // The desk notices a replacement project even at the same revision. Arming a track
+    // changes its header without touching the project or the lanes' clip membership.
+    let song = (app.desk.project_generation(), revision);
+    let armed = app.session.view.arrange.armed;
+    let track_rows = derived(ui.ctx(), egui::Id::unique("playlist.trackRows"), &(song, armed), || tracks::rows(&project, armed));
+    let clip_indices = derived(ui.ctx(), egui::Id::unique("playlist.clipIndices"), &song, || clips::by_track(&project, project.tracks.len()));
+    let infos: Vec<TrackInfo<'_>> = track_rows.infos();
+    let groups = track_rows.groups();
+    // Resolve a hidden row before reading keys so a fold alone never extends the selection.
+    let has_cursor_track = app.playlist.visible_cursor_track(&project).is_some();
+    let cursor_before = app.playlist.cursor;
 
-    // Track headers and row separators. The track whose header a drag out of the browser is over.
-    let mut dropped_on_head = None;
-    let h = p.with_clip_rect(heads);
-    for (i, track) in project.tracks.iter().enumerate() {
-        let (y, tall) = (y_of(i), h_of(i));
-        if y > grid.bottom() {
-            break;
-        }
-        if y + tall < grid.top() {
-            continue;
-        }
-        // A header is a block of its own, with a gap to the next and to the grid.
-        let head = Rect::from_min_size(pos2(heads.left() + 1.0, y + 1.5), vec2(HEAD_W - 12.0, tall - 3.0));
-        let near = f32::from(u8::from(ui.rect_contains_pointer(head.intersect(heads))));
-        h.rect_filled(head, t::RADIUS_SMALL, widgets::mix(t::TRACK_HEADER(), t::HAIRLINE(), 0.25 * near));
-        h.rect_filled(Rect::from_min_size(head.min + vec2(3.0, 4.0), vec2(3.0, (tall - 11.0).max(4.0))), 1.5, t::rgb_of(track.color));
-        // A track two lines tall has its name on the first and, on the second, its menu key, the
-        // padlock, the arm light and the mute light. A shorter one keeps the name and the mute light.
-        let two = tall >= TWO_LINES;
-        let led_at = if two { head.right_bottom() - vec2(14.0, 12.0) } else { head.right_center() - vec2(14.0, 0.0) };
-        let (arm_at, lock_at) = (led_at - vec2(18.0, 0.0), led_at - vec2(34.0, 0.0));
-        let name_rect =
-            Rect::from_min_max(head.min, pos2(head.right() - if two { 6.0 } else { ONE_LINE_NAME }, if two { head.top() + 22.0 } else { head.bottom() }));
-        let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
-        let lettering = if track.muted { t::TEXT_DIM().gamma_multiply(0.6) } else { t::TEXT_DIM() };
-        widgets::label(&h, name_rect.with_min_x(head.left() + 9.0).with_min_y(head.top() + 1.0), &name, 14.0, lettering);
-        let name_rect = name_rect.intersect(heads);
-        // (Columns in the order laid out, without a gap where a track has no padlock.)
-        let slot = |col: usize| focus::Cell::at(headed, col, i).stop(headed);
-        let after_lock = usize::from(track.locked);
-        let id = format!("playlist.track{i}");
-        // The track's whole row of the header column (the gaps around the block and the strip up
-        // to the grid too) takes a drag out of the browser. It only senses the pointer, so the name
-        // and the keys over it, laid out after it, keep their clicks.
-        let whole_head = Rect::from_min_size(pos2(heads.left(), y), vec2(heads.width(), tall)).intersect(heads);
-        if whole_head.is_positive() {
-            let hint = "Track header: drop a sound, a pattern or an automation clip from the browser here to place it on this track at the playhead";
-            let resp = widgets::hit(app, ui, &format!("{id}.head"), whole_head, Sense::hover(), hint);
-            if app.drag.is_some() && resp.contains_pointer() {
-                dropped_on_head = Some(i);
-            }
-        }
-        let mut chosen: Option<(&str, Value)> = None;
-        if name_rect.is_positive() {
-            let resp =
-                widgets::hit(app, ui, &format!("{id}.name"), name_rect, Sense::click(), "Track: double-click (or Enter) to rename, right-click for its menu");
-            if app.drag.is_some() && resp.contains_pointer() {
-                dropped_on_head = Some(i);
-            }
-            app.focus.cell(ui, resp.id, slot(0));
-            // (A press from the keyboard is no click of the mouse: Enter renames, as a double-click does.)
-            if resp.double_clicked() || resp.clicked() && !resp.clicked_by(PointerButton::Primary) {
-                chosen = Some((RENAME, Value::Null));
-            }
-            resp.context_menu(|ui| chosen = track_menu(app, ui, &project, i, track).or(chosen.take()));
-        }
-        // The menu key: the same menu from a click.
-        let more = Rect::from_min_size(pos2(head.left() + 9.0, led_at.y - 7.0), vec2(20.0, 14.0));
-        if two && heads.contains_rect(more) {
-            let resp = widgets::hit(
-                app,
-                ui,
-                &format!("{id}.more"),
-                more,
-                Sense::click(),
-                "Track menu: rename, colour, mute, solo, lock, freeze, height, insert, delete, move",
-            );
-            app.focus.cell(ui, resp.id, slot(1));
-            let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&h, &resp));
-            for dot in [-4.0, 0.0, 4.0] {
-                h.circle_filled(more.center() + vec2(dot, 0.0), 1.3, ink);
-            }
-            egui::Popup::menu(&resp).show(|ui| chosen = track_menu(app, ui, &project, i, track).or(chosen.take()));
-        }
-        match chosen {
-            Some((RENAME, _)) => app.ask("Rename track", &name, "playlist.track", json!({"track": i})),
-            Some((command, params)) => drop(app.exec(command, params)),
-            None => {}
-        }
-        // A track locked to its content wears a padlock; a click takes it off.
-        let lock = Rect::from_center_size(lock_at, vec2(11.0, 11.0));
-        if two && track.locked && heads.contains(lock.center()) {
-            let hint = "Locked to its content: it takes only clips of what it already holds. Click to unlock";
-            let resp = widgets::hit(app, ui, &format!("playlist.track{i}.lock"), lock, Sense::click(), hint);
-            app.focus.cell(ui, resp.id, slot(2));
-            widgets::padlock(&h, lock, widgets::mix(t::ACCENT(), t::TEXT(), widgets::hover(&h, &resp)));
-            if resp.clicked() {
-                app.exec("playlist.track", json!({"track": i, "locked": false}));
-            }
-        }
-        // The record-arm light: audio takes go to the one track that wears it lit.
-        let arm = Rect::from_center_size(arm_at, vec2(11.0, 11.0));
-        if two && heads.contains(arm.center()) {
-            let hint = "Arm this track for recording: audio takes land on it, named after it. One track at a time";
-            let resp = widgets::hit(app, ui, &format!("playlist.track{i}.arm"), arm, Sense::click(), hint);
-            app.focus.cell(ui, resp.id, slot(2 + after_lock));
-            widgets::light(&h, arm.center(), if resp.is_pointer_button_down_on() { 2.3 } else { 3.0 }, t::RECORD(), app.session.view.arrange.armed == Some(i));
-            if resp.clicked() {
-                app.exec("playlist.armTrack", json!({"track": i}));
-            }
-        }
-        let led = Rect::from_center_size(led_at, egui::Vec2::splat(17.0));
-        if heads.contains(led.center()) {
-            let hint = "Mute / unmute this track; right-click to solo (again brings the others back)";
-            let resp = widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, hint);
-            app.focus.cell(ui, resp.id, slot(3 + after_lock));
-            if resp.clicked() {
-                app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
-            }
-            if resp.secondary_clicked() {
-                app.exec("playlist.soloTrack", json!({"track": i}));
-            }
-        }
-        g.line_segment([pos2(grid.left(), y + tall), pos2(grid.right(), y + tall)], line(t::GRID_LINE()));
-    }
-
-    // Alt+wheel over a track's header or the grid makes the track taller or shorter, a notch at a
-    // time; with Shift too, every track. One turn of the wheel is one undo step.
-    let (notches, every) = alt_wheel(ui);
-    let rows = heads.union(grid);
-    if notches != 0.0
-        && let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|pos| rows.contains(*pos) && ui.rect_contains_pointer(rows))
-    {
-        let (now, (last, carry)) = (ui.input(|i| i.time), app.playlist.wheel);
-        let carry = if now - last > WHEEL_GESTURE {
-            app.gesture += 1;
-            notches
+    // Where a drop would land: the grid line under the pointer over a lane, else (over a header)
+    // the playhead in song mode or the song's start.
+    let landing: Cell<Option<(usize, u32, Option<usize>)>> = Cell::new(None);
+    let rule = |hover: &DropHover<'_, DragPayload>| -> Option<DropPreview> {
+        let track = hover.track?;
+        let start = if hover.in_lane {
+            ticks(hover.at)
+        } else if song_mode {
+            ticks(snap_floor(&targets, at(song_tick)))
         } else {
-            carry + notches
+            0
         };
-        let whole = carry.trunc();
-        app.playlist.wheel = (now, carry - whole);
-        let track = track_of(pos.y);
-        if let Some(from) = project.tracks.get(track).map(|track| track.height).filter(|_| whole != 0.0) {
-            let mut params = json!({"height": from + HEIGHT_NOTCH * whole, "drag": app.drag_key("trackHeight")});
-            if !every {
-                params["track"] = json!(track);
-            }
-            app.exec("playlist.trackHeight", params);
-        }
-    }
-
-    // Clips.
-    let clip_rect = |c: &loopcraft_project::Clip| {
-        let top = y_of(c.track);
-        Rect::from_min_max(pos2(x_of(c.start as f32), top + 1.0), pos2(x_of(c.end() as f32) - 1.0, top + h_of(c.track) - 1.0))
-    };
-    // The edge of a clip a press at `x` takes hold of: its start (`true`), its end, or neither.
-    let edge_at = |x: f32, cr: Rect| {
-        if x > cr.right() - EDGE { Some(false) } else { (x < cr.left() + EDGE && cr.width() > 3.0 * EDGE).then_some(true) }
-    };
-    // Where the curve of an automation clip lies inside it: under the title bar, down to the foot.
-    let curve_of = |c: &loopcraft_project::Clip, cr: Rect| autocurve::Frame {
-        origin: x_of(c.start as f32 - c.offset as f32),
-        ppt,
-        floor: cr.bottom() - 3.0,
-        ceiling: cr.top() + CLIP_TITLE + 3.0,
-    };
-    // The menu buttons on the clips' title bars; they take the pointer after the grid, so on top of it.
-    let mut menu_buttons: Vec<(usize, Rect)> = Vec::new();
-    // The fade handles of the audio clips, likewise: clip, whether it is the fade out, and where.
-    let mut fade_handles: Vec<(usize, bool, Rect)> = Vec::new();
-    // And their gain handles; and the clips in sight that fade out, which may cross into another.
-    let (mut gain_handles, mut fading): (Vec<(usize, Rect)>, Vec<usize>) = Default::default();
-    // The clips a frozen track's audio stands for stay out of sight, and out of the pointer's way.
-    let shown = |clip: &loopcraft_project::Clip| !clip.frozen_original();
-    for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| shown(clip)) {
-        let cr = clip_rect(clip);
-        if !cr.intersects(grid) {
-            continue;
-        }
-        app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
-        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), || {
-            // In the bars of the signature in force where the clip starts.
-            let metre = bars.at(clip.start);
-            let place = focus::place(metre.bar_of(clip.start).saturating_mul(metre.len).saturating_add(metre.offset(clip.start)), clip.len, metre.len);
-            (format!("{}, track {}, {place}", clip_name(&project, &clip.source).0, clip.track + 1), app.playlist.selected.contains(&i))
-        });
-        let (mut name, rgb) = clip_name(&project, &clip.source);
-        if clip.audio.gain != 0.0 {
-            name = format!("{name}  {:+.1} dB", clip.audio.gain);
-        }
-        if clip.audio.frozen != 0 {
-            name = format!("{name}  (frozen)");
-        }
-        let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
-        // A muted clip is a faint shape of itself: its colour goes most of the way to the grid's.
-        let (color, ink) = if muted { (widgets::mix(t::rgb_of(rgb), t::GRID(), 0.65), 0.4) } else { (t::rgb_of(rgb), 1.0) };
-        // A clip is square at the foot, and its body is its colour well into the dark.
-        let corners = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
-        g.rect_filled(cr, corners, widgets::mix(color, egui::Color32::BLACK, 0.55));
-        g.rect_filled(Rect::from_min_size(cr.min, vec2(cr.width(), CLIP_TITLE.min(cr.height()))), corners, color);
-        g.line_segment([cr.left_top() + vec2(2.0, 1.5), cr.right_top() + vec2(-2.0, 1.5)], line(egui::Color32::from_white_alpha(if muted { 24 } else { 80 })));
-        g.rect_stroke(cr, corners, line(t::BORDER()), StrokeKind::Inside);
-        if app.playlist.selected.contains(&i) {
-            // Two rings, the text colour inside its opposite: one of them stands out on any clip.
-            g.rect_stroke(cr, 3.0, Stroke::new(3.0, t::WINDOW()), StrokeKind::Inside);
-            g.rect_stroke(cr, 3.0, Stroke::new(2.0, t::TEXT()), StrokeKind::Inside);
-        }
-        if clip.group != 0 {
-            // A bracket along the foot: this clip moves with its group.
-            let (left, right) = (cr.left_bottom() + vec2(3.5, -3.5), cr.right_bottom() + vec2(-3.5, -3.5));
-            let bracket = vec![left - vec2(0.0, 5.0), left, right, right - vec2(0.0, 5.0)];
-            g.with_clip_rect(cr.intersect(grid)).add(Shape::line(bracket, Stroke::new(1.5, t::ACCENT())));
-        }
-        // The name stays in view when the clip's start is scrolled off.
-        let name_at = pos2(cr.left().max(grid.left()) + 4.0, cr.top() + CLIP_TITLE / 2.0);
-        g.with_clip_rect(cr.intersect(grid)).text(name_at, Align2::LEFT_CENTER, name, font(12.0), if muted { t::TEXT_DIM() } else { t::TEXT_DARK() });
-        let button = Rect::from_min_size(pos2(cr.right() - EDGE - MENU, cr.top() + (CLIP_TITLE - MENU) / 2.0), egui::Vec2::splat(MENU));
-        if cr.width() > 44.0 && grid.contains_rect(button) {
-            let tip = button.center() + vec2(0.0, 2.5);
-            g.add(Shape::convex_polygon(vec![tip - vec2(3.0, 4.0), tip + vec2(3.0, -4.0), tip], t::TEXT_DARK(), Stroke::NONE));
-            menu_buttons.push((i, button));
-        }
-        if let ClipSource::Pattern { index } = clip.source
-            && index < project.patterns.len()
-        {
-            let len = project.pattern_len(index);
-            let inner = Rect::from_min_size(
-                pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + CLIP_TITLE + 2.0),
-                vec2(len as f32 * ppt, cr.height() - CLIP_TITLE - 4.0),
-            );
-            rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &project, index, None, t::TEXT().gamma_multiply(0.85 * ink));
-        }
-        if let ClipSource::Audio { channel } = clip.source
-            && let Some(buf) = project.channels.iter().find(|c| c.id == channel).and_then(|c| app.session.sample(&c.plugin.sample))
-        {
-            // The sample at the length the clip plays it in song time, shifted by the clip's trim.
-            let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0 / clip.audio.speed() as f32;
-            // Reversed, it plays what it shows forwards from the far end back: the mirrored sample
-            // lies so that the end of that part is at the clip's start.
-            let lead = if clip.audio.reversed { ticks - ((clip.offset + clip.len) as f32).min(ticks) } else { clip.offset as f32 };
-            let inner =
-                Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + CLIP_TITLE + 1.0), vec2((ticks * ppt).max(1.0), cr.height() - CLIP_TITLE - 3.0));
-            let c = g.with_clip_rect(cr.intersect(grid));
-            crate::plugin::waveform_from(&c, inner, buf, clip.audio.reversed);
-            // The fades: what each takes away is shaded, under the ramp the level follows, with a
-            // handle where the ramp reaches full level.
-            let (top, audio) = (cr.top() + CLIP_TITLE + 1.0, clip.audio);
-            for (out, corner, reach, shape) in
-                [(false, cr.left(), audio.fade_in as f32 * ppt, audio.curve_in), (true, cr.right(), -(audio.fade_out as f32) * ppt, audio.curve_out)]
-            {
-                // (A part cut off inside a fade keeps a fade longer than itself: its handle stays on it.)
-                let full = pos2(corner + reach.clamp(-cr.width(), cr.width()), top);
-                if reach != 0.0 {
-                    let ramp = fade_line(corner, reach, top, cr.bottom(), shape);
-                    let shade = egui::Color32::from_black_alpha(96);
-                    c.extend(ramp.windows(2).map(|w| Shape::convex_polygon(vec![pos2(w[0].x, top), pos2(w[1].x, top), w[1], w[0]], shade, Stroke::NONE)));
-                    c.add(Shape::line(ramp, Stroke::new(1.2, t::TEXT())));
-                }
-                let handle = Rect::from_center_size(full + vec2(0.0, HANDLE / 2.0), egui::Vec2::splat(HANDLE))
-                    .translate(vec2(if out { -HANDLE } else { HANDLE } / 2.0, 0.0));
-                if cr.width() > 44.0 && grid.contains_rect(handle) {
-                    c.rect_filled(handle, 1.0, t::BORDER());
-                    c.rect_filled(handle.shrink(1.0), 1.0, t::TEXT());
-                    fade_handles.push((i, out, handle));
-                }
-            }
-            if audio.fade_out > 0 {
-                fading.push(i);
-            }
-            // The clip's gain: a line across it, lower the quieter, with a handle to drag in its middle.
-            let y = top + (cr.bottom() - top - HANDLE) * (audio.gain / GAIN_FLOOR).clamp(0.0, 1.0);
-            if audio.gain != 0.0 {
-                c.line_segment([pos2(cr.left(), y), pos2(cr.right(), y)], Stroke::new(1.0, t::ACCENT()));
-            }
-            let handle = Rect::from_center_size(pos2(cr.center().x, y + HANDLE / 2.0), egui::Vec2::splat(HANDLE));
-            if cr.width() > 44.0 && grid.contains_rect(handle) {
-                c.rect_filled(handle, 1.0, t::BORDER());
-                c.rect_filled(handle.shrink(1.0), 1.0, t::ACCENT());
-                gain_handles.push((i, handle));
-            }
-        }
-        if let ClipSource::Automation { index } = clip.source
-            && let Some(auto) = project.automation.get(index)
-        {
-            // The curve as the song hears it, held flat beyond its first and last points, with its handles.
-            let seen = cr.intersect(grid);
-            autocurve::paint(&g.with_clip_rect(seen), &curve_of(clip, cr), auto, seen.x_range(), project.tempo, &[], t::TEXT());
-        }
-    }
-
-    // A crossfade shows as an X: where a clip fades out into the next one of its channel, both
-    // fades are drawn again over the overlap, whichever of the two clips covers the other.
-    for a in fading.iter().filter_map(|i| project.clips.get(*i)) {
-        let follows = |b: &&loopcraft_project::Clip| {
-            shown(b) && b.track == a.track && b.source == a.source && b.start > a.start && b.start < a.end() && b.end() > a.end()
+        let linked = if !hover.in_lane && hover.payload.on_playlist(track.0 as usize, start).is_none() {
+            let insert = project.tracks.get(track.0 as usize)?.insert?;
+            hover.payload.on_mixer(insert)?;
+            Some(insert)
+        } else {
+            hover.payload.on_playlist(track.0 as usize, start)?;
+            None
         };
-        let Some(b) = project.clips.iter().find(follows) else { continue };
-        let (ar, br) = (clip_rect(a), clip_rect(b));
-        let x = g.with_clip_rect(Rect::from_min_max(pos2(br.left(), ar.top() + CLIP_TITLE + 1.0), ar.right_bottom()).intersect(grid));
-        let lines = [(ar.right(), -(a.audio.fade_out as f32), a.audio.curve_out), (br.left(), b.audio.fade_in as f32, b.audio.curve_in)];
-        x.extend(lines.map(|(corner, ticks, shape)| {
-            Shape::line(fade_line(corner, ticks * ppt, ar.top() + CLIP_TITLE + 1.0, ar.bottom(), shape), Stroke::new(1.2, t::TEXT()))
-        }));
-    }
-
-    // Playhead (the playlist follows song mode only).
-    if app.session.song_mode {
-        let x = x_of(app.transport.tick as f32);
-        if x >= grid.left() && x <= grid.right() {
-            // A flag on the ruler: a right triangle off the line, with a hairline of shadow.
-            let flag = |dx: f32, dy: f32| vec![pos2(x + dx, ruler.top() + dy), pos2(x + 9.0 + dx, ruler.top() + dy), pos2(x + dx, ruler.top() + 9.0 + dy)];
-            p.add(Shape::convex_polygon(flag(1.0, 1.0), egui::Color32::from_black_alpha(120), Stroke::NONE));
-            p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.5, t::PLAYHEAD()));
-            p.add(Shape::convex_polygon(flag(0.0, 0.0), t::PLAYHEAD(), Stroke::NONE));
-        }
-    }
-
-    // Ruler: click or drag to move the song position. It is no Tab stop: all it does, it does where
-    // the pointer is (the keyboard moves the song position with the transport's keys).
-    let resp = widgets::hit(
-        app,
-        ui,
-        "playlist.ruler",
-        ruler,
-        Sense::CLICK | Sense::DRAG,
-        "Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker",
-    );
-    // The range a modifier drags out, as the commands that set and clear it.
-    let span = if ctrl {
-        Some(("transport.loop", "transport.clearLoop"))
-    } else if shift {
-        Some(("playlist.selectTime", "playlist.selectTime"))
-    } else {
-        None
+        landing.set(Some((track.0 as usize, start, linked)));
+        Some(DropPreview::outline(track, TimeRange::from_bounds(at(start), at(start.saturating_add(bar)))))
     };
-    if let (Some((set, _)), true) = (span, resp.drag_started_by(PointerButton::Primary)) {
-        app.playlist.ruler_from = ui.input(|i| i.pointer.press_origin()).map(|origin| (nearest(origin.x), set));
-    }
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged_by(PointerButton::Primary)) {
-        match (app.playlist.ruler_from, span) {
-            (Some((from, set)), _) => {
-                let to = nearest(pos.x);
-                if to != from {
-                    app.exec(set, json!({"start": from.min(to), "end": from.max(to)}));
-                }
-            }
-            (None, Some((_, clear))) => {
-                if resp.clicked() {
-                    app.exec(clear, json!({}));
-                }
-            }
-            (None, None) => {
-                app.exec("transport.seek", json!({"tick": on_grid(tick_of(pos.x))}));
-            }
-        }
-    }
-    if resp.drag_stopped() {
-        app.playlist.ruler_from = None;
-    }
-    // A right-click on the selected time opens its menu; anywhere else it drops a marker.
-    let clicked_at = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()).map(|pos| tick_of(pos.x));
-    let on_time = clicked_at.is_some_and(|at| time.is_some_and(|(from, to)| at >= from as f32 && at < to as f32));
-    if let Some(at) = clicked_at.filter(|_| !on_time) {
-        app.exec("marker.add", json!({"tick": on_grid(at)}));
-    }
-    let open = if on_time {
-        Some(egui::SetOpenCommand::Bool(true))
-    } else if resp.clicked() || resp.secondary_clicked() {
-        Some(egui::SetOpenCommand::Bool(false))
-    } else {
-        None
-    };
-    let mut action = None;
-    egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
-        for (label, command) in [
-            ("Cut", "playlist.cutTime"),
-            ("Copy", "playlist.copyTime"),
-            ("Paste", "playlist.pasteTime"),
-            ("Delete", "playlist.deleteTime"),
-            ("", ""),
-            ("Insert silence", "playlist.insertSilence"),
-            ("Loop", "playlist.loopSelection"),
-            ("Select clips", "playlist.selectClipsInTime"),
-            ("Zoom", "playlist.zoomSelection"),
-            ("", ""),
-            ("Deselect", "playlist.selectTime"),
-        ] {
-            if label.is_empty() {
-                ui.separator();
-            } else if widgets::menu_item(app, ui, "playlist.ruler.menu", &widgets::menu_id(label), label, true) {
-                action = Some(command);
-            }
-        }
-    });
-    if let Some(command) = action {
-        app.time_command(command);
-    }
-    if !marks.is_empty() {
-        let head = Rect::from_min_max(pos2(picker.right(), marked.top()), marked.left_bottom());
-        markerlane::show(app, ui, &project, &tempolane::Place { lane: marked, head, scroll, ppt }, &marks, grid.bottom(), &nearest);
-    }
 
-    // Grid: what the pointer does depends on the tool; Ctrl+drag on empty space always selects.
-    let hint = TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| hint);
-    let resp = widgets::hit(
-        app,
+    let mut fired: Vec<Fired> = Vec::new();
+    let mut stack_out: Option<CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>> = None;
+    let mut ruler_out: Option<TimelineRulerResponse> = None;
+    let mut rows = Vec::new();
+    let mut dropped: Option<craft::timeline::ui::TimelineDrop<DragPayload>> = None;
+    let mut view = app.playlist.view;
+    let mut cursor = app.playlist.cursor;
+    let mut scroll = app.playlist.track_scroll;
+    let overlay = Overlay::default();
+
+    with_env(
         ui,
-        "playlist.grid",
-        grid,
-        Sense::click_and_drag(),
-        &format!(
-            "{hint}. Alt: off the grid. Right-click deletes a clip, Alt+right-click opens its menu. Shift+click adds to the selection, Shift+drag copies, Ctrl+click slices, Ctrl+drag on empty space selects. On an audio clip Shift+drag on its end stretches it and Ctrl+Alt+drag slides what it plays. Ctrl+X, C, V cut, copy and paste; Ctrl+B duplicates, Ctrl+E splits at the playhead, Ctrl+F crossfades"
-        ),
+        |overrides| {
+            overrides
+                .values
+                .set(HeaderLayout::NameAbove)
+                .set(TrackNameRole::new(TypeRole::Body))
+                .set(SwitchFaces::AudibleLamp)
+                .set(craft::ui::buttons::SwitchTones::RecordOnly);
+        },
+        |ui| {
+            let words = Env::of(ui).words::<TimelineWords>();
+            // Keep the header stable as names change. In a tiny tile leave at least half
+            // the row for the picker and grid when the track switches fit in the other half.
+            let normal = HEADER_CONTROLS * Env::of(ui).tokens.size.control.md;
+            let width = normal.min(ui.available_width() * 0.5);
+            // Keep the track menu under the start of the name, away from Arm and Mute.
+            let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Fixed(width)), 0.0).first_action_at_start();
+            built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
+                // On a very narrow tile the lock column can leave less than a control
+                // width for the picker. Give it the gap so a click still reaches the row.
+                let share = 0.4;
+                let budget = (ui.available_width() - header.extent()) * share;
+                let gap = if budget < Env::of(ui).tokens.size.control.md { Gap::None } else { Gap::Row };
+                built_apart(|| Row::new().sizing(Sizing::Fill).gap(gap)).show(ui, |ui, _| {
+                    // Reserve the track headers first. In a narrow tile keep at least half the remaining
+                    // space for the editable lanes, even when the pattern names are long.
+                    let tokens = &Env::of(ui).tokens;
+                    let room = (ui.available_width() - header.extent()).max(0.0);
+                    // Keep the first drum entrance in view on laptop displays. As on the original
+                    // desk, shrink the picker before taking space from a short stretch of music.
+                    let rail = tokens.size.rail.width;
+                    let preferred = (room - 10.0 * rail).max(LeastWidth::Popup.points(tokens)).min(4.0 * rail);
+                    // Count the row's gap inside the picker allowance, leaving the grid its share.
+                    let picker_width = (preferred.min(room * share) - gap.points(ui)).max(0.0);
+                    let picker = LeastWidth::Points(picker_width as u16);
+                    // Roomy rows in the main view. Keep compact padding in a narrow tile
+                    // so the name and pencil still fit together.
+                    let roomy = picker_width >= 4.0 * tokens.size.control.md;
+                    built_apart(|| {
+                        let column = Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE);
+                        if roomy { column.theme(craft::ui::contract::ThemeScope::new().density(craft::theme::Size::Comfortable)) } else { column }
+                    }).show(ui, |ui, cx| {
+                        strip::picker(app, ui, &project);
+                        take_playlist_commands(cx, &mut fired);
+                    });
+                    // The overview and the ruler meet at the same time axis.
+                    built_apart(|| Stack::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
+                        // Over the time area only, as the ruler: its window lines up with the lanes under it.
+                        let shown_width = (ui.available_width() - header.extent()).max(0.0);
+                        TopStrip::new(header.extent()).show(ui, |ui, _| {
+                            Stack::new().show(ui, |_, _| {});
+                            Stack::new().fill_width().show(ui, |ui, _| overview::show(app, ui, &project, shown_width));
+                        });
+                        // The overview may have moved the view: the timeline starts from where it left it.
+                        (view, cursor, scroll) = (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll);
+                        let timeline = built_apart(|| {
+                            let timeline = TimelineView::new("Playlist", Bind::bound(&mut view), grid::format(), end)
+                                .gap(Gap::None)
+                                .lanes()
+                                .header_extent(header.extent())
+                                .divisions(Arc::clone(&divisions))
+                                .division_look(DivisionLook::Phrases)
+                                .bands(&bands)
+                                .alt_wheel(AltWheel::Pane)
+                                .time_keys(TimeKeys::Cells)
+                                .follow(follow, playing, playhead)
+                                .overlay(&overlay)
+                                .track_key("playlist.grid");
+                            match show_range {
+                                Some(range) => timeline.show_range(range),
+                                None => timeline,
+                            }
+                        });
+                        timeline.show(ui, |ui, _| {
+                            TopStrip::new(header.extent()).show(ui, |ui, _| {
+                                Stack::new().show(ui, |_, _| {});
+                                Stack::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
+                                    // The phrase numbers use the larger label face. Give this ruler its taller
+                                    // caption line so a complete phrase label fits alongside ordinary bar numbers.
+                                    let ruler_theme = craft::ui::contract::ThemeScope::new().density(craft::theme::Size::Comfortable);
+                                    Stack::new().fill_width().theme(ruler_theme).show(ui, |ui, _| {
+                                        let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
+                                            .look(RulerLook::Music)
+                                            .hide_playhead(playhead.is_none())
+                                            .automation_key("playlist.ruler")
+                                            .tooltip("Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker")
+                                            .sweeps(&SWEEPS)
+                                            .sweep_snap(SweepSnap::Nearest)
+                                            .snap(&targets)
+                                            .in_out(in_out);
+                                        if let Some(range) = loop_range {
+                                            ruler = ruler.work_area(range);
+                                        }
+                                        ruler_out = Some(ruler.show(ui));
+                                    });
+                                    if !marks.is_empty() {
+                                        markerlane::show(app, ui, &project, &marks, &targets);
+                                    }
+                                });
+                            });
+                            // The tempo lane is a row of its own: its read-out in the header column, its
+                            // flags and tempo line over the time area.
+                            if lane_on {
+                                TopStrip::new(header.extent()).show(ui, |ui, _| {
+                                    Stack::new().show(ui, |ui, _| tempolane::readout(app, ui, &project));
+                                    Stack::new().fill_width().show(ui, |ui, _| tempolane::show(app, ui, &project));
+                                });
+                            }
+                            // The scope stands inside the view, whose own takes − and = as zoom: the keys the
+                            // tracks' focus holds are the playlist's first.
+                            built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
+                            // Let TrackStack choose the rows to build, including any it needs for
+                            // focus or measurement. Keep each lane only for this run of the stack
+                            // so edits, previews and scrolling always use the current project.
+                            let (session, project) = (&app.session, project.as_ref());
+                            let datas: Vec<_> = clip_indices.iter().enumerate().map(|(track, indices)| {
+                                LazyCell::new(move || clips::lane_data(session, project, revision, track, indices))
+                            }).collect();
+                            let lanes: Vec<_> = datas.iter().map(|data| LazyCell::new(move || (data.clips(), data.content(), data.has_lines()))).collect();
+                            // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
+                            let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
+                            let hints: Vec<_> = datas.iter().map(|data| move |id| data.hint_of(id)).collect();
+                            let source = Tracks::new(&infos).groups(&groups);
+                            let columns = header.for_tracks(&infos);
+                            // The place in the bars and beats of the signature in force there.
+                            let spoken = |at: Tick, track: TrackId| {
+                                let (tick, section) = (ticks(at), bars.at(ticks(at)));
+                                let place = section.bar_of(tick).saturating_mul(section.len).saturating_add(section.offset(tick));
+                                format!("track {}, {}", track.0 + 1, crate::readout::beat_place(place, section.beat, section.len))
+                            };
+                            let stack = built_apart(|| {
+                                TrackStack::new("Tracks", &columns, &words)
+                                    .fixed_header()
+                                    // Keep the vertical scrollbar outside the editable clip lanes.
+                                    .docked_bar()
+                                    .tracks(&infos)
+                                    .groups(&groups)
+                                    .scroll(Bind::bound(&mut scroll))
+                                    .cursor(Bind::bound(&mut cursor))
+                                    .tooltip(tool_hint)
+                                    .automation_key("playlist.tracks")
+                            });
+                            let stack = if has_cursor_track { stack.cursor_words(&spoken) } else { stack };
+                            let stack = if std::mem::take(&mut app.playlist.focus_selection) {
+                                stack.request_focus(craft::ui::runtime::focus::FocusRequest::Take)
+                            } else {
+                                stack
+                            };
+                            let out = stack.show_items(ui, &source, &mut |key, icx| {
+                                if let Some(group) = TrackGroup::find(&groups, *key) {
+                                    let id = tracks::group_at(&groups, *key).unwrap_or_default();
+                                    return TrackRow::group(group, icx.cells().to_vec()).automation_key(format!("playlist.group{id}"));
+                                }
+                                let row = infos.iter().position(|track| track.id == *key).unwrap_or(0);
+                                let (clips, content, has_lines) = &*lanes[row];
+                                let lane = with_tool(ClipLane::new(clips), tool)
+                                    .track(*key)
+                                    .stretch_edges(&stretch_edges)
+                                    .snap(Some(&targets))
+                                    .selection(&selection)
+                                    .panel_key(Some("playlist"))
+                                    .clip_menu(ClipMenu::NameBand)
+                                    // A fade's end follows the pointer, on a frame, not the grid (production's fades).
+                                    .fade_snap(FadeSnap::Frames)
+                                    .content(content.clone())
+                                    .hints(&hints[row]);
+                                // Keep the extreme levels of an automation curve clear of the next track.
+                                let lane = if *has_lines { lane.lines(&lines[row], None).inset_lines(true) } else { lane };
+                                // The lane's parts are the row's (the row draws the lane), so the row
+                                // carries the tool's hint: a clip's menu arrow and handles say it too.
+                                TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false)
+                                    .live_moves(true)
+                                    .automation_key(format!("playlist.track{row}"))
+                                    .tooltip(tool_hint)
+                            });
+                            // The tracks' rows as they were laid out, for the drop layer and the view's overlay:
+                            // a group's header row takes no drop.
+                            let area = out.response.rect;
+                            let shown: Vec<TimelineRow> = out
+                                .shown
+                                .iter()
+                                .filter(|row| TrackGroup::find(&groups, row.key).is_none())
+                                .filter_map(|row| {
+                                    let lane = row.cells.iter().find(|(column, _)| *column == LANE)?.1;
+                                    let kind = infos.iter().find(|track| track.id == row.key).map_or(TrackKind::Audio, |track| track.kind);
+                                    Some(TimelineRow::new(row.key, kind, row.rect, row.visible_rect, lane.left()))
+                                })
+                                .collect();
+                            overlay.panes(area, shown.first().map_or(area.left() + header.extent(), |row| row.lane_left));
+                            for event in &out.events {
+                                if let CollectionEvent::Item(_, row) = event
+                                    && let Some(band) = &row.marquee
+                                {
+                                    overlay.marquee((!row.marquee_ended).then(|| band.rect()));
+                                }
+                            }
+                            // The layer lies over the panes: its drop target is its own rect.
+                            let layer = TimelineDropLayer::new(&rule, area, &shown, &targets, &overlay).show_at(ui, area);
+                            // A release goes to one run of the body.
+                            if layer.drop.is_some() {
+                                dropped = layer.drop;
+                            }
+                            rows=shown;
+                            stack_out = Some(out);
+                            // Taken once whichever run of the body takes it, after the tracks showed, so a paste
+                            // reads the row under the pointer of this pass.
+                            take_playlist_commands(cx, &mut fired);
+                            });
+                        });
+                        app.playlist.view = view;
+                    });
+                });
+            });
+        },
     );
-    // The grid is a drawing: a screen reader is told what is on it, and of each clip in sight as an item of a list.
-    widgets::access(app, ui, resp.id, |node| {
-        node.set_label(format!("Playlist, {} clips on {} tracks, {} selected", project.clips.len(), project.tracks.len(), app.playlist.selected.len()));
+    (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll) = (view, cursor, scroll);
+
+    let grid = stack_out.as_ref().and_then(|out| {
+        let row = out.shown.first()?;
+        let lane = row.cells.iter().find(|(column, _)| *column == LANE)?.1;
+        // Pointer shortcuts and cursor reveal use the lanes that can actually be reached.
+        // A docked bar only takes space when the collection has enough rows to scroll.
+        Some(out.response.rect.with_min_x(lane.left().max(row.visible_rect.left())).with_max_x(lane.right().min(row.visible_rect.right())))
     });
-    // Something dragged out of the browser, over the grid (`playlist.grid`) or a track's header
-    // (`playlist.track<n>.head`, or its name over it): the track and the grid line it would land
-    // on. On a header it lands on that track at the playhead (the song's: in pattern mode it stands at the start).
-    if app.drag.is_some()
-        && let Some(pos) = ui.ctx().pointer_latest_pos()
+    let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
+    let stack_response = stack_out.as_ref().map(|out| out.response.clone());
+    app.playlist.quantize_grid = grid.zip(stack_response.as_ref()).map(|(rect, stack)| (stack.id, stack.layer_id, rect.intersect(ui.clip_rect())));
+    // The playlist scope also routes its default chord to a hovered panel. A pointer
+    // over the docked scrollbar may scroll the stack, but cannot target a clip lane.
+    if let Some((id, layer, lanes)) = app.playlist.quantize_grid
+        && !focus::is_focused(ui.ctx(), id)
+        && stack_response.as_ref().is_some_and(|stack| ui.ctx().rect_contains_pointer(layer, stack.rect))
+        && !ui.ctx().rect_contains_pointer(layer, lanes)
     {
-        let over_grid = resp.contains_pointer() && grid.contains(pos);
-        let place = match (over_grid, dropped_on_head) {
-            (true, _) => Some((track_of(pos.y), on_grid(tick_of(pos.x)))),
-            (false, Some(track)) => Some((track, on_grid(if app.session.song_mode { app.transport.tick as f32 } else { 0.0 }))),
-            (false, None) => None,
-        };
-        if let Some((track, start)) = place
-            && app.offer_drop(|payload| payload.on_playlist(track, start))
-        {
-            let landing = Rect::from_min_size(pos2(x_of(start as f32), y_of(track)), vec2((bar as f32 * ppt).max(24.0), h_of(track)));
-            p.with_clip_rect(grid).rect_stroke(landing.shrink(1.0), 2.0, Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
-        }
+        fired.retain(|action| !matches!(action, Fired::Own(PlaylistCommand::QuantizeSelected)));
     }
-    // The keyboard's cursor, while the grid has the keyboard: kept in sight, ringed in the focus
-    // colour, and told to a screen reader as where it stands ("track 2, bar 2 beat 3").
-    let keys = app.focus.canvas(ui, &resp);
-    let cell = match app.snap_grid(project.beat_ticks(), bar) {
-        1 => project.beat_ticks(),
-        cell => cell,
-    };
-    if !keys.is_empty() {
-        keyboard(app, &keys, (cell, bar));
-        let ((tick, track), view) = (app.playlist.cursor, &mut app.playlist);
-        let (tick, top) = (tick as f32, tops.get(track).copied().unwrap_or(0.0));
-        view.scroll = view.scroll.min(tick).max(tick + cell as f32 - grid.width() / ppt).max(0.0);
-        view.scroll_y = view.scroll_y.min(top).max(top + h_of(track) - grid.height()).clamp(0.0, max_scroll_y);
-        ui.ctx().request_repaint();
+    if let Some((id, chord)) = app.playlist.quantize_key
+        && keys::take_claimed(ui.ctx(), id, chord)
+    {
+        fired.push(Fired::Own(PlaylistCommand::QuantizeSelected));
     }
-    if resp.has_focus() {
-        let (tick, track) = app.playlist.cursor;
-        let at = Rect::from_min_max(pos2(x_of(tick as f32), y_of(track)), pos2(x_of(tick.saturating_add(cell) as f32), y_of(track) + h_of(track)));
-        g.rect_stroke(at, 2.0, Stroke::new(2.0, t::FOCUS()), StrokeKind::Inside);
-        widgets::access(app, ui, resp.id, |node| node.set_value(format!("track {}, {}", track + 1, focus::beat_place(tick, project.beat_ticks(), bar))));
+    if let Some(out) = stack_out {
+        let handled = pointers::apply(app, ui, &project, &rows, &out);
+        lane_events(app, &project, &groups, &rows, out, stretch_min, handled);
+        pointers::carry(app, ui.ctx(), &rows);
     }
-    let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
-    // An automation clip is drawn in, not moved about: under the pencil the hint says how.
-    if tool == Tool::Draw && resp.hover_pos().and_then(clip_at).is_some_and(|(.., clip)| matches!(clip.source, ClipSource::Automation { .. })) {
-        app.hint = "Automation clip: click to add a point, drag a point, drag the middle of a stretch to bend it. Right-click a point for its menu; double-click opens the curve's editor".into();
+    if cursor_before != app.playlist.cursor {
+        cursor_moved(app, &project, cursor_before, &*divisions, mods);
     }
-    // Picking a clip picks the group it is in.
-    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);
-    // What of an automation curve is under a position: (clip, automation clip, the point or handle).
-    let point_at = |pos: Pos2| {
-        let (i, cr, c) = clip_at(pos)?;
-        let ClipSource::Automation { index } = c.source else { return None };
-        Some((i, index, autocurve::hit(&curve_of(c, cr), project.automation.get(index)?, pos)?))
-    };
-    // A click that closes the menu does nothing else.
-    let menu_open = resp.context_menu_opened();
-    let key = app.drag_key("clip");
-    let pressed_at = ui.input(|i| i.pointer.press_origin()).filter(|_| !menu_open && resp.drag_started_by(PointerButton::Primary));
-    if let Some(origin) = pressed_at {
-        let point = point_at(origin).filter(|_| tool == Tool::Draw && !ctrl);
-        app.playlist.drag = match (tool, clip_at(origin)) {
-            _ if point.is_some() => point.map(|(clip, automation, hit)| Drag::Curve { clip, automation, hit }),
-            (Tool::Paint, _) if !ctrl => {
-                // The whole run is one undo step.
-                app.playlist.selected.clear();
-                let (track, start) = (track_of(origin.y), on_grid(tick_of(origin.x)));
-                let laid = app.place_clip(track, start, Some(&key));
-                let step = laid.and_then(|clip| app.session.project.clips.get(clip)).map(|c| c.len.max(1));
-                step.map(|step| Drag::Paint { origin: start, step, last: (track, 0) })
-            }
-            // The pencil on empty space places a clip and keeps hold of it.
-            (Tool::Draw, None) if !ctrl => {
-                app.playlist.selected.clear();
-                let clip = app.place_clip(track_of(origin.y), on_grid(tick_of(origin.x)), Some(&key));
-                clip.map(|clip| Drag::Move { clip, grab: tick_of(origin.x) - on_grid(tick_of(origin.x)) as f32 })
-            }
-            (Tool::Draw | Tool::Select, Some((i, cr, c))) => {
-                let grab = tick_of(origin.x) - c.start as f32;
-                if !shift && !app.playlist.selected.contains(&i) {
-                    app.playlist.selected = with_group(vec![i]);
-                }
-                let audio = matches!(c.source, ClipSource::Audio { .. });
-                Some(match edge_at(origin.x, cr) {
-                    // Shift on the end of an audio clip stretches what it plays, where a plain drag uncovers more of it.
-                    Some(false) if shift && audio => Drag::Stretch { clip: i },
-                    Some(left) => Drag::Resize { clip: i, left },
-                    // Ctrl+Alt slides what an audio clip plays under it.
-                    None if ctrl && alt && audio => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
-                    None if shift => {
-                        // Shift-drag leaves the clip where it is and carries off a copy.
-                        let copy = app.clip_command("playlist.duplicateClip", json!({"clip": i})).and_then(|v| v["clip"].as_u64()).map_or(i, |n| n as usize);
-                        app.clip_command("playlist.setClip", json!({"clip": copy, "start": c.start}));
-                        app.playlist.selected = vec![copy];
-                        Drag::Move { clip: copy, grab }
-                    }
-                    None => Drag::Move { clip: i, grab },
-                })
-            }
-            (Tool::Select, None) => Some(Drag::Band { origin }),
-            (_, None) if ctrl => Some(Drag::Band { origin }),
-            _ => None,
-        };
+    let ruler_response = ruler_out.as_ref().map(|ruler| ruler.playhead.response.clone());
+    if let Some(ruler) = ruler_out {
+        ruler_events(app, ui, ruler, &targets);
     }
-    if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
-        match drag {
-            Drag::Curve { clip, automation, hit } => {
-                if let Some(c) = project.clips.get(clip) {
-                    autocurve::drag(app, &curve_of(c, clip_rect(c)), automation, hit, pos, 1, &key);
-                }
+    for command in fired {
+        run(app, &project, command, hovered, &*divisions);
+    }
+    if app.playlist.cursor != cursor_before
+        && let Some(grid) = grid
+    {
+        reveal_cell(&mut app.playlist, ui, grid, &*divisions, &Tracks::new(&infos).groups(&groups));
+    }
+    if let (Some(drop), Some((track, start, linked))) = (dropped, landing.get())
+        && let Some((command, params)) = linked.map_or_else(|| drop.payload.on_playlist(track, start), |insert| drop.payload.on_mixer(insert))
+    {
+        app.exec(command, params);
+    }
+    if let Some((grid, stack)) = grid.zip(stack_response.as_ref()) {
+        middle_drag(app, ui, &project, &rows, grid, stack.layer_id, end);
+    }
+    menus(app, ui, &project, stack_response.as_ref(), ruler_response.as_ref());
+}
+
+/// The middle button over the lanes pans the view; with Ctrl it makes the track it pressed on taller
+/// or shorter, with Alt it zooms time (up zooms in). Only a press on the lanes themselves starts it.
+fn middle_drag(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[TimelineRow], grid: Rect, layer: egui::LayerId, end: Tick) {
+    let Some(drag) = widgets::middle_drag(ui, "playlist.grid", grid.intersect(ui.clip_rect()), layer) else { return };
+    let grabbed = egui::Id::unique("playlist.middle.track");
+    if drag.started {
+        // The track and its height where the press landed, and how far it was dragged with Ctrl held.
+        let row = rows.iter().find(|row| row.visible.y_range().contains(drag.origin.y));
+        let start = row.and_then(|row| project.tracks.get(row.track.0 as usize).map(|track| (row.track.0 as usize, track.height, 0.0_f32)));
+        ui.ctx().data_mut(|d| d.insert_temp(grabbed, start));
+    }
+    let mut resize = 0.0_f32;
+    for step in drag.moves {
+        match step {
+            widgets::MiddleMove::Height(dy) => resize += dy,
+            widgets::MiddleMove::Time(dy) => {
+                let view = &mut app.playlist.view;
+                view.zoom_about_within(f64::from(widgets::drag_zoom(dy)), view.start, grid.width(), end);
             }
-            Drag::Move { clip, grab } => {
-                let (start, track) = (nearest(pos.x - grab * ppt), track_of(pos.y));
-                let group = &app.playlist.selected;
-                match project.clips.get(clip) {
-                    // A selected clip drags the whole selection by the same amount.
-                    Some(c) if group.len() > 1 && group.contains(&clip) => {
-                        let (dstart, dtrack) = (i64::from(start) - i64::from(c.start), track as i64 - c.track as i64);
-                        if dstart != 0 || dtrack != 0 {
-                            let params = json!({"clips": group, "dstart": dstart, "dtrack": dtrack, "drag": key});
-                            app.clip_command("playlist.moveClips", params);
-                        }
-                    }
-                    _ => {
-                        app.clip_command("playlist.setClip", json!({"clip": clip, "start": start, "track": track, "drag": key}));
-                    }
-                }
-            }
-            Drag::Resize { clip, left } => {
-                if let Some(c) = project.clips.get(clip) {
-                    let (at, least) = (nearest(pos.x), snap_to.min(c.len));
-                    // From the start, the clip gives up or takes back what it plays, which stays
-                    // where it is: no earlier than the start of its source.
-                    let start = if left { at.clamp(c.start.saturating_sub(c.offset), c.end().saturating_sub(least)) } else { c.start };
-                    let len = if left { c.end().saturating_sub(start) } else { at.saturating_sub(start).max(snap_to) };
-                    if (start, len) != (c.start, c.len) {
-                        let offset = c.offset.saturating_add(start).saturating_sub(c.start);
-                        app.clip_command("playlist.setClip", json!({"clip": clip, "start": start, "len": len, "offset": offset, "drag": key}));
-                    }
-                }
-            }
-            // shortcut: each step of the drag rounds the clip's offset and fades to a tick; stretch
-            // from where the gesture began if a long drag is seen to creep.
-            Drag::Stretch { clip } => {
-                let stretched = project.clips.get(clip).map(|c| (c.len, nearest(pos.x).saturating_sub(c.start).max(snap_to)));
-                if let Some((_, len)) = stretched.filter(|(was, len)| was != len) {
-                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "drag": key}));
-                }
-            }
-            Drag::Slip { clip, grab, offset } => {
-                if let Some(c) = project.clips.get(clip) {
-                    // No further than the sample goes: it starts no later than the clip and ends no earlier.
-                    let room = app.session.clip_audio(c).map_or(0.0, |audio| audio.ticks() as f32 - c.len as f32).max(0.0);
-                    let to = (offset as f32 - (tick_of(pos.x) - grab)).clamp(0.0, room).round() as u32;
-                    if to != c.offset {
-                        app.clip_command("playlist.setClip", json!({"clip": clip, "offset": to, "drag": key}));
-                    }
-                }
-            }
-            Drag::Band { origin } => {
-                let band = Rect::from_two_pos(origin, pos);
-                g.rect_filled(band, 2.0, t::ACCENT().gamma_multiply(0.15));
-                g.rect_stroke(band, 2.0, line(t::ACCENT()), StrokeKind::Inside);
-                let inside = project.clips.iter().enumerate().filter(|(_, c)| shown(c) && clip_rect(c).intersects(band));
-                app.playlist.selected = with_group(inside.map(|(i, _)| i).collect());
-            }
-            Drag::Paint { origin, step, last } => {
-                // One clip per clip length on the pointer's track, for every step it crossed.
-                let (track, reached) = (track_of(pos.y), ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64);
-                let (mut at, mut moved) = (last.1, track != last.0);
-                for _ in 0..PAINT_BURST {
-                    if at != reached {
-                        at += (reached - at).signum();
-                    } else if !moved {
-                        break;
-                    }
-                    moved = false;
-                    // Back over what is already laid adds nothing.
-                    if let Ok(start) = u32::try_from(i64::from(origin).saturating_add(at.saturating_mul(i64::from(step))))
-                        && !app.session.project.clips.iter().any(|c| c.track == track && c.start == start)
-                    {
-                        app.place_clip(track, start, Some(&key));
-                    }
-                }
-                app.playlist.drag = Some(Drag::Paint { origin, step, last: (track, at) });
+            widgets::MiddleMove::Pan(by) => {
+                app.playlist.view.scroll_by(-by.x, end, grid.width());
+                app.playlist.track_scroll.y = (app.playlist.track_scroll.y - f64::from(by.y)).max(0.0);
             }
         }
     }
-    if resp.drag_stopped() {
-        app.playlist.drag = None;
+    if resize != 0.0
+        && let Some((track, from, dragged)) = ui.ctx().data(|d| d.get_temp::<Option<(usize, f32, f32)>>(grabbed)).flatten()
+    {
+        let dragged = dragged + resize;
+        ui.ctx().data_mut(|d| d.insert_temp(grabbed, Some((track, from, dragged))));
+        let params = json!({"track": track, "height": from * widgets::drag_zoom(dragged), "drag": format!("trackHeight.middle#{}", drag.key)});
+        app.exec("playlist.trackHeight", params);
     }
-    // The delete tool takes every clip the pointer crosses.
-    let swept =
-        resp.interact_pointer_pos().filter(|_| tool == Tool::Delete && !ctrl && !menu_open && (resp.clicked() || resp.dragged_by(PointerButton::Primary)));
-    if let Some((i, ..)) = swept.and_then(clip_at) {
-        let mut params = json!({"clips": [i]});
-        if !resp.clicked() {
-            params["drag"] = json!(key);
-        }
-        app.exec("playlist.removeClips", params);
-    }
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() && !menu_open) {
-        // A second click in quick succession (a third counts the click before the pair with it). Only
-        // the click before it can have added the point it takes back.
-        let twice = resp.double_clicked() || resp.triple_clicked();
-        if !twice {
-            app.curves.added = None;
-        }
-        match (tool, clip_at(pos)) {
-            // Ctrl-click (or the slice tool) cuts the clip at the grid line nearest the pointer.
-            (_, Some((i, ..))) if ctrl || tool == Tool::Slice => {
-                app.clip_command("playlist.sliceClip", json!({"clip": i, "tick": nearest(pos.x)}));
-            }
-            (_, Some((i, ..))) if shift => {
-                let selected = &mut app.playlist.selected;
-                match selected.iter().position(|s| *s == i) {
-                    Some(at) => drop(selected.remove(at)),
-                    None => selected.push(i),
+}
+
+/// Hands each track's event to the header and lane hosts and each group header row's to the
+/// group's, and takes the stack's menu requests. The cell cursor's keys are the grid's commands
+/// ([`PlaylistCommand`]).
+fn lane_events(
+    app: &mut LoopcraftApp,
+    project: &Project,
+    groups: &[TrackGroup<'_>],
+    rows: &[TimelineRow],
+    out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>,
+    stretch_min: u32,
+    handled: bool,
+) {
+    for event in out.events {
+        match event {
+            CollectionEvent::Item(key, event) => match tracks::group_at(groups, key) {
+                Some(group) => {
+                    if let Some(action) = event.group {
+                        tracks::group_event(app, project, group, action);
+                    }
                 }
-            }
-            (Tool::Mute, Some((i, ..))) => {
-                app.clip_command("playlist.muteClips", json!({"clips": [i]}));
-            }
-            (Tool::Select, hit) => app.playlist.selected = with_group(hit.map(|(i, ..)| i).into_iter().collect()),
-            (Tool::Draw | Tool::Paint, Some((i, cr, c))) => {
-                if !app.playlist.selected.contains(&i) {
-                    app.playlist.selected = with_group(vec![i]);
+                None => {
+                    let row = key.0 as usize;
+                    tracks::events(app, project, &event, row);
+                    if !handled {
+                        clips::events(app, project, &event, row, stretch_min, rows, &out.response.ctx);
+                    }
                 }
-                match c.source {
-                    // A double-click opens the pattern in its editor.
-                    ClipSource::Pattern { index } if twice => open_pattern(app, &project, index),
-                    ClipSource::Pattern { index } => {
-                        app.playlist.source = None;
-                        app.exec("pattern.select", json!({"pattern": index}));
-                    }
-                    // An audio clip opens what it plays in the audio editor.
-                    ClipSource::Audio { channel } if twice => {
-                        if let Some(at) = project.channels.iter().position(|ch| ch.id == channel) {
-                            app.exec("audio.edit", json!({"channel": at}));
-                        }
-                    }
-                    // A double-click opens the curve in the automation editor; the point its first click added goes again.
-                    ClipSource::Automation { index } if twice => {
-                        if let Some((automation, point)) = app.curves.added.take() {
-                            app.exec("automation.removePoint", json!({"automation": automation, "index": point}));
-                        }
-                        app.exec("automation.edit", json!({"automation": index}));
-                    }
-                    // A click on an automation clip adds a point there.
-                    ClipSource::Automation { index } if point_at(pos).is_none() => {
-                        let curve = curve_of(c, cr);
-                        let added = app.exec("automation.point", json!({"automation": index, "tick": curve.tick(pos.x), "value": curve.level(pos.y)}));
-                        app.curves.added = added.and_then(|out| Some((index, out["index"].as_u64()? as usize)));
-                    }
-                    _ => {}
+            },
+            CollectionEvent::Toggle(edit) => tracks::toggled(app, project, groups, &edit),
+            CollectionEvent::ContextMenu(request) => {
+                let at = request.pointer.unwrap_or(request.at);
+                if let Some(group) = tracks::group_at(groups, request.key) {
+                    app.playlist.group_menu = Some(GroupMenu { group, at: Rect::from_min_size(at, Vec2::ZERO) });
+                    continue;
                 }
-            }
-            (Tool::Draw | Tool::Paint, None) if !ctrl => {
-                app.playlist.selected.clear();
-                app.place_clip(track_of(pos.y), on_grid(tick_of(pos.x)), None);
+                app.playlist.track_menu = Some(TrackMenu { track: request.key.0 as usize, at: Rect::from_min_size(at, Vec2::ZERO), colour: false });
             }
             _ => {}
         }
     }
-    // The clip menu opens from a clip's menu button or with Alt+right-click.
-    let (mut opened, mut point_menu) = (None, None);
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()) {
-        if alt {
-            opened = clip_at(pos).map(|(i, ..)| (i, nearest(pos.x)));
-        } else if let Some((_, automation, hit)) = point_at(pos) {
-            // Right-click opens the menu of the point under the pointer, straightens the stretch whose
-            // handle is there, and else deletes the clip.
-            match hit {
-                autocurve::Hit::Point(index) => point_menu = Some((automation, index)),
-                autocurve::Hit::Handle(index) => drop(app.exec("automation.shape", json!({"automation": automation, "index": index, "tension": 0}))),
-            }
-        } else if let Some((i, ..)) = clip_at(pos) {
-            // Right-clicking one of several selected clips deletes them all.
-            let group = std::mem::take(&mut app.playlist.selected);
-            app.exec("playlist.removeClips", json!({"clips": if group.contains(&i) { group } else { vec![i] }}));
-        }
-    }
-    for (i, button) in menu_buttons {
-        let id = format!("playlist.clip{i}.menu");
-        if widgets::hit(app, ui, &id, button, Sense::click(), "Clip menu: mute, duplicate, slice, make unique, group, consolidate to audio, select alike; an audio clip's gain, fades, pitch and stretch, crossfade, chop and strip silence")
-            .clicked()
-        {
-            opened = Some((i, app.transport.tick as u32));
-        }
-    }
-    for (i, out, handle) in fade_handles {
-        let (name, param) = if out { ("fadeOut", "fade_out") } else { ("fadeIn", "fade_in") };
-        let hint = "Fade: drag along the clip to set how long it takes; Alt+drag up bends it to equal power, down to an S, back level to a straight line";
-        let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.{name}"), handle, Sense::drag(), hint);
-        if resp.hovered() || resp.dragged() {
-            ui.ctx().set_cursor_icon(if alt { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
-        }
-        if let (Some(pos), Some(c)) = (resp.interact_pointer_pos().filter(|_| resp.dragged()), project.clips.get(i)) {
-            let mut params = json!({"clip": i, "drag": app.drag_key(name)});
-            if alt {
-                // How far the pointer is above or below where it took hold picks the shape.
-                let dy = ui.input(|i| i.pointer.press_origin()).map_or(0.0, |from| pos.y - from.y);
-                let shape = [FadeCurve::EqualPower, FadeCurve::Linear, FadeCurve::SCurve][usize::from(dy >= -BEND) + usize::from(dy > BEND)];
-                params[if out { "curve_out" } else { "curve_in" }] = json!(shape);
-            } else {
-                let at = tick_of(pos.x - if out { -HANDLE } else { HANDLE } / 2.0).clamp(c.start as f32, c.end() as f32);
-                params[param] = json!(if out { c.end() as f32 - at } else { at - c.start as f32 });
-            }
-            app.clip_command("playlist.clipProps", params);
-        }
-    }
-    for (i, handle) in gain_handles {
-        let hint = "Clip gain: drag up or down; double-click for 0 dB";
-        let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.gain"), handle, Sense::click_and_drag(), hint);
-        let Some(gain) = project.clips.get(i).map(|c| c.audio.gain).filter(|_| resp.hovered() || resp.dragged() || resp.double_clicked()) else { continue };
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        // The level it is at, over the handle.
-        let said = g.layout_no_wrap(format!("{gain:+.1} dB"), font(9.5), t::TEXT());
-        let plate = Align2::CENTER_BOTTOM.anchor_size(handle.center_top() - vec2(0.0, 4.0), said.size());
-        g.rect_filled(plate.expand(2.0), 2.0, t::INSET());
-        g.galley(plate.min, said, t::TEXT());
-        if resp.drag_started() {
-            app.playlist.gain_grab = gain;
-        }
-        let dragged = resp.interact_pointer_pos().filter(|_| resp.dragged()).zip(ui.input(|i| i.pointer.press_origin())).map(|(at, from)| at.y - from.y);
-        let to = match dragged {
-            _ if resp.double_clicked() => 0.0,
-            Some(dy) => ((app.playlist.gain_grab - dy * GAIN_PER_PX) * 10.0).round() / 10.0,
-            None => gain,
-        };
-        if to.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1) != gain {
-            app.clip_command("playlist.clipProps", json!({"clip": i, "gain": to, "drag": app.drag_key("gain")}));
-        }
-    }
-    let open = if opened.is_some() || point_menu.is_some() {
-        (app.playlist.menu, app.curves.menu) = (opened, point_menu);
-        Some(egui::SetOpenCommand::Bool(true))
-    } else if resp.clicked() || resp.secondary_clicked() {
-        Some(egui::SetOpenCommand::Bool(false))
-    } else {
-        None
-    };
-    let point_menu = app.curves.menu;
-    let menu = app.playlist.menu.and_then(|(i, tick)| Some((i, tick, project.clips.get(i)?)));
-    // Mute and duplicate take the whole selection when the clip is part of it.
-    let group = menu.map_or(Vec::new(), |(i, ..)| if app.playlist.selected.contains(&i) { app.playlist.selected.clone() } else { vec![i] });
-    let playhead = app.transport.tick as u32;
-    let mut action: Option<(&str, Value)> = None;
-    // A tool that asks for numbers first: its dialog, and what it opens on.
-    let mut dialog: Option<(&str, Value)> = None;
-    let mut alike = None;
-    egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
-        if let Some((automation, index)) = point_menu {
-            return autocurve::point_menu(app, ui, "playlist.point", automation, index);
-        }
-        let Some((i, tick, clip)) = menu else { return ui.close() };
-        // The submenus' own entries, registered once the items have let go of the app.
-        let mut subs: Vec<(&str, &str, egui::Response)> = Vec::new();
-        let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| widgets::menu_item(app, ui, "playlist.menu", id, label, enabled);
-        if item(ui, "mute", if clip.muted { "Unmute" } else { "Mute" }, true) {
-            action = Some(("playlist.muteClips", json!({"clips": group, "muted": !clip.muted})));
-        }
-        if item(ui, "duplicate", "Duplicate", true) {
-            action = Some(("playlist.duplicateClips", json!({"clips": group})));
-        }
-        // Where the menu was opened when that is inside the clip, else under the playhead.
-        let cut = [tick, playhead].into_iter().find(|at| *at > clip.start && *at < clip.end());
-        if item(ui, "slice", if cut == Some(tick) { "Slice here" } else { "Slice at the playhead" }, cut.is_some()) {
-            action = Some(("playlist.sliceClip", json!({"clip": i, "tick": cut})));
-        }
-        if item(ui, "split", "Split selected at the playhead", true) {
-            action = Some(("playlist.split", json!({"clips": group, "tick": playhead})));
-        }
-        if matches!(clip.source, ClipSource::Pattern { .. }) && item(ui, "unique", "Make unique", true) {
-            action = Some(("playlist.makeUnique", json!({"clip": i})));
-        }
-        // The selection becomes one group; a grouped clip can leave with the rest of its group.
-        if item(ui, "group", "Group", group.len() > 1) {
-            action = Some(("playlist.group", json!({"clips": group})));
-        }
-        if item(ui, "ungroup", "Ungroup", clip.group != 0) {
-            action = Some(("playlist.ungroup", json!({"clips": [i]})));
-        }
-        if !matches!(clip.source, ClipSource::Automation { .. }) && item(ui, "consolidate", "Consolidate selected clips to audio…", true) {
-            dialog = Some(("consolidate", json!({"clips": group, "effects": true})));
-        }
-        if let ClipSource::Audio { channel } = clip.source {
-            ui.separator();
-            let audio = clip.audio;
-            // The takes of one loop recording lie over each other in one group, all muted but one.
-            let lies_over = |other: &loopcraft_project::Clip| {
-                other.group == clip.group && other.track == clip.track && other.start < clip.end() && clip.start < other.end()
-            };
-            if clip.group != 0 && project.clips.iter().filter(|other| lies_over(other)).count() > 1 {
-                for (id, label, enabled, step) in
-                    [("useTake", "Use this take", clip.muted, 0), ("nextTake", "Use next take", true, 1), ("previousTake", "Use previous take", true, -1)]
-                {
-                    if item(ui, id, label, enabled) {
-                        action = Some(("playlist.useTake", json!({"clip": i, "step": step})));
-                    }
-                }
-                if item(ui, "deleteOtherTakes", "Delete other takes", true) {
-                    action = Some(("playlist.deleteOtherTakes", json!({"clip": i})));
-                }
-                ui.separator();
-            }
-            if item(ui, "edit", "Edit sample…", true) {
-                action = Some(("audio.edit", json!({"channel": project.channels.iter().position(|c| c.id == channel)})));
-            }
-            if item(ui, "reverse", if audio.reversed { "Play forwards" } else { "Reverse" }, true) {
-                action = Some(("playlist.clipProps", json!({"clip": i, "reversed": !audio.reversed})));
-            }
-            let gain = widgets::sub_menu(ui, "Gain", |ui| {
-                for db in CLIP_GAINS {
-                    if item(ui, &format!("gain{db}"), &format!("{db:+} dB"), audio.gain != db) {
-                        action = Some(("playlist.clipProps", json!({"clip": i, "gain": db})));
-                    }
-                }
-            });
-            if item(ui, "removeFades", "Remove fades", audio.fade_in > 0 || audio.fade_out > 0) {
-                action = Some(("playlist.clipProps", json!({"clip": i, "fade_in": 0, "fade_out": 0})));
-            }
-            let curve = widgets::sub_menu(ui, "Fade curve", |ui| {
-                for (shape, label) in FadeCurve::ALL.into_iter().zip(["Straight", "Equal power", "S-curve"]) {
-                    if item(ui, &format!("curve{shape:?}"), label, (audio.curve_in, audio.curve_out) != (shape, shape)) {
-                        action = Some(("playlist.clipProps", json!({"clip": i, "curve_in": shape, "curve_out": shape})));
-                    }
-                }
-            });
-            if item(ui, "crossfade", "Crossfade", true) {
-                action = Some(("playlist.crossfade", crossing(&group)));
-            }
-            ui.separator();
-            if item(ui, "pitch", "Pitch and stretch…", true) {
-                dialog = Some(("clipPitch", json!({"clip": i, "transpose": audio.transpose, "fine": audio.fine, "stretch": audio.stretch})));
-            }
-            if item(ui, "fitBars", "Fit to bars…", true) {
-                dialog = Some(("fitBars", json!({"clip": i, "bars": (clip.len as f32 / bars.at(clip.start).len as f32).round().max(1.0)})));
-            }
-            if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
-                action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1})));
-            }
-            if item(ui, "chop", "Chop at transients…", !audio.reversed) {
-                dialog = Some(("chopClip", json!({"clip": i})));
-            }
-            if item(ui, "stripSilence", "Strip silence…", !audio.reversed) {
-                dialog = Some(("stripSilence", json!({"clip": i})));
-            }
-            subs = vec![("playlist.menu.gain", "Gain", gain), ("playlist.menu.fadeCurve", "Fade curve", curve)];
-        }
-        if let ClipSource::Automation { index } = clip.source {
-            ui.separator();
-            if item(ui, "editCurve", "Edit curve…", true) {
-                action = Some(("automation.edit", json!({"automation": index})));
-            }
-            if item(ui, "properties", "Properties and LFO…", true) {
-                action = Some(("automation.props", json!({"automation": index})));
-            }
-        }
-        ui.separator();
-        if item(ui, "selectSource", "Select all of this source", true) {
-            alike = Some(&clip.source);
-        }
-        for (id, label, entry) in subs {
-            widgets::submenu(app, ui, id, label, &entry);
-        }
-    });
-    if let Some((command, params)) = action {
-        app.clip_command(command, params);
-    }
-    if let Some((tool, given)) = dialog {
-        crate::pianotools::open(app, tool, &given);
-    }
-    if let Some(source) = alike {
-        app.playlist.selected = project.clips.iter().enumerate().filter(|(_, c)| c.source == *source).map(|(i, _)| i).collect();
-    }
+}
 
-    app.playlist.hovered = ui.rect_contains_pointer(full);
-    app.playlist.seen = ui.ctx().cumulative_frame_nr();
-    if app.playlist.hovered && !ui.ctx().text_edit_focused() {
-        let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        if pressed(Modifiers::COMMAND, Key::A) {
-            app.playlist.selected = (0..project.clips.len()).collect();
+/// Follow keyboard navigation just far enough to show the whole cell. Use the stack's
+/// display order and sizes so folded groups and variable track heights count as drawn.
+fn reveal_cell(list: &mut View, ui: &Ui, grid: Rect, divisions: &dyn TimeDivisions, rows: &Tracks<'_>) {
+    if !grid.is_positive() {
+        return;
+    }
+    let env = Env::of(ui);
+    let (tick, track) = list.cursor;
+    let span = list.view.time_at(grid.width(), 0.0) - list.view.start;
+    let end = tick + divisions.cell_at(tick).duration;
+    list.view.start = list.view.start.max(end - span).min(tick).max(Tick::ZERO);
+    let sizes = TrackSizes::of(&env.tokens);
+    let mut top = 0.0;
+    for i in 0..rows.len() {
+        let key = rows.key(i);
+        let height = rows.tracks.get(key.0 as usize).filter(|row| row.id == key).map_or(sizes.least, |row| sizes.height_of(row));
+        if key == track {
+            list.track_scroll.y = list.track_scroll.y.max(f64::from(top + height - grid.height())).min(f64::from(top));
+            break;
         }
-        // Delete, cut and copy take the selected clips, else the selected time.
-        let group = app.playlist.selected.clone();
-        let edits = [(Key::Delete, "remove", "delete"), (Key::Backspace, "remove", "delete"), (Key::X, "cut", "cut"), (Key::C, "copy", "copy")];
-        for (key, clips, of_time) in edits {
-            if !pressed(if clips == "remove" { Modifiers::NONE } else { Modifiers::COMMAND }, key) {
-                continue;
-            }
+        top += height;
+    }
+    ui.ctx().request_repaint();
+}
+
+/// The cell cursor moved from `before` by a key: with Shift it selects the clips between where the
+/// selection began and where it stands; without, a selection made that way lets go.
+fn cursor_moved(app: &mut LoopcraftApp, project: &Project, before: (Tick, TrackId), divisions: &dyn TimeDivisions, mods: Mods) {
+    let (tick, track) = (ticks(app.playlist.cursor.0), app.playlist.cursor.1.0 as usize);
+    if mods.shift {
+        let from = *app.playlist.anchor.get_or_insert((ticks(before.0), before.1.0 as usize));
+        let cell = ticks(divisions.cell_at(app.playlist.cursor.0).duration).max(1);
+        let (first, last, rows) = (from.0.min(tick), from.0.max(tick).saturating_add(cell), from.1.min(track)..=from.1.max(track));
+        // (Only what is in sight: a folded group's clips stay out of it.)
+        let inside = project
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.frozen_original() && rows.contains(&c.track) && tracks::in_sight(project, c.track) && c.start < last && c.end() > first);
+        app.playlist.selected = loopcraft_engine::workspace::grouped(project, inside.map(|(i, _)| i).collect(), true);
+    } else if app.playlist.anchor.take().is_some() {
+        app.playlist.selected.clear();
+    }
+}
+
+/// The ruler's sweeps, clicks, scrub and right-click.
+fn ruler_events(app: &mut LoopcraftApp, ui: &Ui, ruler: TimelineRulerResponse, targets: &SnapTargets) {
+    // A plain press scrubs, to the grid line at or before the pointer.
+    if let Some(t) = ruler.playhead.events.value() {
+        app.exec("transport.seek", json!({"tick": ticks(snap_floor(targets, *t))}));
+    }
+    if let Some(range) = ruler.work_area.as_ref().and_then(|event| event.value()) {
+        let (from, to) = (ticks(range.start), ticks(range.end()));
+        // A sweep that has not left its start sets nothing.
+        if from != to {
+            app.exec("transport.loop", json!({"start": from.min(to), "end": from.max(to)}));
+        }
+    }
+    let swept = ruler.in_out.as_ref().and_then(|event| event.value()).filter(|band| band.grab == RangeGrab::Sweep).map(|band| band.range);
+    if let Some(range) = swept {
+        let (from, to) = (ticks(range.start), ticks(range.end()));
+        if from != to {
+            app.exec("playlist.selectTime", json!({"start": from.min(to), "end": from.max(to)}));
+        }
+    }
+    match ruler.sweep_click {
+        Some((RulerSpan::WorkArea, _)) => drop(app.exec("transport.clearLoop", json!({}))),
+        Some((RulerSpan::InOut, _)) => drop(app.exec("playlist.selectTime", json!({}))),
+        _ => {}
+    }
+    // A right-click on the selected time opens its menu; anywhere else it drops a marker.
+    if let Some(t) = ruler.context {
+        let tick = ticks(t);
+        let on_time = app.session.view.arrange.time.is_some_and(|(from, to)| tick >= from && tick < to);
+        if on_time {
+            let rect = ruler.playhead.response.rect;
+            app.playlist.time_menu = Some(craft::ui::runtime::pointer::hover_point_in(ui.ctx(), rect).unwrap_or(rect.center()));
+        } else {
+            app.exec("marker.add", json!({"tick": ticks(snap_floor(targets, t))}));
+        }
+    }
+}
+
+/// Runs a command the panel's scope took. `hovered` is the row under the pointer; a grid step is
+/// the cell of `divisions` at the cursor.
+fn run(app: &mut LoopcraftApp, project: &Project, command: Fired, hovered: Option<usize>, divisions: &dyn TimeDivisions) {
+    let group = app.playlist.selected.clone();
+    let has_time = app.session.view.arrange.time.is_some();
+    let cursor_track = app.playlist.cursor.1.0 as usize;
+    let playhead = app.transport.tick as u32;
+    match command {
+        // Only what is in sight: a folded group's clips stay out of the selection.
+        Fired::Edit(EditCommands::SelectAll) => app.playlist.selected = (0..project.clips.len()).filter(|clip| clip_in_sight(project, *clip)).collect(),
+        // (The Delete key on the grid is the grid's own, `playlist.cursorDelete`.)
+        Fired::Edit(EditCommands::Delete) => {
+            app.playlist.selected.clear();
             if !group.is_empty() {
-                app.exec(&format!("playlist.{clips}Clips"), json!({"clips": group}));
-            } else if time.is_some() {
+                app.exec("playlist.removeClips", json!({"clips": group, "inSight": true}));
+            } else if has_time {
+                app.time_command("playlist.deleteTime");
+            }
+        }
+        Fired::Edit(edit @ (EditCommands::Cut | EditCommands::Copy)) => {
+            let (clips, of_time) = if edit == EditCommands::Cut { ("cut", "cut") } else { ("copy", "copy") };
+            if !group.is_empty() {
+                app.exec(&format!("playlist.{clips}Clips"), json!({"clips": group, "inSight": true}));
+            } else if has_time {
                 app.time_command(&format!("playlist.{of_time}Time"));
             }
         }
+        // The clips land at the playhead, on the first selected clip's track, else the one under
+        // the pointer, else the cursor's.
+        Fired::Edit(EditCommands::Paste) => {
+            let first = group.first().and_then(|first| project.clips.get(*first)).map(|c| c.track);
+            let track = first.or(hovered).unwrap_or(cursor_track);
+            app.clip_command("playlist.pasteClips", json!({"at": app.transport.tick, "track": track, "inSight": true}));
+        }
+        Fired::Edit(_) => {}
+        Fired::App(taken) => app.run_fired(&taken),
         // The copies follow the span the selection covers, and take the selection.
-        if !group.is_empty() && (pressed(Modifiers::COMMAND, Key::D) || pressed(Modifiers::COMMAND, Key::B)) {
-            app.clip_command("playlist.duplicateClips", json!({"clips": group}));
+        Fired::Own(PlaylistCommand::SelectSpan) => {
+            let (start, end) = app.playlist.span;
+            app.exec("playlist.selectSpan", json!({"clips":group,"start":start,"end":end,"inSight":true}));
         }
-        // Ctrl+F crosses the selected clips over, Ctrl+E cuts them at the playhead.
-        if !group.is_empty() && pressed(Modifiers::COMMAND, Key::F) {
-            app.clip_command("playlist.crossfade", crossing(&group));
+        Fired::Own(PlaylistCommand::QuantizeSelected) if !group.is_empty() => {
+            app.clip_command(QUANTIZE, json!({"clips":group,"zoom":app.playlist.px_per_tick()}));
         }
-        if !group.is_empty() && pressed(Modifiers::COMMAND, Key::E) {
-            app.clip_command("playlist.split", json!({"clips": group, "tick": playhead}));
+        Fired::Own(PlaylistCommand::DuplicateSelected) if !group.is_empty() => {
+            drop(app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true})));
         }
-        // With Shift the song opens up for what is pasted; without, the clips land at the
-        // playhead, on the first selected clip's track or the one under the pointer.
-        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::V) {
-            app.time_command("playlist.pasteTime");
+        Fired::Own(PlaylistCommand::CrossfadeSelected) if !group.is_empty() => drop(app.clip_command("playlist.crossfade", crossing(&group))),
+        Fired::Own(PlaylistCommand::SplitSelected) if !group.is_empty() => {
+            drop(app.clip_command("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
         }
-        if pressed(Modifiers::COMMAND, Key::V) {
-            let under = ui.input(|i| i.pointer.hover_pos()).filter(|pos| grid.contains(*pos)).map(|pos| track_of(pos.y));
-            let track = group.first().and_then(|first| project.clips.get(*first)).map(|c| c.track).or(under);
-            app.clip_command("playlist.pasteClips", json!({"at": app.transport.tick, "track": track}));
+        Fired::Own(PlaylistCommand::PasteTimeHere) => app.time_command("playlist.pasteTime"),
+        Fired::Own(own) => {
+            let Some((id, by_bar)) = own.on_grid() else { return };
+            // A grid step is the cell at the cursor, in the signature in force there; a grid of
+            // single ticks (snap off) steps by the beat there.
+            let bars = project.bars();
+            let section = bars.at(ticks(app.playlist.cursor.0));
+            let step = match ticks(divisions.cell_at(app.playlist.cursor.0).duration) {
+                0 | 1 => section.beat,
+                cell => cell,
+            };
+            app.grid_command(id, if by_bar { section.len } else { step });
         }
     }
-    // (Alt turns the wheel to the tracks' heights.)
-    if resp.hovered() && !alt {
-        let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-        let view = &mut app.playlist;
-        if zoom != 1.0 {
-            view.px_per_tick = (view.px_per_tick * zoom).clamp(ZOOM.0, ZOOM.1);
+}
+
+/// The open track, group, clip and time menus, each hung from what it opened over and let go of
+/// when it closes.
+fn menus(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, stack: Option<&Response>, ruler: Option<&Response>) {
+    if let (Some(menu), Some(opener)) = (app.playlist.track_menu, stack) {
+        let mut open = true;
+        let shown = Menu::context("Track", opener)
+            .automation_key(format!("playlist.track{}.menu", menu.track))
+            .anchor(Anchor::Rect(menu.at))
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| tracks::menu(app, ui, project, menu.track));
+        if !open || shown.output.closed.is_some() {
+            app.playlist.track_menu = None;
         }
-        view.scroll = (view.scroll - delta.x / ppt).max(0.0);
-        view.scroll_y = (view.scroll_y - delta.y).clamp(0.0, max_scroll_y);
     }
-    // The overview of the song (and some bars after it) across the top, the scroll bar down the tracks.
-    let page = grid.width() / ppt;
-    let song = (project.song_len().saturating_add(bar.saturating_mul(8)) as f32).max(scroll + page);
-    p.rect_filled(Rect::from_min_max(pos2(picker.right(), rect.top()), pos2(rect.right(), ruler.top())), 0.0, t::INSET());
-    overview::show(app, ui, &project, Rect::from_min_max(pos2(grid.left(), rect.top()), pos2(grid.right(), ruler.top())), grid.width(), song);
-    let down = Rect::from_min_max(grid.right_top(), pos2(rect.right(), grid.bottom()));
-    if let Some(to) = widgets::scrollbar(app, ui, &p, "playlist.scroll.y", down, scroll_y, grid.height(), rows_h, "Scroll through the tracks") {
-        app.playlist.scroll_y = to;
+    if let (Some(menu), Some(opener)) = (app.playlist.group_menu, stack) {
+        let mut open = true;
+        let shown = Menu::context("Track group", opener)
+            .automation_key(format!("playlist.group{}.menu", menu.group))
+            .anchor(Anchor::Rect(menu.at))
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| tracks::group_menu(app, ui, project, menu.group));
+        if !open || shown.output.closed.is_some() {
+            app.playlist.group_menu = None;
+        }
     }
-    // The pointer shows what a press would do: take hold of a clip, or use the tool in hand.
-    if let Some(pos) = resp.hover_pos() {
-        match clip_at(pos).filter(|_| matches!(tool, Tool::Draw | Tool::Select)) {
-            Some((_, cr, _)) => {
-                ui.ctx().set_cursor_icon(if edge_at(pos.x, cr).is_some() { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab })
-            }
-            None if tool == Tool::Select => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
-            None => widgets::tool_cursor(ui, pos, tool),
+    if let (Some(menu), Some(opener)) = (app.playlist.clip_menu, stack) {
+        let mut open = true;
+        let shown = Menu::context("Clip", opener)
+            .automation_key("playlist.menu")
+            .anchor(Anchor::Rect(menu.rect))
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| clips::menu(app, ui, project, menu.clip, menu.at));
+        if !open || shown.output.closed.is_some() {
+            app.playlist.clip_menu = None;
+        }
+    }
+    if let (Some(point), Some(opener)) = (app.playlist.time_menu, ruler) {
+        let rows: Vec<MenuRow<&'static str>> = TIME_MENU
+            .iter()
+            .map(|(label, command)| match *label {
+                "" => MenuRow::Entry(Entry::separator()),
+                label => MenuRow::Entry(Entry::new(*command, label).key(crate::widgets::menu_id(label))),
+            })
+            .collect();
+        let mut open = true;
+        let shown = Menu::context("Selected time", opener)
+            .automation_key("playlist.ruler.menu")
+            .anchor(Anchor::Point(point))
+            .open(Bind::bound(&mut open))
+            .show(ui, |ui, _| menu_rows(ui, &rows));
+        if !open || shown.output.closed.is_some() {
+            app.playlist.time_menu = None;
+        }
+        if let Some(command) = shown.inner.flatten() {
+            app.playlist.time_menu = None;
+            app.time_command(command);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::ControlRequest;
+    use egui::{Modifiers, Pos2, vec2};
     use loopcraft_engine::Session;
+    use loopcraft_project::FadeCurve;
 
-    /// Only the playlist's own keys and drags: the preferences are one per process, and other tests rebind shortcuts.
+    use super::*;
+    use crate::rig::Rig;
+
+    /// The automation key of clip `i`: the lane keys a clip `<panel>.clip.<id>` under its
+    /// `panel_key`, and the clip's id is its index.
+    fn clip_key(i: usize) -> String {
+        format!("playlist.clip.{i}")
+    }
+
+    /// A key pressed with `modifiers` held (`"shift"`, `"ctrl"`, `"alt"`).
+    fn press(rig: &mut Rig, key: &str, modifiers: &[&str]) {
+        let mut params = json!({"key": key});
+        for held in modifiers {
+            params[*held] = json!(true);
+        }
+        rig.send("ui.key", params);
+    }
+
+    /// A drag from `from` by `by` with `modifiers` held.
+    fn drag_with(rig: &mut Rig, from: Pos2, by: Vec2, modifiers: &[&str]) {
+        let mut params = json!({"from": [from.x, from.y], "to": [from.x + by.x, from.y + by.y]});
+        for held in modifiers {
+            params[*held] = json!(true);
+        }
+        rig.send("ui.drag", params);
+    }
+
+    /// Types `value` into the hosted dialog's number field `field`.
+    fn type_into(rig: &mut Rig, field: &str, value: f64) {
+        let key = format!("piano.dialog.{field}");
+        assert!(rig.has(&key), "no '{key}' in the dialog: {:?}", rig.keys("piano.dialog"));
+        rig.click(&key);
+        press(rig, "A", &["ctrl"]);
+        rig.text(&value.to_string());
+        // Tab leaves the field with its value; Enter would also be the dialog's OK.
+        rig.key("Tab");
+    }
+
+    /// The control `key`, which must be on screen.
+    fn on_screen(rig: &Rig, key: &str) -> Rect {
+        assert!(rig.has(key), "no '{key}' on screen: {:?}", rig.keys("playlist."));
+        rig.rect(key)
+    }
+
+    fn clips(rig: &Rig) -> Vec<(usize, u32, u32, u32)> {
+        rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len, c.offset)).collect()
+    }
+
+    /// Clicks the first track's lane at song position `tick` (the Draw tool places there), and
+    /// gives where the last clip starts.
+    fn draw_at(rig: &mut Rig, tick: f32) -> Option<u32> {
+        let (grid, y) = (on_screen(rig, "playlist.grid"), on_screen(rig, "playlist.track0.name").center().y);
+        let from = ticks(rig.app().playlist.view.start) as f32;
+        rig.click_at(Pos2::new(grid.left() + (tick - from) * rig.app().playlist.px_per_tick() + 1.0, y), json!({}));
+        rig.app().session.project.clips.last().map(|c| c.start)
+    }
+
+    /// An eight-bar tune placed twice, the second time trimmed by two bars on the left: a double-click
+    /// on its third bar opens the piano roll at the tune's fifth bar, or at its first with the
+    /// preference off. Neither clip changes and nothing is added to undo.
+    #[test]
+    fn a_double_clicked_pattern_clip_opens_the_piano_roll_at_the_bar_clicked() {
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.view.browser = false;
+        let bar = session.project.bar_ticks();
+        for i in 0..8 {
+            session.execute("note.add", &json!({"pattern": 0, "start": i * bar, "len": bar / 2, "key": 60 + i})).unwrap();
+        }
+        assert_eq!(session.project.pattern_len(0), 8 * bar);
+        session.execute("playlist.addClip", &json!({"pattern": 0, "track": 0, "start": 0, "len": 8 * bar})).unwrap();
+        session.execute("playlist.addClip", &json!({"pattern": 0, "track": 1, "start": 0, "len": 6 * bar})).unwrap();
+        session.execute("playlist.setClip", &json!({"clip": 1, "offset": 2 * bar})).unwrap();
+        let mut rig = Rig::with(session, 0.1);
+        let (clips, undo) = (rig.app().session.project.clips.clone(), rig.app().session.history().0.len());
+        let open = |rig: &mut Rig, at_click: bool| {
+            rig.run("options.set", json!({"piano_roll_at_click": at_click}));
+            let (clip, bar_px) = (rig.rect(&clip_key(1)), rig.app().playlist.px_per_tick() * bar as f32);
+            rig.click_at(Pos2::new(clip.left() + 2.5 * bar_px, clip.center().y), json!({"double": true}));
+            assert!(rig.app().session.view.piano_roll, "{}", rig.app().status);
+            rig.app().piano.scroll()
+        };
+        assert_eq!(open(&mut rig, true), (4 * bar) as f32, "the fifth bar of the tune");
+        // A row of the picker opens the piano roll where it already is.
+        crate::tests_journeys::panel_row(&mut rig, "pianoRoll", "close");
+        rig.double_click("playlist.pattern0");
+        assert_eq!(rig.app().piano.scroll(), (4 * bar) as f32);
+        crate::tests_journeys::panel_row(&mut rig, "pianoRoll", "close");
+        assert_eq!(open(&mut rig, false), 0.0, "the first bar");
+        let app = rig.app();
+        assert_eq!((&app.session.project.clips, app.session.history().0.len()), (&clips, undo));
+    }
+
+    /// Opened while the pattern plays near its start, the clicked bar stays in view as it goes on.
+    #[test]
+    fn the_clicked_bar_stays_in_view_while_the_pattern_plays() {
+        let mut rig = Rig::with(Session::default(), 0.1);
+        let bar = rig.app().session.project.bar_ticks();
+        rig.run("note.add", json!({"start": 7 * bar, "len": bar / 2, "key": 64}));
+        rig.run("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": 6 * bar}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": 2 * bar}));
+        rig.run("options.set", json!({"piano_roll_at_click": true, "always_piano_roll": true}));
+        let app = rig.h.state_mut();
+        (app.session.song_mode, app.session.record.auto_scroll) = (false, true);
+        app.exec("transport.play", json!({}));
+        let (clip, bar_px) = (rig.rect(&clip_key(0)), rig.app().playlist.px_per_tick() * bar as f32);
+        rig.click_at(Pos2::new(clip.left() + 2.5 * bar_px, clip.center().y), json!({"double": true}));
+        for _ in 0..10 {
+            rig.h.state_mut().session.with_renderer(|r| (0..4).for_each(|_| r.render(&mut vec![0.0; 1024])));
+            rig.frames(1);
+        }
+        let app = rig.app();
+        assert!(app.transport.playing && app.transport.tick > 0.0, "{}", app.transport.tick);
+        assert_eq!(app.piano.scroll(), (4 * bar) as f32, "the fifth bar of the pattern");
+        // Stopped and played again with the editor closed, it follows the new playhead once reopened.
+        crate::tests_journeys::panel_row(&mut rig, "pianoRoll", "close");
+        rig.run("transport.stop", json!({}));
+        rig.frames(1);
+        rig.run("transport.play", json!({}));
+        rig.frames(1);
+        rig.double_click("playlist.pattern0");
+        rig.frames(2);
+        assert!(rig.app().session.view.piano_roll && rig.app().piano.scroll() < bar as f32, "{}", rig.app().piano.scroll());
+    }
+
+    #[test]
+    fn clicked_bar_at_extreme_clip_offset_stays_within_the_ruler() {
+        let mut rig = Rig::with(Session::default(), 0.1);
+        rig.run("note.add", json!({"start": 0, "len": 96, "key": 64}));
+        rig.run("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": MAX_TICK}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": MAX_TICK}));
+        rig.run("options.set", json!({"piano_roll_at_click": true, "always_piano_roll": true}));
+        rig.h.state_mut().playlist.view.start = at(MAX_TICK - 2048);
+        rig.frames(2);
+        let visible = rig.rect(&clip_key(0)).intersect(rig.rect("playlist.grid"));
+        assert!(visible.is_positive());
+        rig.click_at(visible.center(), json!({"double": true}));
+        assert!(rig.has("piano"));
+        let bar = rig.app().session.project.bar_ticks();
+        assert_eq!(rig.app().piano.scroll(), (MAX_TICK / bar * bar) as f32);
+    }
+
+    #[test]
+    fn the_picker_transposes_the_patterns_picked_together() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        let add = |rig: &mut crate::rig::Rig, name: &str, key: u8| {
+            let i = rig.run("pattern.add", json!({"name": name}))["pattern"].as_u64().unwrap() as usize;
+            rig.run("note.add", json!({"pattern": i, "channel": 0, "start": 0, "key": key}));
+            i
+        };
+        let (bass, drums, lead) = (add(&mut rig, "Bass", 36), add(&mut rig, "Drums", 60), add(&mut rig, "Lead", 72));
+        let key = |rig: &crate::rig::Rig, i: usize| rig.app().session.project.patterns[i].notes.values().flatten().next().unwrap().key;
+        let row = |i: usize| format!("playlist.pattern{i}");
+
+        // Shift+click picks the run from the selected pattern; a plain click lets it go.
+        rig.click(&row(bass));
+        rig.send("ui.click", json!({"id": row(lead), "shift": true}));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, drums, lead].as_slice()));
+        rig.click(&row(bass));
+        assert!(rig.app().session.view.arrange.pattern_picks.is_none());
+
+        // Ctrl+click adds Lead to Bass; the menu of a picked row opens the dialog on both.
+        rig.send("ui.click", json!({"id": row(lead), "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, lead].as_slice()));
+        let open = |rig: &mut crate::rig::Rig| {
+            rig.send("ui.click", json!({"id": row(lead), "button": "secondary"}));
+            rig.click(&format!("{}.menu.transpose", row(lead)));
+            assert_eq!(rig.app().session.view.piano.dialog.as_ref().map(|d| d.params["patterns"].clone()), Some(json!([bass, lead])));
+        };
+        open(&mut rig);
+        // Escape leaves it with nothing changed.
+        let before = rig.app().session.project.clone();
+        rig.key("Escape");
+        assert!(rig.app().session.view.piano.dialog.is_none() && *rig.app().session.project == *before);
+
+        open(&mut rig);
+        type_into(&mut rig, "semitones", 2.0);
+        rig.click("piano.dialog.go");
+        assert_eq!((key(&rig, bass), key(&rig, drums), key(&rig, lead)), (38, 60, 74));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, lead].as_slice()), "the picks stay for another go");
+        rig.run("edit.undo", json!({}));
+        assert_eq!((key(&rig, bass), key(&rig, lead)), (36, 72), "one undo step");
+        assert!(rig.app().session.view.arrange.pattern_picks.is_none(), "an undo lets the picks go");
+        rig.frames(32);
+        rig.click(&row(bass));
+        rig.send("ui.click", json!({"id": row(lead), "ctrl": true}));
+
+        // A reorder cancels the open dialog before its old indexes can be submitted.
+        open(&mut rig);
+        type_into(&mut rig, "semitones", 1.0);
+        rig.run("pattern.moveUp", json!({"pattern": drums}));
+        assert!(!rig.has("piano.dialog.go") && rig.app().session.view.piano.dialog.is_none());
+        assert_eq!((key(&rig, drums), key(&rig, bass), key(&rig, lead)), (36, 60, 72));
+        rig.run("edit.undo", json!({}));
+
+        // Removing the last pick leaves the selection empty until another row is picked.
+        rig.click(&row(bass));
+        for (i, expected) in [(lead, vec![bass, lead]), (bass, vec![lead]), (lead, vec![]), (drums, vec![drums])] {
+            rig.frames(32);
+            rig.send("ui.click", json!({"id": row(i), "ctrl": true}));
+            assert_eq!(rig.app().session.view.arrange.pattern_picks.as_ref(), Some(&expected));
+        }
+        rig.click(&row(bass));
+        // A row that is not picked transposes alone.
+        rig.send("ui.click", json!({"id": row(drums), "button": "secondary"}));
+        rig.click(&format!("{}.menu.transpose", row(drums)));
+        assert_eq!(rig.app().session.view.piano.dialog.as_ref().map(|d| d.params["patterns"].clone()), Some(json!([drums])));
+    }
+
+    #[test]
+    fn the_picker_clears_its_selection_when_opening_another_song() {
+        let dir = crate::rig::sandbox("picker-song");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (name, key) in [("Bass", 36), ("Lead", 72)] {
+            let pattern = rig.run("pattern.add", json!({"name": name}))["pattern"].clone();
+            rig.run("note.add", json!({"pattern": pattern, "channel": 0, "start": 0, "key": key}));
+        }
+        let other = dir.join("other.loopproj");
+        rig.run("file.save", json!({"path": other}));
+        rig.run("pattern.transpose", json!({"pattern": 1, "semitones": 2}));
+        rig.run("file.save", json!({"path": dir.join("current.loopproj")}));
+        rig.click("playlist.pattern1");
+        rig.send("ui.click", json!({"id": "playlist.pattern2", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![1, 2]));
+
+        rig.run("file.open", json!({"path": other}));
+        assert!(rig.app().session.view.arrange.pattern_picks.is_none());
+        rig.send("ui.click", json!({"id": "playlist.pattern2", "button": "secondary"}));
+        rig.click("playlist.pattern2.menu.transpose");
+        type_into(&mut rig, "semitones", 1.0);
+        rig.click("piano.dialog.go");
+        let project = &rig.app().session.project;
+        let channel = project.channels[0].id;
+        assert_eq!((project.patterns[1].notes[&channel][0].key, project.patterns[2].notes[&channel][0].key), (36, 73));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A typed amount goes through whole, as far as the command takes it: five octaves either way.
+    #[test]
+    fn the_picker_transposes_by_a_typed_amount_beyond_four_octaves() {
+        for (key, typed, to) in [(36, "60", 96), (96, "-60", 36)] {
+            let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+            rig.run("note.add", json!({"pattern": 0, "channel": 0, "start": 0, "key": key}));
+            rig.send("ui.click", json!({"id": "playlist.pattern0", "button": "secondary"}));
+            rig.click("playlist.pattern0.menu.transpose");
+            rig.click("piano.dialog.semitones");
+            press(&mut rig, "A", &["ctrl"]);
+            rig.text(typed);
+            // Enter takes the typed value and applies the dialog.
+            rig.key("Enter");
+            assert!(rig.app().session.view.piano.dialog.is_none());
+            assert_eq!(rig.app().session.project.patterns[0].notes.values().flatten().next().map(|n| n.key), Some(to), "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_picker_honors_ctrl_on_a_quick_second_click() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 240.0);
+        rig.run("note.add", json!({"channel": 0, "pattern": 0, "start": 0, "key": 72, "len": 96}));
+        rig.click("playlist.pattern0");
+        rig.send("ui.click", json!({"id": "playlist.pattern0", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![]));
+        assert!(!rig.app().session.view.piano_roll);
+
+        rig.frames(240);
+        rig.double_click("playlist.pattern0");
+        assert!(rig.app().session.view.piano_roll);
+    }
+
+    /// Patterns have no ids, so a reorder (or an undo of one) lets the picks go rather than pass them
+    /// to whichever pattern took a picked place, even one of the same name.
+    #[test]
+    fn the_picker_lets_its_picks_go_when_patterns_move() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (name, key) in [("Bass", 36), ("Bass", 40), ("Lead", 72)] {
+            let i = rig.run("pattern.add", json!({"name": name}))["pattern"].clone();
+            rig.run("note.add", json!({"pattern": i, "channel": 0, "start": 0, "key": key}));
+        }
+        let keys =
+            |rig: &crate::rig::Rig| rig.app().session.project.patterns[1..].iter().map(|p| p.notes.values().flatten().next().unwrap().key).collect::<Vec<_>>();
+        for (command, undo) in [("pattern.moveDown", false), ("pattern.moveDown", true), ("pattern.moveUp", false)] {
+            // The Bass pattern picked with Lead, which then swaps places with the other Bass.
+            let first = if command == "pattern.moveUp" { 2 } else { 1 };
+            rig.frames(32);
+            rig.click(&format!("playlist.pattern{first}"));
+            rig.send("ui.click", json!({"id": "playlist.pattern3", "ctrl": true}));
+            assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![first, 3]));
+            let before = keys(&rig);
+            rig.run(command, json!({"pattern": first}));
+            if undo {
+                rig.frames(2);
+                rig.run("edit.undo", json!({}));
+            }
+            rig.frames(2);
+            assert!(rig.app().session.view.arrange.pattern_picks.is_none(), "{command} undo={undo}");
+            // Lead's menu now transposes Lead alone: neither Bass changes.
+            rig.send("ui.click", json!({"id": "playlist.pattern3", "button": "secondary"}));
+            rig.click("playlist.pattern3.menu.transpose");
+            type_into(&mut rig, "semitones", 1.0);
+            rig.click("piano.dialog.go");
+            let after = keys(&rig);
+            let moved = if undo { before.clone() } else { vec![before[1], before[0], before[2]] };
+            assert_eq!(after, vec![moved[0], moved[1], moved[2] + 1], "{command} undo={undo}");
+        }
+    }
+
+    #[test]
+    fn moving_identical_patterns_and_stepping_history_release_picker_targets() {
+        // `pattern.move` is a drag in the pattern list: the first Bass below the second.
+        for command in ["pattern.moveDown", "pattern.move", "edit.undo", "edit.redo"] {
+            let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+            for (i, name, key) in [(1, "Bass", 36), (2, "Bass", 36), (3, "Lead", 72)] {
+                rig.run("pattern.add", json!({"name": name}));
+                rig.run("note.add", json!({"pattern": i, "channel": 0, "start": 0, "key": key}));
+                rig.run("playlist.addClip", json!({"pattern": i, "start": i * 384}));
+            }
+            assert_eq!(rig.app().session.project.patterns[1], rig.app().session.project.patterns[2]);
+            if command.starts_with("edit.") {
+                rig.run("pattern.moveDown", json!({"pattern": 1}));
+            }
+            if command == "edit.redo" {
+                rig.run("edit.undo", json!({}));
+            }
+            let bass = if command == "edit.undo" { 2 } else { 1 };
+            rig.click(&format!("playlist.pattern{bass}"));
+            rig.send("ui.click", json!({"id": "playlist.pattern3", "ctrl": true}));
+            assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![bass, 3]));
+            rig.run(command, json!({"pattern": 1, "to": 2}));
+            rig.send("ui.click", json!({"id": "playlist.pattern3", "button": "secondary"}));
+            rig.click("playlist.pattern3.menu.transpose");
+            type_into(&mut rig, "semitones", 1.0);
+            rig.click("piano.dialog.go");
+
+            let project = &rig.app().session.project;
+            let clips: Vec<_> = project
+                .clips
+                .iter()
+                .map(|clip| {
+                    let ClipSource::Pattern { index } = clip.source else { panic!("expected a pattern clip") };
+                    (clip.start, project.patterns[index].notes.values().flatten().next().unwrap().key)
+                })
+                .collect();
+            assert_eq!(clips, [(384, 36), (768, 36), (1152, 73)], "{command}");
+        }
+    }
+
+    /// The pattern a click on the grid places keeps its mark while others are picked for transposing.
+    #[test]
+    fn the_picker_marks_the_placed_pattern_outside_the_picks() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for name in ["Bass", "Lead"] {
+            rig.run("pattern.add", json!({"name": name}));
+        }
+        let placed = |rig: &crate::rig::Rig, name: &str| {
+            rig.h.get_by_role_and_label(Role::ListItem, name).accesskit_node().description().is_some_and(|d| d.starts_with("Placed"))
+        };
+        rig.click("playlist.pattern1");
+        rig.send("ui.click", json!({"id": "playlist.pattern2", "ctrl": true}));
+        rig.frames(32);
+        rig.send("ui.click", json!({"id": "playlist.pattern1", "ctrl": true}));
+        rig.frames(2);
+        assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![2]));
+        assert_eq!(rig.app().session.pattern, 1);
+        assert!(placed(&rig, "Bass") && !placed(&rig, "Lead"));
+    }
+
+    #[test]
+    fn the_playlist_grid_shows_the_active_tools_pointer() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let mut hover = |tool: &str| {
+            rig.click(&format!("playlist.tool.{tool}"));
+            rig.send("ui.move", json!({"id": "playlist.grid"}));
+            rig.h.output().platform_output.cursor_image.clone()
+        };
+        let draw = hover("draw").expect("the pencil reaches the window");
+        let paint = hover("paint").expect("the brush reaches the window");
+        assert_ne!(draw.rgba, paint.rgba, "the pointer changes with the tool");
+        assert!(hover("select").is_none(), "Select clears the tool glyph");
+        assert_eq!(rig.h.output().platform_output.cursor_icon, egui::CursorIcon::Crosshair);
+    }
+
+    /// The track menu mutes and unmutes every clip on its track in one undo step, apart from the
+    /// track's own mute, other tracks' clips and the originals a freeze keeps muted.
+    #[test]
+    fn the_track_menu_mutes_and_unmutes_all_its_clips() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(1, 0), (1, 384), (0, 0), (1, 768), (1, 1152), (3, 0)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.muteClips", json!({"clips": [1, 2, 3], "muted": true}));
+        // A clip group reaching other tracks (and, once frozen, a hidden original) gives the menu no reach past its track.
+        rig.run("playlist.group", json!({"clips": [1, 2, 3, 5]}));
+        assert!(loopcraft_engine::workspace::groups_on());
+        let muted = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>();
+        let pick = |rig: &mut crate::rig::Rig, track: usize, item: &str| {
+            let name = rig.rect(&format!("playlist.track{track}.name")).center();
+            rig.pick(name, &format!("playlist.track{track}.menu"), item);
+        };
+        let mixed = muted(&rig);
+        let steps = rig.app().session.history().0.len();
+        pick(&mut rig, 1, "unmuteClips");
+        assert_eq!(muted(&rig), [false, false, true, false, false, false], "the other tracks' clips keep their mutes");
+        assert!(!rig.app().session.project.tracks[1].muted, "the track's own mute stays off");
+        pick(&mut rig, 1, "muteClips");
+        assert_eq!(muted(&rig), [true, true, true, true, true, false]);
+        assert_eq!(rig.app().session.history().0.len(), steps + 2, "one undo step each");
+        rig.run("edit.undo", json!({}));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(muted(&rig), mixed);
+
+        // An empty track offers neither.
+        let empty = rig.rect("playlist.track2.name").center();
+        rig.click_at(empty, json!({"button":"secondary"}));
+        for item in ["muteClips", "unmuteClips"] {
+            let tree = rig.tree();
+            let id = format!("playlist.track2.menu.{item}");
+            assert!(tree.find_key(&id).into_iter().any(|node| tree.is_disabled_key(node)), "{id} should be disabled");
+        }
+        let disabled = rig.rect("playlist.track2.menu.unmuteClips").center();
+        rig.click_at(disabled, json!({}));
+        assert_eq!(rig.app().session.history().0.len(), steps, "{}", rig.app().status);
+        if rig.has("playlist.track2.menu.unmuteClips") {
+            rig.key("Escape");
+        }
+
+        // Frozen: the originals stay muted behind the render until Unfreeze brings them back.
+        for clip in [0, 1] {
+            std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[clip].audio.frozen = 99;
+        }
+        pick(&mut rig, 1, "unmuteClips");
+        assert_eq!(muted(&rig), [false, true, true, false, false, false], "the original grouped with a shown clip stays muted");
+        pick(&mut rig, 1, "muteClips");
+        assert_eq!(muted(&rig), [false, true, true, true, true, false]);
+        pick(&mut rig, 1, "unfreeze");
+        let clips = &rig.app().session.project.clips;
+        assert!(clips[..2].iter().all(|c| !c.muted && c.audio.frozen == 0), "{}", rig.app().status);
+    }
+
+    #[test]
+    fn playlist_headers_and_clip_lanes_follow_changes_without_a_new_revision() {
+        let mut session = Session::default();
+        session.execute("playlist.addClip", &json!({"track": 0, "start": 0, "len": 384})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let revision = rig.app().session.revision;
+        let arm = "playlist.track1.arm";
+        let armed = |rig: &Rig| {
+            let tree = rig.tree();
+            tree.find_key(arm).into_iter().find_map(|node| tree.toggled_of(node))
+        };
+        let in_lane = |rig: &Rig, track| on_screen(rig, &format!("playlist.track{track}")).contains(on_screen(rig, "playlist.clip.0").center());
+        assert!(in_lane(&rig, 0));
+        assert_eq!(armed(&rig), Some(craft::behavior::Mixed::Same(false)));
+        rig.click(arm);
+        assert_eq!(armed(&rig), Some(craft::behavior::Mixed::Same(true)));
+
+        // A replacement with the same edit counter can have different names and clip locations.
+        let project = Arc::make_mut(&mut rig.h.state_mut().session.project);
+        project.tracks[1].name = "Strings".into();
+        project.clips[0].track = 1;
+        rig.frames(3);
+        assert_eq!(rig.app().session.revision, revision);
+        let tree = rig.tree();
+        assert!(tree.find_key("playlist.track1.name").into_iter().any(|node| tree.name_of(node) == Some("Strings")));
+        assert!(in_lane(&rig, 1));
+    }
+
+    #[test]
+    fn newly_visible_lanes_follow_edits_and_preserve_clip_selection() {
+        let mut session = Session::default();
+        session.view.arrange.tool = Tool::Select;
+        let last = session.project.tracks.len() - 1;
+        for track in [0, last] {
+            session.execute("playlist.addClip", &json!({"track": track, "start": 0, "len": 384})).unwrap();
+        }
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let scroll = |rig: &mut Rig, y| {
+            rig.h.state_mut().playlist.track_scroll.y = y;
+            rig.frames(3);
+        };
+        let first = on_screen(&rig, "playlist.clip.0");
+        assert!(!rig.has("playlist.clip.1"));
+        scroll(&mut rig, 1_000_000.0);
+        assert!(on_screen(&rig, "playlist.grid").contains(on_screen(&rig, "playlist.clip.1").center()));
+        rig.click("playlist.clip.1");
+        assert_eq!(rig.app().playlist.selected, [1]);
+        scroll(&mut rig, 0.0);
+        assert_eq!(rig.app().playlist.selected, [1]);
+        rig.run("playlist.setClip", json!({"clip": 1, "len": 192}));
+        scroll(&mut rig, 1_000_000.0);
+        assert!(on_screen(&rig, "playlist.clip.1").width() < first.width());
+    }
+
+    #[test]
+    fn paging_the_playlist_keeps_focus_on_the_cursor_that_places_the_clip() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("file.newFromTemplate", json!({"template": "basic"}));
+        rig.run("view.playlist", json!({"open": true}));
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        let before = clips(&rig);
+        let start = rig.app().playlist.cursor;
+        let spoken = rig.value("playlist.tracks").unwrap();
+        for key in ["PageDown", "PageDown", "ArrowDown"] {
+            rig.key(key);
+            assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"), "{key} leaves the cursor's spoken position in focus");
+        }
+        let (at, track) = rig.app().playlist.cursor;
+        assert_eq!(at, start.0);
+        assert!(track.0 > start.1.0 + 1, "paging goes beyond a single row");
+        assert_ne!(rig.value("playlist.tracks").unwrap(), spoken);
+        assert_eq!(clips(&rig), before, "navigation alone leaves the song untouched");
+        rig.key("Enter");
+        let placed = clips(&rig);
+        assert_eq!(placed.len(), before.len() + 1);
+        assert_eq!(placed.last().map(|clip| (clip.0, clip.1)), Some((track.0 as usize, ticks(at))));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(clips(&rig), before);
+    }
+
+    #[test]
+    fn scrolling_the_track_rail_with_draw_active_leaves_clips_untouched() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.click("playlist.tool.draw");
+        let before = clips(&rig);
+        let tracks = on_screen(&rig, "playlist.tracks");
+        let rail = |fraction: f32| Pos2::new(tracks.right() - 1.0, tracks.top() + tracks.height() * fraction);
+        let start = rig.app().playlist.track_scroll.y;
+        rig.drag(rail(0.25), rail(0.75));
+        let down = rig.app().playlist.track_scroll.y;
+        assert!(down > start, "dragging the thumb should reveal lower tracks");
+        assert_eq!(clips(&rig), before);
+        rig.click_at(rail(0.1), json!({}));
+        assert!(rig.app().playlist.track_scroll.y < down, "pressing the rail above the thumb should page up");
+        assert_eq!(clips(&rig), before);
+    }
+
+    /// Guards the playlist's grid being its own snap while it has one, and the toolbar's (as that
+    /// changes) while it follows Main; the piano roll's own snap is not the playlist's.
+    #[test]
+    fn the_playlist_snaps_to_its_own_grid_or_follows_the_toolbar() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        (session.view.snap, session.view.piano.snap) = (Snap::Bar, Some(Snap::Step));
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        // (Positions where the nearest grid line and the one before agree.)
+        assert_eq!(draw_at(&mut rig, 411.0), Some(384));
+        // A grid of its own (the picker and its command share an id), then Main, which follows the toolbar.
+        on_screen(&rig, "playlist.snap");
+        rig.run("playlist.snap", json!({"snap": "beat"}));
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::Beat));
+        assert_eq!(draw_at(&mut rig, 1640.0), Some(1632));
+        rig.run("playlist.snap", json!({"snap": null}));
+        rig.h.state_mut().session.view.snap = Snap::Step;
+        rig.frames(2);
+        assert_eq!((rig.app().session.view.arrange.snap, draw_at(&mut rig, 2330.0)), (None, Some(2328)));
+        rig.h.state_mut().session.view.snap = Snap::Auto;
+        // Line starts on beats, expands to bars and narrows to half steps.
+        for (ppt, tick, start) in [(0.165, 3000, 2976), (0.05, 4000, 3840), (1.0, 5010, 5004)] {
+            rig.h.state_mut().playlist.view = TimeView::new(at(tick - 200), ppt / grid::tick(1.0).seconds());
+            rig.frames(3);
+            assert_eq!(draw_at(&mut rig, tick as f32), Some(start), "at {ppt} points a tick");
+        }
+    }
+
+    #[test]
+    fn the_clip_menu_makes_only_the_chosen_automation_clip_unique() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let curve = json!({"target": {"type": "insert-volume", "insert": 1}, "place": true, "points": [[0, 0.0], [384, 1.0]]});
+        session.execute("automation.add", &curve).unwrap();
+        let track = session.project.clips[0].track;
+        session.execute("playlist.addClip", &json!({"automation": 0, "track": track, "start": 768, "len": 384})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let before = rig.app().session.project.clone();
+        rig.click("playlist.clip.1.menu");
+        rig.click("playlist.menu.unique");
+        let after = &rig.app().session.project;
+        assert_eq!(after.clips[0], before.clips[0]);
+        assert_ne!(after.clips[1].source, before.clips[1].source);
+        let ClipSource::Automation { index } = after.clips[1].source else { panic!("the copy must still play a curve") };
+        assert_eq!(after.automation[index].points, before.automation[0].points);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, before);
+    }
+
+    #[test]
+    fn the_clip_menu_remembers_the_off_grid_slice_and_quantizes_on_the_zoomed_grid() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.snap = Snap::Bar;
+        session.view.arrange.snap = Some(Snap::Auto);
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 17, "len": 384}));
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 1.0 / grid::tick(1.0).seconds());
+        rig.frames(3);
+        let point = Pos2::new(rig.rect("playlist.grid").left() + 79.0, rig.rect("playlist.clip.0").center().y);
+        let before = rig.app().session.project.clone();
+        rig.click_at(point, json!({"button": "secondary", "alt": true}));
+        rig.click("playlist.menu.slice");
+        let mut spans: Vec<_> = rig.app().session.project.clips.iter().map(|clip| (clip.start, clip.len)).collect();
+        spans.sort_unstable();
+        assert_eq!(spans, [(17, 62), (79, 322)]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, before);
+        // Quantize uses the playlist's Line grid at the current zoom, even when
+        // the toolbar is set to bars and Alt opened the menu.
+        rig.click_at(point, json!({"button": "secondary", "alt": true}));
+        rig.click("playlist.menu.quantize");
+        assert_eq!(rig.app().session.project.clips[0].start, 12);
+    }
+
+    #[test]
+    fn quantize_follows_its_bound_key_on_the_focused_grid_and_under_the_pointer() {
+        use egui::Key;
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        rig.frames(3);
+        rig.send("ui.move", json!({"x": 1.0, "y": 1.0}));
+        assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"));
+        assert!(!rig.rect("playlist.grid").contains(rig.h.ctx.pointer_hover_pos().unwrap()));
+        let chord = |rig: &mut Rig, modifiers, key| {
+            rig.h.key_press_modifiers(modifiers, key);
+            rig.frames(8);
+        };
+        let starts = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowDown] {
+            chord(&mut rig, Modifiers::SHIFT, key);
+        }
+        assert_eq!(rig.app().playlist.selected, [0, 1]);
+        chord(&mut rig, Modifiers::SHIFT, Key::Q);
+        assert_eq!(starts(&rig), [22, 50], "Shift+Q is no longer quantize's");
+        for (binding, modifiers, key) in [("Q", Modifiers::NONE, Key::Q), ("Alt+Right", Modifiers::ALT, Key::ArrowRight), ("F6", Modifiers::NONE, Key::F6)] {
+            rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": binding}));
+            chord(&mut rig, modifiers, key);
+            assert_eq!(starts(&rig), [24, 48], "{binding} on the focused grid");
+            rig.run("edit.undo", json!({}));
+            rig.h.state_mut().playlist.selected = vec![0, 1];
+        }
+        // Under the pointer too, and the default comes back with a reset.
+        rig.send("ui.focus", json!({"id": "transport.play"}));
+        let over = rig.rect("playlist.grid").center();
+        rig.send("ui.move", json!({"x": over.x, "y": over.y}));
+        assert_eq!(rig.focused().as_deref(), Some("transport.play"));
+        assert!(rig.rect("playlist.grid").contains(rig.h.ctx.pointer_hover_pos().unwrap()));
+        rig.key("F6");
+        assert_eq!(starts(&rig), [24, 48]);
+        rig.run("edit.undo", json!({}));
+        rig.run("options.resetShortcuts", json!({}));
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [24, 48]);
+    }
+
+    #[test]
+    fn hovering_the_track_scrollbar_does_not_claim_the_lanes_quantize_shortcut() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 22}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.h.state_mut().playlist.selected = vec![0];
+        rig.send("ui.focus", json!({"id": "transport.play"}));
+        let tracks = rig.rect("playlist.tracks");
+        let y = rig.rect("playlist.track0.name").center().y;
+        let shortcut_at = |rig: &mut Rig, x| {
+            rig.send("ui.move", json!({"x": x, "y": y}));
+            rig.send("ui.key", json!({"key": "Q", "shift": true}));
+            rig.app().session.project.clips[0].start
+        };
+        assert_eq!(shortcut_at(&mut rig, tracks.right() - 1.0), 22);
+        let lane = rig.rect("playlist.grid").center().x;
+        assert_eq!(shortcut_at(&mut rig, lane), 24);
+    }
+
+    #[test]
+    fn quantize_and_the_grid_commands_take_a_key_from_each_other() {
+        use egui::Key;
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        let later = "playlist.cursorLater";
+        let moved = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": "Alt+Right"})).unwrap();
+        assert_eq!(moved["unbound"], json!(["marker.next", later]), "the global Alt+Right too, as before");
+        assert_eq!((prefs::shortcut_of(QUANTIZE).as_str(), prefs::shortcut_of(later).as_str()), ("Alt+Right", ""));
+        let back = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": later, "shortcut": "Alt+Right"})).unwrap();
+        assert_eq!(back["unbound"], json!([QUANTIZE]));
+        assert_eq!((prefs::shortcut_of(QUANTIZE).as_str(), prefs::shortcut_of(later).as_str()), ("", "Alt+Right"));
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+        rig.frames(8);
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [46, 74], "Alt+Right moves the clips a step, not onto the grid");
+    }
+
+    #[test]
+    fn quantize_cannot_take_the_keys_that_move_focus_off_the_grid() {
+        use egui::Key;
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        for keys in ["Tab", "Shift+Tab", "Escape"] {
+            let refused = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": keys}));
+            assert!(refused.is_err_and(|e| e.to_string().contains("cannot run a grid command")), "{keys}");
+            assert_eq!(prefs::shortcut_of(QUANTIZE), "Q", "{keys} leaves the binding as it was");
+        }
+        rig.run("options.set", json!({"shortcuts": {(QUANTIZE): "Tab"}}));
+        assert_eq!(prefs::shortcut_of(QUANTIZE), "", "the settings API cannot bind Tab either");
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"));
+        rig.h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+        rig.frames(8);
+        assert_ne!(rig.focused().as_deref(), Some("playlist.tracks"), "Tab still moves focus on");
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [22, 50]);
+    }
+
+    #[test]
+    fn shift_q_on_line_quantizes_to_the_lines_the_zoom_shows() {
+        let mut rig = Rig::with(Session::default(), 0.1);
+        for (track, start) in [(0, 24), (1, 17)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 1.0 / grid::tick(1.0).seconds());
+        rig.frames(3);
+        rig.click("playlist.tool.select");
+        rig.click("playlist.clip.0");
+        rig.send("ui.click", json!({"id": "playlist.clip.1", "shift": true}));
+        let starts = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        // At a point per tick, Line snaps to half steps. Only the off-grid clip moves.
+        press(&mut rig, "Q", &["shift"]);
+        assert_eq!(starts(&rig), [24, 12]);
+        // At the usual zoom it snaps to beats.
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 0.165 / grid::tick(1.0).seconds());
+        rig.frames(3);
+        press(&mut rig, "Q", &["shift"]);
+        assert_eq!(starts(&rig), [0, 0]);
+    }
+
+    #[test]
+    fn the_grid_draws_the_snap_lines_counted_from_each_signature() {
+        use craft::ui::primitives::{GridInk, GridLook};
+        let mut rig = Rig::with(Session::default(), 0.1);
+        // Check each subdivision, beat and bar in both the exact divisions and the
+        // painting, where the framework aligns strokes to physical pixels.
+        let lines = |rig: &mut Rig, ppt: f32, last: u32| {
+            let scale = f64::from(ppt) / grid::tick(1.0).seconds();
+            rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, scale);
+            rig.frames(3);
+            let session = &rig.app().session;
+            let snap = session.view.arrange.snap.unwrap_or(session.view.snap);
+            let grid = MusicGrid::song(&session.project, snap, ppt);
+            let divisions = grid.lines(TimeRange::from_bounds(Tick::ZERO, at(last)), scale, 1.0, f32::INFINITY);
+            let lane = rig.rect("playlist.grid");
+            let env = Env::of_root(&rig.h.ctx);
+            let (major, minor) = GridInk::new().colors(&GridLook::of(&env.tokens));
+            let painted = crate::painted_grid(rig.h.output(), lane.shrink(1.0));
+            let mut levels = [Vec::new(), Vec::new(), Vec::new()];
+            for d in divisions {
+                let tick = ticks(d.at);
+                let x = lane.left() + tick as f32 * ppt;
+                if x < lane.right() - 1.0 {
+                    let matches = |ink: egui::Color32| match d.level {
+                        0 => ink == major,
+                        1 => ink == minor,
+                        _ => ink.a() > 0 && ink.a() < minor.a(),
+                    };
+                    assert!(
+                        painted.iter().any(|(px, ink)| matches(*ink) && (*px - x).abs() < 1.0),
+                        "missing level {} at tick {tick} (x={x}, zoom {ppt})",
+                        d.level
+                    );
+                }
+                levels[usize::from(d.level)].push(tick);
+            }
+            for level in &mut levels {
+                level.sort_unstable();
+            }
+            levels
+        };
+        // With two bars to a cell the intervening bars become guides.
+        assert_eq!(lines(&mut rig, 0.02, 1536), [vec![0, 384, 768, 1152, 1536], vec![], vec![]]);
+        assert_eq!(lines(&mut rig, 0.015, 1536), [vec![0, 768, 1536], vec![384, 1152], vec![]]);
+        rig.run("playlist.snap", json!({"snap": "sixthbeat"}));
+        for level in lines(&mut rig, 0.4, 3000) {
+            assert!(!level.is_empty() && level.iter().all(|t| t.is_multiple_of(16)));
+        }
+        // Steps continue across the 36-tick bars of 3/32. Keep bar lines
+        // strong where a step lands, and start a new grid at the 4/4 change.
+        rig.run("pattern.timeSignature", json!({"numerator": 3, "denominator": 32}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        assert_eq!(lines(&mut rig, 1.0, 144), [vec![0, 72, 144], vec![24, 36, 48, 96, 108, 120], vec![]]);
+        rig.run("marker.signature", json!({"bar": 3, "numerator": 4, "denominator": 4}));
+        assert_eq!(lines(&mut rig, 1.0, 200), [vec![0, 72], vec![24, 36, 48, 168], vec![96, 120, 144, 192]]);
+    }
+
+    /// The larger first bar of each phrase must fit the ruler alongside ordinary bar numbers.
+    #[test]
+    fn the_playlist_ruler_paints_both_phrase_starts_and_the_bars_between() {
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        rig.frames(4);
+        let ruler = on_screen(&rig, "playlist.ruler");
+        for bar in ["1", "2", "3", "4", "5"] {
+            let visible = rig.h.output().shapes.iter().any(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else { return false };
+                text.galley.text() == bar && !text.galley.elided && ruler.intersect(shape.clip_rect).contains(text.visual_bounding_rect().center())
+            });
+            assert!(visible, "missing bar {bar} in playlist ruler {ruler:?}");
+        }
+    }
+
+    /// A full desk should still expose the sixteenth track's name with the overview and ruler open.
+    #[test]
+    fn the_tiled_demo_keeps_the_sixteenth_track_name_in_reach() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        rig.frames(4);
+        let grid = on_screen(&rig, "playlist.grid");
+        let name = on_screen(&rig, "playlist.track15.name");
+        assert!(grid.y_range().contains(name.center().y), "track name {name:?} outside the visible lanes {grid:?}");
+    }
+
+    /// The demo opens on a four-bar lead-in. Its first drum clip must still be selectable
+    /// alongside the browser, rack and mixer on a laptop.
+    #[test]
+    fn the_first_drum_clip_is_reachable_on_the_tiled_laptop_desk() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1280.0, 800.0), 1.5, |app| app);
+        rig.frames(3);
+        rig.click("playlist.tool.select");
+        let clip = on_screen(&rig, "playlist.clip.0");
+        assert!(clip.intersect(on_screen(&rig, "playlist.grid")).is_positive());
+        rig.click("playlist.clip.0");
+        assert!(rig.app().playlist.selected.contains(&0));
+    }
+
+    #[test]
+    fn fine_snap_subdivisions_work_through_the_playlist_picker_and_toolbar() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.mixer = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let draw = |rig: &mut Rig, tick: u32, track: usize| {
+            // Pan each requested tick into the first part of the lane, clear of the picker and scroll bar.
+            rig.h.state_mut().playlist.view = TimeView::new(at(tick.saturating_sub(192)), 1.0 / grid::tick(1.0).seconds());
+            rig.frames(3);
+            let view = &rig.app().playlist;
+            let grid = on_screen(rig, "playlist.grid");
+            let y = on_screen(rig, &format!("playlist.track{track}.name")).center().y;
+            let point = Pos2::new(grid.left() + (tick as f32 - ticks(view.view.start) as f32) * view.px_per_tick(), y);
+            assert!(grid.contains(point), "tick {tick} at {point:?} outside {grid:?}");
+            rig.click_at(point, json!({}));
+            rig.app().session.project.clips.last().map(|clip| (clip.track, clip.start))
+        };
+
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.10");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::HalfStep));
+        assert_eq!(draw(&mut rig, 400, 0), Some((0, 396)));
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.13");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::ThirdBeat));
+        assert_eq!(draw(&mut rig, 804, 0), Some((0, 800)));
+
+        // Use an empty lane. The previous 4/4 clip spans 1172, where a third of an eighth
+        // note now snaps to 1168 instead of the quarter-note beat's 1152.
+        rig.run("pattern.timeSignature", json!({"name": "6/8"}));
+        assert_eq!(draw(&mut rig, 1172, 1), Some((1, 1168)));
+
+        assert_eq!(rig.app().session.view.snap, Snap::Auto);
+        let mut seen = Vec::new();
+        for _ in 0..13 {
+            rig.click("snap");
+            let snap = rig.app().session.view.snap;
+            assert!(!seen.contains(&snap), "toolbar repeated {snap:?} before visiting every grid");
+            seen.push(snap);
+        }
+        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.last(), Some(&Snap::Auto));
+        assert!(seen.contains(&Snap::SixthStep) && seen.contains(&Snap::HalfStep) && seen.contains(&Snap::ThirdBeat));
+    }
+
+    /// Guards the snap picker staying in the window and clear of the docked editors' tabs when the
+    /// tiled playlist is narrow: the bar wraps under the title instead of crowding the tabs.
+    #[test]
+    fn playlist_snap_remains_accessible_after_narrowing_the_tiled_window() {
+        let mut rig = Rig::with(Session::default(), 0.1);
+        rig.key("F7");
+        rig.click("panel.playlist.tab");
+        rig.set_size(vec2(1024.0, 768.0));
+        rig.frames(3);
+        let (snap, window) = (on_screen(&rig, "playlist.snap"), Rect::from_min_size(Pos2::ZERO, rig.size()));
+        assert!(window.contains_rect(snap), "{snap:?} outside {window:?}");
+        let (grid, source) = (on_screen(&rig, "playlist.grid"), on_screen(&rig, "playlist.pattern0"));
+        assert!(grid.width() > source.width(), "the picker {source:?} crowded out the grid {grid:?}");
+        for tab in ["panel.playlist.tab", "panel.pianoRoll.tab"] {
+            assert!(!snap.intersect(on_screen(&rig, tab)).is_positive(), "the snap picker covers {tab}");
+        }
+    }
+
+    /// Guards the track menu's Mixer track list naming where the track's audio goes: the last
+    /// insert, then None again. (How a long submenu scrolls and shows its focused row is the
+    /// framework menu's.)
+    #[test]
+    fn keyboard_focus_scrolls_the_mixer_track_menu_before_assignment() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let last = rig.app().session.project.mixer.len() - 1;
+        let insert = |rig: &Rig| rig.app().session.project.tracks[0].insert;
+        assert_eq!(insert(&rig), None);
+        let name = on_screen(&rig, "playlist.track0.name").center();
+        rig.pick(name, "playlist.track0.menu", &format!("mixer.{last}"));
+        assert_eq!(insert(&rig), Some(last));
+        let name = on_screen(&rig, "playlist.track0.name").center();
+        rig.pick(name, "playlist.track0.menu", "mixer.none");
+        assert_eq!(insert(&rig), None);
+    }
+
+    #[test]
+    fn the_track_menu_stays_at_the_start_of_the_name_when_a_lock_appears() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let button = "playlist.track0.more";
+        let more = on_screen(&rig, button);
+        let name = on_screen(&rig, "playlist.track0.name");
+        let arm = on_screen(&rig, "playlist.track0.arm");
+        assert!(more.left() >= name.left() && more.left() - name.left() < more.width());
+        assert!(more.right() + more.width() < arm.left());
+        rig.run("playlist.track", json!({"track": 0, "locked": true}));
+        rig.frames(3);
+        assert_eq!(on_screen(&rig, button), more);
+        let armed = rig.app().session.view.arrange.armed;
+        rig.click_at(more.center(), json!({}));
+        assert!(rig.has("playlist.track0.menu.rename"));
+        assert_eq!(rig.app().session.view.arrange.armed, armed);
+    }
+
+    #[test]
+    fn locking_the_first_track_keeps_the_playlist_time_axis_in_place() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let origin = on_screen(&rig, "playlist.grid").left();
+        rig.run("playlist.track", json!({"track": 0, "locked": true}));
+        rig.frames(3);
+        assert!(rig.app().session.project.tracks[0].locked);
+        assert_eq!(on_screen(&rig, "playlist.grid").left(), origin);
+    }
+
+    /// A clip held by its body is on the track under the pointer while the drag still runs, keeps
+    /// following back and forth, is one undo step, and goes back on Escape.
+    #[test]
+    fn a_dragged_clip_follows_the_pointer_across_tracks() {
+        for tool in ["select", "draw"] {
+            let mut session = Session::default();
+            session.view.browser = false;
+            session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
+            let mut rig = Rig::with(session, 1.0 / 60.0);
+            let beat = rig.app().playlist.px_per_tick() * 96.0;
+            rig.click(&format!("playlist.tool.{tool}"));
+            let from = on_screen(&rig, &clip_key(0)).center();
+            let row = on_screen(&rig, "playlist.track1").center().y - on_screen(&rig, "playlist.track0").center().y;
+            let point = |(beats, tracks): (f32, f32)| json!({"x": from.x + beat * beats, "y": from.y + row * tracks});
+            let place = |rig: &Rig| clips(rig).iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
+            for escaped in [false, true] {
+                rig.send("ui.pointer_down", point((0.0, 0.0)));
+                for (to, expected) in [((1.0, 1.0), (1, 480)), ((2.0, 2.0), (2, 576)), ((1.0, 0.0), (0, 480)), ((1.0, 3.0), (3, 480))] {
+                    rig.send("ui.move", point(to));
+                    rig.frames(1);
+                    assert_eq!(place(&rig), [expected], "{tool}: live, while the button is down");
+                }
+                if escaped {
+                    rig.key("Escape");
+                    assert_eq!(place(&rig), [(0, 384)], "{tool}: Escape puts it back");
+                }
+                rig.send("ui.pointer_up", point((1.0, 3.0)));
+                rig.frames(2);
+                if !escaped {
+                    assert_eq!(place(&rig), [(3, 480)], "{tool}: let go where it was dropped");
+                    rig.run("edit.undo", json!({}));
+                }
+                assert_eq!(place(&rig), [(0, 384)], "{tool}: one undo step, none after Escape");
+            }
+        }
+    }
+
+    /// Escape brings a clip back to a locked track that held nothing like it since, and still finds the clip after
+    /// something else edited the project during the drag, whose edit stays.
+    #[test]
+    fn escape_puts_a_dragged_clip_back_on_a_locked_track_and_after_an_edit_from_elsewhere() {
+        type Edit = Option<(&'static str, Value)>;
+        let edits: [Edit; 3] = [None, Some(("mixer.set", json!({"insert": 1, "volume": 0.5}))), Some(("playlist.removeClip", json!({"clip": 0})))];
+        for edit in edits {
+            let mut session = Session::default();
+            session.view.browser = false;
+            session.execute("playlist.addClip", &json!({"start": 3072, "track": 4})).unwrap();
+            session.execute("playlist.addClip", &json!({"start": 384, "track": 0})).unwrap();
+            // Only the drag itself knows the way back to a locked track.
+            session.execute("playlist.track", &json!({"track": 0, "locked": edit.is_none()})).unwrap();
+            let mut rig = Rig::with(session, 1.0 / 60.0);
+            let from = on_screen(&rig, &clip_key(1)).center();
+            let row = on_screen(&rig, "playlist.track1").center().y - on_screen(&rig, "playlist.track0").center().y;
+            let beat = rig.app().playlist.px_per_tick() * 96.0;
+            let point = |beats: f32, tracks: f32| json!({"x": from.x + beat * beats, "y": from.y + row * tracks});
+            let place = |rig: &Rig| clips(rig).last().map(|c| (c.0, c.1));
+            rig.send("ui.pointer_down", point(0.0, 0.0));
+            rig.send("ui.move", point(1.0, 1.0));
+            rig.frames(1);
+            assert_eq!(place(&rig), Some((1, 480)));
+            if let Some((command, params)) = &edit {
+                rig.run(command, params.clone());
+                rig.send("ui.move", point(2.0, 2.0));
+                rig.frames(1);
+                assert_eq!(place(&rig), Some((2, 576)), "{edit:?}: the drag goes on");
+            }
+            rig.key("Escape");
+            rig.send("ui.pointer_up", point(2.0, 2.0));
+            rig.frames(2);
+            assert_eq!(place(&rig), Some((0, 384)), "{edit:?}: {}", rig.app().status);
+            let (count, volume) = (clips(&rig).len(), rig.app().session.project.mixer[1].volume);
+            match edit {
+                Some(("mixer.set", _)) => assert_eq!((count, volume), (2, 0.5)),
+                Some(_) => assert_eq!(count, 1),
+                None => assert_eq!(count, 2),
+            }
+        }
+    }
+
+    /// The clipboard keys inside the playlist's scope, and the selection that rides out a drag of
+    /// its own clip and an edit of something else but lets go when the clips change behind it.
     #[test]
     fn edges_resize_the_ruler_selects_time_and_the_clipboard_keys_work_on_clips() {
         let mut session = Session::default();
         session.view.browser = false;
         session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
-        // A control request, then the frames its pointer events take to play back.
-        let mut send = |method: &str, params: Value| {
-            let (reply, replies) = std::sync::mpsc::channel();
-            tx.send(ControlRequest::new(method, params, reply)).unwrap();
-            for _ in 0..24 {
-                for event in h.state_mut().take_synthetic_input() {
-                    h.event(event);
-                }
-                h.step();
-            }
-            let reply = replies.try_recv().unwrap();
-            assert_eq!(reply["ok"], true, "{method}: {reply}");
-            let app = h.state();
-            let rect = |id: &str| app.last_widgets.iter().rev().find(|(widget, _)| widget == id).map(|(_, rect)| *rect);
-            let clips: Vec<_> = app.session.project.clips.iter().map(|c| (c.track, c.start, c.len, c.offset)).collect();
-            (clips, app.session.view.arrange.time, app.playlist.selected.clone(), rect("playlist.clip0"), rect("playlist.ruler"))
-        };
-        let (.., clip, ruler) = send("ui.widgets", json!({}));
-        let (clip, ruler, beat) = (clip.unwrap(), ruler.unwrap(), View::default().px_per_tick * 96.0);
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let beat = rig.app().playlist.px_per_tick() * 96.0;
 
-        // The start moves a beat later and the offset with it: what the clip plays stays put.
-        let edge = clip.left_center() + vec2(2.0, 0.0);
-        let (clips, ..) = send("ui.drag", json!({"from": [edge.x, edge.y], "to": [edge.x + beat, edge.y]}));
-        assert_eq!(clips, [(0, 480, 288, 96)]);
-        // No earlier than the start of its source.
-        let (clips, ..) = send("ui.drag", json!({"from": [edge.x + beat, edge.y], "to": [edge.x - 3.0 * beat, edge.y]}));
-        assert_eq!(clips, [(0, 384, 384, 0)]);
-        // With Alt the edge leaves the grid.
-        let (clips, ..) = send("ui.drag", json!({"from": [edge.x, edge.y], "to": [edge.x + beat / 2.0, edge.y], "alt": true}));
-        assert!(clips[0].1 > 384 && clips[0].1 % 96 != 0 && clips[0].1 + clips[0].2 == 768 && clips[0].3 == clips[0].1 - 384, "{clips:?}");
-        send("engine.execute", json!({"command": "edit.undo"}));
-
-        let from = ruler.left_center() + vec2(beat, 0.0);
-        let (_, time, ..) = send("ui.drag", json!({"from": [from.x, from.y], "to": [from.x + 4.0 * beat, from.y], "shift": true}));
-        assert_eq!(time, Some((96, 480)));
-        let (_, time, ..) = send("ui.click", json!({"x": from.x, "y": from.y, "shift": true}));
-        assert_eq!(time, None, "Shift+click clears it");
-
-        // Over the playlist, copy and paste are the playlist's: the copy lands at the playhead and is selected.
-        send("ui.click", json!({"id": "playlist.tool.select"}));
-        send("ui.click", json!({"id": "playlist.clip0"}));
-        send("ui.key", json!({"key": "C", "ctrl": true}));
-        let (clips, _, selected, ..) = send("ui.key", json!({"key": "V", "ctrl": true}));
-        assert_eq!((clips, selected), (vec![(0, 384, 384, 0), (0, 0, 384, 0)], vec![1]));
-        let (clips, _, selected, ..) = send("ui.key", json!({"key": "B", "ctrl": true}));
-        assert_eq!((clips.len(), clips[2], selected), (3, (0, 384, 384, 0), vec![2]), "Ctrl+B duplicates to the right");
-        let (clips, ..) = send("ui.key", json!({"key": "X", "ctrl": true}));
-        assert_eq!(clips.len(), 2);
+        // Copy and paste are the playlist's: the copy lands at the playhead and is selected.
+        assert!(rig.has("playlist.tool.select"));
+        rig.click("playlist.tool.select");
+        on_screen(&rig, &clip_key(0));
+        rig.click(&clip_key(0));
+        press(&mut rig, "C", &["ctrl"]);
+        press(&mut rig, "V", &["ctrl"]);
+        assert_eq!((clips(&rig), rig.app().playlist.selected.clone()), (vec![(0, 384, 384, 0), (0, 0, 384, 0)], vec![1]));
+        press(&mut rig, "B", &["ctrl"]);
+        let after = clips(&rig);
+        assert_eq!((after.len(), after[2], rig.app().playlist.selected.clone()), (3, (0, 384, 384, 0), vec![2]), "Ctrl+B duplicates to the right");
+        press(&mut rig, "X", &["ctrl"]);
+        assert_eq!(clips(&rig).len(), 2, "Ctrl+X takes the selected clip away");
 
         // The selection names clips by their place: it rides out a drag of its own clip and an
         // edit of something else.
-        let (_, _, selected, clip, _) = send("ui.click", json!({"id": "playlist.clip0"}));
-        let at = clip.unwrap().center();
-        let (clips, _, dragged, ..) = send("ui.drag", json!({"from": [at.x, at.y], "to": [at.x + beat, at.y]}));
-        let (_, _, kept, ..) = send("engine.execute", json!({"command": "mixer.set", "params": {"insert": 1, "volume": 0.5}}));
-        assert_eq!((selected, dragged, kept, clips[0].1), (vec![0], vec![0], vec![0], 480));
-        // When the clips change behind the playlist (here one goes and another comes, which
-        // leaves as many as before) it lets go of them.
-        let app = h.state_mut();
-        app.exec("playlist.removeClip", json!({"clip": 0}));
-        app.exec("playlist.addClip", json!({"start": 1536}));
-        h.step();
-        assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
+        rig.click(&clip_key(0));
+        let selected = rig.app().playlist.selected.clone();
+        let middle = on_screen(&rig, &clip_key(0)).center();
+        rig.drag(middle, middle + vec2(beat, 0.0));
+        let (dragged, moved) = (rig.app().playlist.selected.clone(), clips(&rig)[0].1);
+        rig.run("mixer.set", json!({"insert": 1, "volume": 0.5}));
+        assert_eq!((selected, dragged, rig.app().playlist.selected.clone(), moved), (vec![0], vec![0], vec![0], 480));
+        // When the clips change behind the playlist (one goes and another comes, which leaves as
+        // many as before) it lets go of them.
+        rig.run("playlist.removeClip", json!({"clip": 0}));
+        rig.run("playlist.addClip", json!({"start": 1536}));
+        assert!(rig.app().session.project.clips.len() == 2 && rig.app().playlist.selected.is_empty());
     }
 
-    /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
+    /// The playlist alone on the desk, its tracks tall enough to run past the bottom of the grid.
+    fn tall_rig() -> Rig {
+        let mut session = Session::default();
+        session.view = loopcraft_engine::View { browser: false, channel_rack: false, mixer: false, playlist: true, ..loopcraft_engine::View::default() };
+        session.execute("playlist.trackHeight", &json!({"height": 280})).unwrap();
+        Rig::windows(session, 1.0 / 60.0, |app| app)
+    }
+
+    fn middle_button(pressed: bool, pos: Pos2, modifiers: Modifiers) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers }
+    }
+
+    /// Drags with the middle button from `from` by `by` in a few moves, `modifiers` held.
+    fn middle_drag_by(rig: &mut Rig, from: Pos2, by: egui::Vec2, modifiers: Modifiers) {
+        rig.h.event(egui::Event::PointerMoved(from));
+        rig.h.event_modifiers(middle_button(true, from, modifiers), modifiers);
+        rig.frames(2);
+        for step in 1..=4 {
+            rig.h.event_modifiers(egui::Event::PointerMoved(from + by * (step as f32 / 4.0)), modifiers);
+            rig.frames(1);
+        }
+        rig.h.event_modifiers(middle_button(false, from + by, modifiers), modifiers);
+        rig.frames(2);
+    }
+
+    /// Where the view stands: its start, how far down the tracks it is, and its zoom.
+    fn standing(rig: &Rig) -> (Tick, f64, f64) {
+        let list = &rig.app().playlist;
+        (list.view.start, list.track_scroll.y, list.view.points_per_second)
+    }
+
+    fn track_heights(rig: &Rig) -> Vec<f32> {
+        rig.app().session.project.tracks.iter().map(|track| track.height).collect()
+    }
+
+    #[test]
+    fn middle_button_drag_pans_and_zooms() {
+        let mut rig = tall_rig();
+        let from = rig.rect("playlist.grid").left_top() + vec2(300.0, 100.0);
+        let (start, down, _) = standing(&rig);
+        middle_drag_by(&mut rig, from, vec2(-80.0, -40.0), Modifiers::NONE);
+        assert!(standing(&rig).0 > start, "panned along the song");
+        assert!(standing(&rig).1 > down, "panned down the tracks");
+        // Up zooms in, down zooms out: Alt in time, Ctrl in the height of the track under the pointer.
+        let zoom = standing(&rig).2;
+        middle_drag_by(&mut rig, from, vec2(0.0, -40.0), Modifiers::ALT);
+        assert!(standing(&rig).2 > zoom);
+        let before = track_heights(&rig);
+        let start = standing(&rig).0;
+        middle_drag_by(&mut rig, from, vec2(0.0, 40.0), Modifiers::CTRL);
+        assert!(track_heights(&rig)[0] < before[0], "the track got shorter");
+        assert_eq!(standing(&rig).0, start, "Ctrl alone resizes and does not pan");
+    }
+
+    #[test]
+    fn a_middle_drag_keeps_the_track_and_the_grid_it_began_on() {
+        let mut rig = tall_rig();
+        let grid = rig.rect("playlist.grid");
+        // Near the bottom of the first track: it shrinks, and the track under the press stays the first.
+        // The tracks are low enough to be drawn at their own height, so the press lands on the first.
+        rig.run("playlist.trackHeight", json!({"height": 120}));
+        let before = track_heights(&rig);
+        middle_drag_by(&mut rig, grid.left_top() + vec2(300.0, before[0] - 10.0), vec2(0.0, 60.0), Modifiers::COMMAND);
+        let after = track_heights(&rig);
+        assert!(after[0] < before[0], "the track it began on got shorter");
+        assert_eq!(after[1..], before[1..], "no other track changed");
+        // A press above the grid starts nothing, even when the pointer comes down onto it.
+        let (start, down, _) = standing(&rig);
+        middle_drag_by(&mut rig, grid.left_top() + vec2(300.0, -20.0), vec2(-80.0, 80.0), Modifiers::NONE);
+        assert_eq!((standing(&rig).0, standing(&rig).1), (start, down), "a press outside the grid pans nothing");
+    }
+
+    #[test]
+    fn a_middle_drag_counts_each_movement_with_what_was_held_then() {
+        let mut rig = tall_rig();
+        let from = rig.rect("playlist.grid").left_top() + vec2(300.0, 100.0);
+        // Moving and pressing in one frame pans nothing. (The harness gives each queued event a frame
+        // of its own, so events that share one go straight into its input.)
+        rig.h.event(egui::Event::PointerMoved(from + vec2(60.0, 40.0)));
+        rig.frames(1);
+        let (start, down, _) = standing(&rig);
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(from), middle_button(true, from, Modifiers::NONE)]);
+        rig.frames(1);
+        assert_eq!((standing(&rig).0, standing(&rig).1), (start, down), "the move before the press is not part of the drag");
+        // Press, move and release arriving in one frame still pan by the move.
+        rig.h.event(middle_button(false, from, Modifiers::NONE));
+        rig.frames(2);
+        let start = standing(&rig).0;
+        let to = from - vec2(80.0, 0.0);
+        rig.h.input_mut().events.extend([middle_button(true, from, Modifiers::NONE), egui::Event::PointerMoved(to), middle_button(false, to, Modifiers::NONE)]);
+        rig.frames(2);
+        assert!(standing(&rig).0 > start, "a press, move and release in one frame still pans");
+        // A move that arrives just before Ctrl goes down, in the same frame, pans and resizes nothing.
+        let (before, down) = (track_heights(&rig), standing(&rig).1);
+        rig.h.event(middle_button(true, from, Modifiers::NONE));
+        rig.frames(2);
+        let to = from - vec2(0.0, 40.0);
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(to), egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+        rig.frames(2);
+        assert_eq!(track_heights(&rig), before, "no resize for movement made before Ctrl");
+        assert!(standing(&rig).1 > down, "that movement panned");
+        // From then on only what moves with Ctrl held resizes.
+        let to = to + vec2(0.0, 10.0);
+        rig.h.event_modifiers(egui::Event::PointerMoved(to), Modifiers::COMMAND);
+        rig.frames(1);
+        assert!(track_heights(&rig)[0] < before[0], "moving down with Ctrl held shortens the track");
+        rig.h.event_modifiers(middle_button(false, to, Modifiers::COMMAND), Modifiers::COMMAND);
+        rig.frames(2);
+    }
+
+    #[test]
+    fn a_middle_drag_pans_before_the_zoom_that_follows_it_in_one_frame() {
+        let run = |one_frame: bool| {
+            let mut rig = tall_rig();
+            let from = rig.rect("playlist.grid").left_top() + vec2(300.0, 100.0);
+            middle_drag_by(&mut rig, from, vec2(0.0, -100.0), Modifiers::ALT);
+            rig.h.event_modifiers(egui::Event::PointerMoved(from), Modifiers::NONE);
+            rig.h.event_modifiers(middle_button(true, from, Modifiers::NONE), Modifiers::NONE);
+            rig.frames(2);
+            let (panned, zoomed) = (from - vec2(60.0, 0.0), from - vec2(60.0, 40.0));
+            rig.h.input_mut().events.push(egui::Event::PointerMoved(panned));
+            if !one_frame {
+                rig.frames(1);
+            }
+            rig.h.input_mut().events.extend([egui::Event::ModifiersChanged(Modifiers::ALT), egui::Event::PointerMoved(zoomed)]);
+            rig.frames(1);
+            rig.h.event_modifiers(middle_button(false, zoomed, Modifiers::NONE), Modifiers::NONE);
+            rig.frames(2);
+            let (start, _, zoom) = standing(&rig);
+            (start, zoom)
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    /// A handle pinned to the top or bottom of a clip still starts its drag at the clip's actual
+    /// gain. Four points move one decibel, with the result rounded to a tenth after the drag.
+    #[test]
+    fn a_playlist_gain_drag_starts_at_the_actual_clip_gain() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 8000]] });
+        let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
+        session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 192})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.click("playlist.tool.select");
+        let gain = format!("{}.gain", clip_key(0));
+        // At the initial zoom this short clip is too narrow for three handles.
+        // Zoom in without changing the clip so the drag starts on the real gain control.
+        let narrow = on_screen(&rig, &clip_key(0)).width();
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 2.0 * ZOOM_AT_START / grid::tick(1.0).seconds());
+        rig.frames(3);
+        assert!(on_screen(&rig, &clip_key(0)).width() > narrow);
+        for (start, travel, expected) in [(6.0, 20.0, 1.0), (-36.0, -20.0, -31.0), (-44.7, 11.0, -47.5)] {
+            rig.run("playlist.clipProps", json!({"clip": 0, "gain": start}));
+            assert_eq!(rig.app().session.project.clips[0].audio.gain, start);
+            let handle = on_screen(&rig, &gain).center();
+            rig.drag(handle, handle + vec2(0.0, travel));
+            assert_eq!(rig.app().session.project.clips[0].audio.gain, expected, "from {start} dB with {travel} points of travel");
+        }
+    }
+
+    #[test]
+    fn releasing_a_clamped_stretch_at_its_start_leaves_no_edit() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 384, "len": 768}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "transpose": 24}));
+        let original = rig.app().session.project.clone();
+        let history = rig.app().session.history();
+        let edge = on_screen(&rig, &clip_key(0)).right_bottom() - vec2(2.0, 8.0);
+        let button = |pressed| egui::Event::PointerButton { pos: edge, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        rig.h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(true));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(edge - vec2(96.0, 0.0)));
+        rig.frames(2);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.len, clip.audio.stretch), (768, 0.25));
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(edge), button(false)]);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project, original);
+        assert_eq!(rig.app().session.history(), history);
+    }
+
+    #[test]
+    fn str_mode_command_and_left_edge_release_frame_clamp() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.set_size(vec2(1600.0, 900.0));
+        rig.frames(3);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 240, "len": 384}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": 48}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "fade_in": 48}));
+        // STR mode is set through the registered engine command and reported by inspect.
+        rig.run("playlist.stretchMode", json!({"open": true}));
+        assert_eq!(rig.app().session.inspect()["view"]["arrange"]["stretch_mode"], json!(true));
+        rig.click("playlist.stretch");
+        assert!(!rig.app().session.view.arrange.stretch_mode);
+        rig.click("playlist.stretch");
+        assert!(rig.app().session.view.arrange.stretch_mode);
+        let original = rig.app().session.project.clone();
+        // Bar snap (384) is larger than the 240 ticks of space available before the clip.
+        rig.run("playlist.snap", json!({"snap": "bar"}));
+        let edge = on_screen(&rig, &clip_key(0)).left_bottom() + vec2(2.0, -8.0);
+        let grid_left = rig.rect("playlist.grid").left();
+        let at_zero = Pos2::new(grid_left, edge.y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(edge, true));
+        rig.frames(2);
+        // Drag slightly right so the clip stays above tick 0 before release, then deliver the final move to tick 0 with release.
+        rig.h.event(egui::Event::PointerMoved(edge + vec2(10.0, 0.0)));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(edge + vec2(16.0, 0.0)));
+        rig.frames(2);
+        assert!(rig.app().playlist.dragged.as_ref().is_some_and(|d| d.stretch_from == Some(384)), "drag should start as left stretch");
+        assert!(rig.app().session.project.clips[0].start > 0, "clip must stay above tick 0 before the release-frame move");
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(at_zero), button(at_zero, false)]);
+        rig.frames(3);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset, clip.audio.fade_in), (0, 624, 624, 78, 78));
+        let stretched = rig.app().session.project.clone();
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, original);
+        rig.run("edit.redo", json!({}));
+        assert_eq!(rig.app().session.project, stretched);
+        // Dragging inward on a clip shorter than the Bar snap cell never lengthens it and keeps its right edge fixed.
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 672, "len": 96}));
+        // Zoom in enough so the 1-beat clip is wider than 3 * EDGE and exposes its left edge.
+        let before_drag = rig.app().session.project.clone();
+        let history = rig.app().session.history();
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 0.5 / grid::tick(1.0).seconds());
+        rig.frames(2);
+        let short = on_screen(&rig, &clip_key(1));
+        let left_edge = short.left_bottom() + vec2(2.0, -8.0);
+        let outward = Pos2::new(grid_left + 384.0 * 0.5, left_edge.y);
+        let inward = Pos2::new(short.right(), left_edge.y);
+        rig.h.event(egui::Event::PointerMoved(left_edge));
+        rig.h.event(button(left_edge, true));
+        rig.frames(2);
+        // Drag outward to tick 384 (length 384), then back inward to tick 768: restores length 96 with end fixed at 768.
+        rig.h.event(egui::Event::PointerMoved(left_edge - vec2(10.0, 0.0)));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(outward));
+        rig.frames(2);
+        assert_eq!((rig.app().session.project.clips[1].start, rig.app().session.project.clips[1].end()), (384, 768));
+        rig.h.event(egui::Event::PointerMoved(inward));
+        rig.frames(2);
+        rig.h.event(button(inward, false));
+        rig.frames(2);
+        let short_clip = &rig.app().session.project.clips[1];
+        assert_eq!((short_clip.start, short_clip.len, short_clip.end()), (672, 96, 768));
+        assert_eq!(rig.app().session.project, before_drag);
+        assert_eq!(rig.app().session.history(), history);
+    }
+
+    #[test]
+    fn shift_stretches_the_start_and_str_stretches_the_end_in_one_undo_each() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 384, "len": 384}));
+        let original = rig.app().session.project.clone();
+        let beat = rig.app().playlist.px_per_tick() * 96.0;
+        let start = on_screen(&rig, &clip_key(0)).left_bottom() + vec2(2.0, -8.0);
+        drag_with(&mut rig, start, vec2(-2.0 * beat, 0.0), &["shift"]);
+        let clip = &rig.app().session.project.clips[0];
+        assert!(clip.start < 384 && clip.audio.stretch > 1.0 && clip.end() == 768, "{clip:?}");
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, original);
+        rig.run("playlist.stretchMode", json!({"open": true}));
+        let end = on_screen(&rig, &clip_key(0)).right_bottom() - vec2(2.0, 8.0);
+        drag_with(&mut rig, end, vec2(2.0 * beat, 0.0), &[]);
+        let clip = &rig.app().session.project.clips[0];
+        assert!(clip.start == 384 && clip.audio.stretch > 1.0 && clip.end() > 768, "{clip:?}");
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, original);
+    }
+
+    #[test]
+    fn reopening_pitch_preserves_keep_length_and_resample_is_an_independent_toggle() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.set_size(vec2(1600.0, 900.0));
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 384, "len": 768}));
+        let menu = format!("{}.menu", clip_key(0));
+        rig.click(&menu);
+        rig.click("playlist.menu.pitch");
+        type_into(&mut rig, "transpose", 2.0);
+        rig.click("piano.dialog.keep_length");
+        rig.click("piano.dialog.go");
+        let pitched = rig.app().session.project.clone();
+        assert!(pitched.clips[0].audio.keep_length && pitched.clips[0].audio.transpose == 2.0);
+        rig.click(&menu);
+        rig.click("playlist.menu.pitch");
+        rig.click("piano.dialog.go");
+        assert!(rig.app().session.view.piano.dialog.is_none());
+        assert_eq!(rig.app().session.project, pitched);
+        rig.click(&menu);
+        rig.click("playlist.menu.resample");
+        let new = &rig.app().session.project.clips[0];
+        assert!(new.audio.resample && new.audio.keep_length && new.len == pitched.clips[0].len);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, pitched);
+    }
+
+    /// What the host decides for an audio clip: stretch and slip from the modifiers, the handles'
+    /// commands, crossfade, split, and the dialog its menu opens.
     #[test]
     fn an_audio_clip_is_stretched_slipped_faded_and_crossed_over_by_hand() {
         let mut session = Session::default();
@@ -1743,93 +2742,100 @@ mod tests {
         session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![tone] });
         let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
         session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 768})).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
-        // A control request and the frames its pointer events take; then the clips, and where a control is.
-        let mut send = |method: &str, params: Value, id: &str| {
-            let (reply, replies) = std::sync::mpsc::channel();
-            tx.send(ControlRequest::new(method, params, reply)).unwrap();
-            for _ in 0..24 {
-                // (A frame's events together: the two clicks of a double-click stay close.)
-                let events = h.state_mut().take_synthetic_input();
-                h.input_mut().events.extend(events);
-                h.step();
-            }
-            let reply = replies.try_recv().unwrap();
-            assert_eq!(reply["ok"], true, "{method}: {reply}");
-            let app = h.state();
-            let rect = app.last_widgets.iter().rev().find(|(widget, _)| widget == id).map(|(_, rect)| *rect);
-            (app.session.project.clips.clone(), rect.unwrap_or(Rect::NOTHING), app.session.view.piano.dialog.is_some())
-        };
-        let drag = |from: Pos2, by: egui::Vec2, keys: &str| {
-            let mut params = json!({"from": [from.x, from.y], "to": [from.x + by.x, from.y + by.y]});
-            for key in keys.split_whitespace() {
-                params[key] = json!(true);
-            }
-            params
-        };
-        let run = |command: &str, params: Value| json!({"command": command, "params": params});
-        let beat = View::default().px_per_tick * 96.0;
-        let (_, clip, _) = send("ui.widgets", json!({}), "playlist.clip0");
-
-        // Shift on the end stretches: the clip is two beats longer and plays what it played, slower.
-        // (Below the handles, which sit in the upper half of the clip.)
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let beat = rig.app().playlist.px_per_tick() * 96.0;
+        let audio = |rig: &Rig, i: usize| rig.app().session.project.clips[i].clone();
+        let clip = on_screen(&rig, &clip_key(0));
+        // Below the handles, which sit in the upper half of the clip.
         let (end, middle) = (clip.right_bottom() - vec2(2.0, 8.0), clip.center() + vec2(30.0, 8.0));
-        let (clips, ..) = send("ui.drag", drag(end, vec2(2.0 * beat, 0.0), "shift"), "");
-        assert_eq!((clips[0].start, clips[0].len, clips[0].offset, clips[0].audio.stretch), (384, 960, 0, 1.25));
-        // Without Shift the end uncovers more of the sample, as it did.
-        let (clips, ..) = send("ui.drag", drag(end + vec2(2.0 * beat, 0.0), vec2(-2.0 * beat, 0.0), ""), "");
-        assert_eq!((clips[0].len, clips[0].audio.stretch), (768, 1.25));
-        send("engine.execute", run("edit.undo", json!({})), "");
-        send("engine.execute", run("edit.undo", json!({})), "");
+
+        // Shift on the end stretches: longer, from where it began, playing what it played, slower;
+        // undo takes it back.
+        let before = audio(&rig, 0);
+        drag_with(&mut rig, end, vec2(2.0 * beat, 0.0), &["shift"]);
+        let stretched = audio(&rig, 0);
+        assert!(
+            stretched.start == before.start && stretched.len > before.len && stretched.offset == before.offset && stretched.audio.stretch > 1.0,
+            "{stretched:?}"
+        );
+        rig.run("edit.undo", json!({}));
+        assert_eq!((audio(&rig, 0).len, audio(&rig, 0).audio.stretch), (before.len, before.audio.stretch));
+
+        // At double speed, half the length needs a quarter-length copy.
+        rig.run("playlist.clipProps", json!({"clip": 0, "transpose": 12}));
+        drag_with(&mut rig, end, vec2(-4.0 * beat, 0.0), &["shift"]);
+        assert_eq!((audio(&rig, 0).len, audio(&rig, 0).audio.stretch), (384, 0.25));
+        rig.run("edit.undo", json!({}));
+        rig.run("edit.undo", json!({}));
 
         // Ctrl+Alt slides the sample under the clip: left to hear what comes later, and no further than there is.
-        let (clips, ..) = send("ui.drag", drag(middle, vec2(-2.0 * beat, 0.0), "ctrl alt"), "");
-        assert!((clips[0].start, clips[0].len) == (384, 768) && clips[0].offset.abs_diff(192) <= 1, "{:?}", clips[0]);
-        let (clips, ..) = send("ui.drag", drag(middle, vec2(-400.0, 0.0), "ctrl alt"), "");
-        assert_eq!(clips[0].offset, 2080 - 768, "the sample ends where the clip does");
-        let (clips, _, _) = send("ui.drag", drag(middle, vec2(400.0, 0.0), "ctrl alt"), "playlist.clip0.gain");
-        assert_eq!((clips[0].start, clips[0].offset), (384, 0));
+        drag_with(&mut rig, middle, vec2(-2.0 * beat, 0.0), &["ctrl", "alt"]);
+        let slipped = audio(&rig, 0);
+        assert!((slipped.start, slipped.len) == (384, 768) && slipped.offset.abs_diff(192) <= 1, "{slipped:?}");
+        drag_with(&mut rig, middle, vec2(-400.0, 0.0), &["ctrl", "alt"]);
+        assert_eq!(audio(&rig, 0).offset, 2080 - 768, "the sample ends where the clip does");
+        drag_with(&mut rig, middle, vec2(400.0, 0.0), &["ctrl", "alt"]);
+        assert_eq!((audio(&rig, 0).start, audio(&rig, 0).offset), (384, 0));
 
-        // The gain handle: down is quieter, a double-click is back at 0 dB.
-        let (_, gain, _) = send("ui.widgets", json!({}), "playlist.clip0.gain");
-        let (clips, lower, _) = send("ui.drag", drag(gain.center(), vec2(0.0, 20.0), ""), "playlist.clip0.gain");
-        assert!(clips[0].audio.gain == -5.0 && lower.center().y > gain.center().y, "{}", clips[0].audio.gain);
-        let at = lower.center();
-        let (clips, _, _) = send("ui.click", json!({"x": at.x, "y": at.y, "double": true}), "playlist.clip0.fadeIn");
-        assert_eq!(clips[0].audio.gain, 0.0);
+        // The gain handle: down is quieter, a double click is back at 0 dB. The handles are the Select tool's.
+        rig.click("playlist.tool.select");
+        let gain = format!("{}.gain", clip_key(0));
+        let handle = on_screen(&rig, &gain).center();
+        rig.drag(handle, handle + vec2(0.0, 20.0));
+        assert!(audio(&rig, 0).audio.gain < 0.0, "{}", audio(&rig, 0).audio.gain);
+        on_screen(&rig, &gain);
+        rig.double_click(&gain);
+        assert_eq!(audio(&rig, 0).audio.gain, 0.0);
 
-        // A fade handle sets the fade's length; with Alt, up and down bend it.
-        let (_, fade, _) = send("ui.widgets", json!({}), "playlist.clip0.fadeIn");
-        let (clips, fade, _) = send("ui.drag", drag(fade.center(), vec2(2.0 * beat, 0.0), ""), "playlist.clip0.fadeIn");
-        assert!(clips[0].audio.fade_in.abs_diff(192) <= 2 && clips[0].audio.curve_in == FadeCurve::Linear, "{:?}", clips[0].audio);
-        let length = clips[0].audio.fade_in;
-        for (dy, shape) in [(-12.0, FadeCurve::EqualPower), (12.0, FadeCurve::SCurve), (2.0, FadeCurve::Linear)] {
-            let (clips, ..) = send("ui.drag", drag(fade.center(), vec2(0.0, dy), "alt"), "");
-            assert_eq!((clips[0].audio.curve_in, clips[0].audio.fade_in), (shape, length), "Alt+drag by {dy}");
-        }
+        // A fade handle sets the fade's length; with Alt it bends the fade and keeps the length.
+        let fade = format!("{}.fadeIn", clip_key(0));
+        let handle = on_screen(&rig, &fade).center();
+        rig.drag(handle, handle + vec2(2.0 * beat, 0.0));
+        let length = audio(&rig, 0).audio.fade_in;
+        assert!(length > 0, "the fade in is longer");
+        let handle = on_screen(&rig, &fade).center();
+        drag_with(&mut rig, handle, vec2(0.0, -12.0), &["alt"]);
+        let bent = audio(&rig, 0).audio;
+        assert!(bent.curve_in != FadeCurve::Linear && bent.fade_in == length, "{bent:?}");
 
         // Ctrl+F crosses the selected clip over into the one that overlaps it; Ctrl+E cuts it at the playhead.
-        send("engine.execute", run("playlist.duplicateClip", json!({"clip": 0})), "");
-        send("engine.execute", run("playlist.setClip", json!({"clip": 1, "start": 960})), "");
-        send("ui.click", json!({"x": middle.x, "y": middle.y}), "");
-        let (clips, ..) = send("ui.key", json!({"key": "F", "ctrl": true}), "");
-        assert_eq!(
-            (clips[0].audio.fade_out, clips[0].audio.curve_out, clips[1].audio.fade_in, clips[1].audio.curve_in),
-            (192, FadeCurve::EqualPower, 192, FadeCurve::EqualPower)
-        );
-        send("engine.execute", run("transport.seek", json!({"tick": 600})), "");
-        let (clips, ..) = send("ui.key", json!({"key": "E", "ctrl": true}), "");
-        assert_eq!((clips.len(), clips[0].len, clips[2].start, clips[2].offset), (3, 216, 600, 216));
+        rig.run("playlist.duplicateClip", json!({"clip": 0}));
+        rig.run("playlist.setClip", json!({"clip": 1, "start": 960}));
+        rig.click(&clip_key(0));
+        press(&mut rig, "F", &["ctrl"]);
+        let (a, b) = (audio(&rig, 0).audio, audio(&rig, 1).audio);
+        assert_eq!((a.fade_out, a.curve_out, b.fade_in, b.curve_in), (192, FadeCurve::EqualPower, 192, FadeCurve::EqualPower));
+        let playhead = 600;
+        rig.run("transport.seek", json!({"tick": playhead}));
+        press(&mut rig, "E", &["ctrl"]);
+        // The clip ends at the playhead, and the cut-off part begins there, playing on from where
+        // the first part stops.
+        let cut = clips(&rig);
+        assert!(cut.len() == 3 && cut[0].1 + cut[0].2 == playhead && cut[2].1 == playhead && cut[2].3 == cut[0].3 + cut[0].2, "{cut:?}");
 
-        // The menu's tools that take numbers open the dialog on what the clip has; Apply runs them.
-        let (_, menu, _) = send("ui.widgets", json!({}), "playlist.clip1.menu");
-        send("ui.click", json!({"x": menu.center().x, "y": menu.center().y}), "");
-        let (_, _, open) = send("ui.click", json!({"id": "playlist.menu.pitch"}), "");
-        assert!(open, "the pitch and stretch dialog");
-        send("ui.click", json!({"id": "piano.dialog.transpose.more"}), "");
-        send("ui.click", json!({"id": "piano.dialog.stretch.more"}), "");
-        let (clips, _, open) = send("ui.click", json!({"id": "piano.dialog.go"}), "");
-        assert!(!open && clips[1].audio.transpose == 1.0 && (clips[1].audio.stretch - 1.05).abs() < 1e-6 && clips[1].len == 806, "{:?}", clips[1]);
+        // The menu's Pitch opens the dialog on what the clip has; Apply runs it.
+        let menu = format!("{}.menu", clip_key(1));
+        on_screen(&rig, &menu);
+        rig.click(&menu);
+        on_screen(&rig, "playlist.menu.pitch");
+        rig.click("playlist.menu.pitch");
+        assert!(rig.app().session.view.piano.dialog.is_some(), "the pitch and stretch dialog");
+        let unpitched = audio(&rig, 1);
+        type_into(&mut rig, "transpose", 1.0);
+        type_into(&mut rig, "stretch", 1.05);
+        assert!(rig.has("piano.dialog.go"), "no 'piano.dialog.go' in the dialog: {:?}", rig.keys("piano.dialog"));
+        rig.click("piano.dialog.go");
+        // A stretch above 1 plays the clip slower, so it lasts longer.
+        let pitched = audio(&rig, 1);
+        assert!(
+            rig.app().session.view.piano.dialog.is_none()
+                && pitched.audio.transpose == 1.0
+                && (pitched.audio.stretch - 1.05).abs() < 1e-6
+                && pitched.len > unpitched.len,
+            "{pitched:?}"
+        );
     }
 }
+
+#[cfg(test)]
+mod gesture_tests;
