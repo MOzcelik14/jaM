@@ -6,7 +6,7 @@
 //! touches the project or the renderer.
 
 #[cfg(not(target_os = "freebsd"))]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -19,7 +19,7 @@ use midir::{Ignore, MidiInput, MidiInputConnection};
 
 struct MidiInbox {
     /// Woken when something arrives: the window may be idle.
-    ctx: egui::Context,
+    wake: craft::host::Wake,
     tx: Sender<(Arc<str>, MidiEvent)>,
     rx: Receiver<(Arc<str>, MidiEvent)>,
 }
@@ -28,7 +28,7 @@ struct MidiInbox {
 pub struct MidirIn {
     inbox: MidiInbox,
     /// The open ports; dropping a connection closes it.
-    open: Vec<MidiInputConnection<()>>,
+    open: BTreeMap<String, MidiInputConnection<()>>,
 }
 
 /// A fresh client: midir gives one away with every connection it makes.
@@ -41,14 +41,14 @@ fn client() -> Result<MidiInput, String> {
 }
 
 impl MidiInbox {
-    fn new(ctx: egui::Context) -> Self {
+    fn new(wake: craft::host::Wake) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { ctx, tx, rx }
+        Self { wake, tx, rx }
     }
 
     /// Build the callback registered with midir. Each port owns its wake throttle and name.
     fn port_callback(&self, port_name: Arc<str>) -> impl FnMut(u64, &[u8], &mut ()) + Send + 'static + use<> {
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let (tx, wake_up) = (self.tx.clone(), self.wake.clone());
         let mut clocks = 0;
         move |micros: u64, message: &[u8], (): &mut ()| {
             let Some(event) = MidiEvent::parse_at(message, micros) else { return };
@@ -63,7 +63,7 @@ impl MidiInbox {
             };
             // The receiver is gone once the app is closing: nothing left to do with it.
             if tx.send((port_name.clone(), event)).is_ok() && wake {
-                ctx.request_repaint();
+                wake_up.wake();
             }
         }
     }
@@ -75,8 +75,8 @@ impl MidiInbox {
 
 #[cfg(not(target_os = "freebsd"))]
 impl MidirIn {
-    pub fn new(ctx: egui::Context) -> Self {
-        MidirIn { inbox: MidiInbox::new(ctx), open: Vec::new() }
+    pub fn new(wake: craft::host::Wake) -> Self {
+        MidirIn { inbox: MidiInbox::new(wake), open: BTreeMap::new() }
     }
 }
 
@@ -87,23 +87,51 @@ impl MidiInputHost for MidirIn {
     }
 
     fn open(&mut self, ports: &BTreeSet<String>) -> Result<(), String> {
-        self.open.clear();
-        let mut failed = Vec::new();
-        for name in ports {
-            let client = client()?;
-            let Some(port) = client.ports().into_iter().find(|port| client.port_name(port).is_ok_and(|n| n == *name)) else { continue };
-            let heard = self.inbox.port_callback(Arc::from(name.as_str()));
-            match client.connect(&port, "jam-in", heard, ()) {
-                Ok(connection) => self.open.push(connection),
-                Err(e) => failed.push(format!("{name}: {e}")),
+        if ports.is_empty() {
+            self.open.clear();
+            return Ok(());
+        }
+        let scanner = client().inspect_err(|_| self.open.retain(|name, _| ports.contains(name)))?;
+        let mut wanted = BTreeMap::new();
+        for port in scanner.ports() {
+            if let Ok(name) = scanner.port_name(&port)
+                && ports.contains(&name)
+            {
+                wanted.entry(name).or_insert(port);
             }
         }
-        if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+        reconcile(&mut self.open, wanted, |name, port| {
+            let heard = self.inbox.port_callback(Arc::from(name));
+            client()?.connect(&port, "jam-in", heard, ()).map_err(|e| e.to_string())
+        })
+    }
+
+    fn enable(&mut self, name: &str, wanted: &BTreeSet<String>) -> Result<(), String> {
+        let result = self.open(wanted);
+        if self.open.contains_key(name) { Ok(()) } else { result.and(Err(format!("{name}: disconnected"))) }
     }
 
     fn poll(&mut self) -> Vec<(Arc<str>, MidiEvent)> {
         self.inbox.poll()
     }
+}
+
+/// Keep live callbacks registered while opening other enabled ports.
+#[cfg(not(target_os = "freebsd"))]
+fn reconcile<P, C>(open: &mut BTreeMap<String, C>, wanted: BTreeMap<String, P>, mut connect: impl FnMut(&str, P) -> Result<C, String>) -> Result<(), String> {
+    open.retain(|name, _| wanted.contains_key(name));
+    let mut failed = Vec::new();
+    for (name, port) in wanted {
+        if let std::collections::btree_map::Entry::Vacant(slot) = open.entry(name) {
+            match connect(slot.key(), port) {
+                Ok(connection) => {
+                    slot.insert(connection);
+                }
+                Err(e) => failed.push(format!("{}: {e}", slot.key())),
+            }
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
 #[cfg(test)]
@@ -112,9 +140,33 @@ mod tests {
     use jam_project::PITCH_BEND;
     use jam_ui_egui::midi::{MidiControl, MidiNote};
 
+    #[cfg(not(target_os = "freebsd"))]
+    #[test]
+    fn held_notes_survive_enabling_and_reconnecting_another_input() {
+        let mut inbox = MidiInbox::new(craft::host::Wake::none());
+        let mut open = BTreeMap::new();
+        let mut connects = Vec::new();
+        let mut connect = |name: &str, ()| {
+            connects.push(name.to_owned());
+            Ok(inbox.port_callback(Arc::from(name)))
+        };
+        let keys = BTreeMap::from([("Keys".to_owned(), ())]);
+        let both = BTreeMap::from([("Keys".to_owned(), ()), ("Pads".to_owned(), ())]);
+        reconcile(&mut open, keys.clone(), &mut connect).unwrap();
+        for key in [60, 64] {
+            open.get_mut("Keys").unwrap()(0, &[0x90, key, 100], &mut ());
+            reconcile(&mut open, both.clone(), &mut connect).unwrap();
+            open.get_mut("Keys").unwrap()(10, &[0x80, key, 0], &mut ());
+            reconcile(&mut open, keys.clone(), &mut connect).unwrap();
+        }
+        assert_eq!(connects, ["Keys", "Pads", "Pads"]);
+        let notes = [60, 64].into_iter().flat_map(|key| [100, 0].map(|vel| (Arc::from("Keys"), MidiEvent::Note(MidiNote { channel: 0, key, vel }))));
+        assert!(inbox.poll().into_iter().eq(notes));
+    }
+
     #[test]
     fn native_port_callback_delivers_channel_voice_events() {
-        let mut input = MidiInbox::new(egui::Context::default());
+        let mut input = MidiInbox::new(craft::host::Wake::none());
         let keyboard: Arc<str> = Arc::from("Keyboard");
         let pads: Arc<str> = Arc::from("Pads");
         let mut keys_in = input.port_callback(keyboard.clone());

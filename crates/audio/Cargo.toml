@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 jam-dsp = { workspace = true }
 jam-project = { workspace = true }
+serde = { workspace = true }

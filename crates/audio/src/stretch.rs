@@ -25,17 +25,19 @@
 use std::sync::Arc;
 
 use jam_dsp::{AudioBuffer, MAX_RATIO, Quality};
-use jam_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
+use jam_project::{AudioProps, CLIP_STRETCH, Channel, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
-use crate::{SampleBank, key_ratio, sane_tempo, span_time};
+use crate::{SampleBank, clock_pieces, key_ratio, sane_tempo};
 
-/// The ticks between two readings of the tempo along a clip, and the most a clip is read at.
+/// The ticks between two readings of the tempo along a clip, the most a clip is read at, and the
+/// most entries its timing holds with the points and steps of the curve.
 const KNOT: Tick = 12;
 const MAX_KNOTS: Tick = 1 << 16;
+const MAX_ENTRIES: usize = 4 * MAX_KNOTS as usize;
 
 /// An audio clip under a tempo curve: which one (and the pitch it keeps its length at), the frames
 /// of the sample it plays from and to, the frames a tick of it holds, and the seconds of the song
-/// from its start to every [`KNOT`] and to its end.
+/// from its start to every [`KNOT`], every point and step of the tempo curve, and its end.
 #[derive(Clone, PartialEq)]
 struct Bend {
     clip: (u32, Tick, Tick, Tick),
@@ -43,28 +45,23 @@ struct Bend {
     from: f64,
     to: f64,
     per_tick: f64,
-    secs: Vec<f64>,
+    /// (tick of the clip, seconds of the song to it), both rising.
+    secs: Vec<(f64, f64)>,
 }
 
 impl Bend {
-    /// The tick of the clip at knot `i`.
-    fn tick(&self, i: usize) -> f64 {
-        f64::from(self.clip.2.min((i as Tick).saturating_mul(KNOT)))
-    }
-
     /// The seconds of the song from the clip's start to `tick` of it.
     fn secs_at(&self, tick: f64) -> f64 {
-        let i = ((tick.max(0.0) / f64::from(KNOT)) as usize).min(self.secs.len().saturating_sub(2));
-        let (Some(a), Some(b)) = (self.secs.get(i), self.secs.get(i + 1)) else { return 0.0 };
-        let within = (self.tick(i + 1) - self.tick(i)).max(1.0);
-        a + (b - a) * ((tick - self.tick(i)) / within).clamp(0.0, 1.0)
+        let i = self.secs.partition_point(|(at, _)| *at <= tick).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(&(t0, a)), Some(&(t1, b))) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        a + (b - a) * if t1 > t0 { ((tick - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 }
     }
 
     /// The tick of the clip that plays `secs` after its start.
     fn tick_at(&self, secs: f64) -> f64 {
-        let i = self.secs.partition_point(|at| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
-        let (Some(a), Some(b)) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
-        self.tick(i - 1) + (self.tick(i) - self.tick(i - 1)) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
+        let i = self.secs.partition_point(|(_, at)| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(&(t0, a)), Some(&(t1, b))) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        t0 + (t1 - t0) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
     }
 }
 
@@ -109,12 +106,13 @@ fn stretching(p: &Plugin) -> Option<(f64, f64, Quality)> {
 /// How a clip with a stretch of its own plays the plugin's sample at `tempo`: what the sampler
 /// makes of it, as many times as long again and at the clip's pitch. `None` for a clip without one.
 fn own(p: &Plugin, audio: &AudioProps, tempo: f32) -> Option<Recipe> {
-    if p.kind != PluginKind::Sampler || !audio.stretched() || audio.resample {
+    if p.kind != PluginKind::Sampler || !audio.stretched() || audio.resampled() {
         return None;
     }
     let (time, pitch) = factors(p, tempo).map_or((1.0, 1.0), |whole| (whole.time, whole.pitch));
     let stretch = f64::from(audio.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1));
-    Some(Recipe { time: time * stretch, pitch: pitch * audio.pitch(), quality: quality(p), bend: None })
+    let clip_pitch = if audio.resample { audio.pitch() / stretch } else { audio.pitch() };
+    Some(Recipe { time: time * stretch, pitch: pitch * clip_pitch, quality: quality(p), bend: None })
 }
 
 /// How the plugin's sample is to play at `tempo`; `None` when it plays as it is.
@@ -124,28 +122,48 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
     (time != 1.0 || pitch != 1.0).then_some(Recipe { time, pitch, quality, bend: None })
 }
 
+/// Parts of a marker-cut placement share its tempo-warped copy while it covers their source range.
+fn warp_window(clip: &Clip) -> (Tick, Tick, Tick) {
+    if let Some(part) = clip.audio.marker_slice
+        && let Some((before, after)) = part.shared_warp_trims(clip.offset)
+    {
+        return (clip.start.saturating_sub(before), clip.len.saturating_add(before).saturating_add(after), part.original_offset);
+    }
+    (clip.start, clip.len, clip.offset)
+}
+
 /// How `clip` of a channel playing `p` is to play its sample; `None` where the tempo is the stored
 /// one from end to end, or the sampler does not follow it.
 fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &AudioBuffer) -> Option<Recipe> {
     let (own, pitch, quality) = stretching(p).filter(|(own, ..)| *own > 0.0)?;
-    let knots = clip.len.div_ceil(KNOT);
+    let (start, len, offset) = warp_window(clip);
+    let knots = len.div_ceil(KNOT);
     if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || !follows(&clip.audio) || knots > MAX_KNOTS {
         return None;
     }
     let kept = kept(&clip.audio);
-    let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
-    let (mut secs, mut moved) = (Vec::with_capacity(knots as usize + 1), false);
-    secs.push(0.0);
-    for knot in 0..knots {
-        let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
-        let time = span_time(project, start + a, start + b);
-        moved |= (time * stored / (b - a) - 1.0).abs() > 1e-9;
-        secs.push(secs.last().copied().unwrap_or(0.0) + time * 60.0 / f64::from(PPQ));
-    }
     let ((lo, hi), _) = sampler::regions(p);
     let (frames, per_tick) = (source.frames() as f64, f64::from(source.sample_rate) * 60.0 / (own * f64::from(PPQ)));
-    let (from, to) = (f64::from(lo) * frames + f64::from(clip.offset) * per_tick, f64::from(hi) * frames);
-    let bend = Bend { clip: (channel, clip.start, clip.len, clip.offset), kept, from, to, per_tick, secs };
+    let (from, to) = (f64::from(lo) * frames + f64::from(offset) * per_tick, f64::from(hi) * frames);
+    // Only the ticks the sample's region reaches are timed, as [`Recipe::make`] plays them.
+    let audible = f64::from(len).min((to - from) / per_tick);
+    let (window, start, stored) = ((channel, start, len, offset), f64::from(start), f64::from(sane_tempo(project.tempo)));
+    let (mut secs, mut moved) = (vec![(0.0, 0.0)], false);
+    for knot in (0..knots).take_while(|knot| f64::from(knot * KNOT) < audible) {
+        let (a, b) = (f64::from(knot * KNOT), f64::from(len.min((knot + 1) * KNOT)));
+        // A jump of the tempo inside the knot gets an entry of its own: time is a straight line only between them.
+        for (end, time) in clock_pieces(project, start + a, start + b) {
+            // shortcut: a curve too dense to time within the budget keeps the stored tempo's copy.
+            if secs.len() > MAX_ENTRIES {
+                return None;
+            }
+            let (tick, at) = secs.last().copied().unwrap_or_default();
+            // Each piece against the stored tempo: jumps that cancel out over a knot still move what lies between.
+            moved |= (time * stored * f64::from(PPQ) / 60.0 / (end - start - tick) - 1.0).abs() > 1e-9;
+            secs.push((end - start, at + time));
+        }
+    }
+    let bend = Bend { clip: window, kept, from, to, per_tick, secs };
     moved.then_some(Recipe { time: 1.0, pitch: pitch * kept, quality, bend: Some(bend) })
 }
 
@@ -176,6 +194,39 @@ fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item 
     whole.chain(clips)
 }
 
+/// How an audio clip runs through the frames of its sample ([`Stretched::reading`]).
+pub struct Reading {
+    /// Loop crossfade in original sample frames, before clamping to half the loop.
+    pub loop_crossfade: f64,
+    seek: f64,
+    play: f64,
+    bend: Option<Bend>,
+    into: f64,
+}
+
+impl Reading {
+    /// Source frames sought per tick of trim.
+    pub fn seek_per_tick(&self, seconds: f64) -> f64 {
+        self.bend.as_ref().map_or(self.seek * seconds, |bend| bend.per_tick)
+    }
+
+    /// Seconds from the initial seek to a cue this many source frames ahead.
+    pub fn seconds_at(&self, frames: f64) -> Option<f64> {
+        match &self.bend {
+            None => Some(frames / self.play),
+            Some(bend) => {
+                let tick = self.into + frames / bend.per_tick;
+                (tick < f64::from(bend.clip.2)).then(|| (bend.secs_at(tick) - bend.secs_at(self.into)) / self.play)
+            }
+        }
+    }
+
+    /// Source frames traversed in song seconds since the initial seek.
+    pub fn frames_after(&self, seconds: f64) -> f64 {
+        self.bend.as_ref().map_or(seconds * self.play, |bend| (bend.tick_at(bend.secs_at(self.into) + seconds * self.play) - self.into) * bend.per_tick)
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
     source: Arc<AudioBuffer>,
@@ -196,6 +247,29 @@ impl Entry {
 pub struct Stretched(Vec<Entry>);
 
 impl Stretched {
+    /// How the renderer reads `source`, the sample of `ch`, for `clip`, an audio clip of that channel.
+    pub fn reading(project: &Project, clip: &Clip, ch: &Channel, source: &AudioBuffer) -> Reading {
+        let p = &ch.plugin;
+        let shift = if p.get(sampler::STRETCH) < 0.5 { p.get(sampler::PITCH) } else { 0.0 };
+        let voice = f64::from(key_ratio(ch.pitch + p.get(sampler::TUNE) / 100.0 + shift));
+        if let Some(bend) = bent(project, clip, ch.id, p, source).and_then(|recipe| recipe.bend) {
+            let into = f64::from(clip.offset.saturating_sub(bend.clip.3));
+            let pitch = if clip.audio.stretched() { 1.0 } else { clip.audio.pitch() };
+            return Reading { loop_crossfade: 0.0, seek: 0.0, play: voice * pitch, bend: Some(bend), into };
+        }
+        let tempo = sane_tempo(project.tempo);
+        let recipe = own(p, &clip.audio, tempo).or_else(|| factors(p, tempo));
+        // A copy is read `pitch` times as fast, and is as long as its stretch and pitch make it, within what the DSP makes.
+        let (pitch, long) = recipe.map_or((1.0, 1.0), |r| (r.pitch, (r.time * r.pitch).clamp(1.0 / MAX_RATIO, MAX_RATIO)));
+        // Direct resampling and pitch-only changes scale both the seek and the voice's speed.
+        let speed = if clip.audio.resampled() || !clip.audio.stretched() { clip.audio.speed() } else { 1.0 };
+        let seek = f64::from(source.sample_rate) * pitch / long * speed;
+        let copy_rate = (f64::from(source.sample_rate) * pitch).round();
+        let loop_crossfade = f64::from(p.get(sampler::CROSSFADE)) / 1000.0 * copy_rate / long;
+        // The voice's own pitch speeds the reading up from the seek: the sampler's shift where its stretch is off, its tune, the channel's.
+        Reading { loop_crossfade, seek, play: seek * voice, bend: None, into: 0.0 }
+    }
+
     /// Whether these are exactly the copies `project` plays: nothing to make and nothing to drop.
     pub fn fits(&self, project: &Project, bank: &SampleBank) -> bool {
         let wanted: Vec<_> = wanted(project, bank).collect();
@@ -229,6 +303,12 @@ impl Stretched {
         self.nearest(own(plugin, audio, tempo)?, bank.get(&plugin.sample)?)
     }
 
+    /// The entries of every clip's timing along its tempo curve.
+    #[cfg(test)]
+    pub(crate) fn timing_entries(&self) -> usize {
+        self.0.iter().filter_map(|e| e.recipe.bend.as_ref()).map(|bend| bend.secs.len()).sum()
+    }
+
     fn nearest(&self, wanted: Recipe, source: &Arc<AudioBuffer>) -> Option<&Arc<AudioBuffer>> {
         let other = |e: &Entry| f64::from(u8::from(e.recipe.quality != wanted.quality));
         let off = |e: &Entry| (e.recipe.time - wanted.time).abs() + (e.recipe.pitch - wanted.pitch).abs() + other(e);
@@ -244,8 +324,9 @@ impl Stretched {
         if !follows(&clip.audio) {
             return None;
         }
+        let (start, len, offset) = warp_window(clip);
         let bends = self.0.iter().filter_map(|e| Some((&e.audio, e.recipe.bend.as_ref()?)));
-        let (audio, bend) = bends.into_iter().find(|(_, bend)| bend.clip == (channel, clip.start, clip.len, clip.offset) && bend.kept == kept(&clip.audio))?;
-        Some((audio, bend.secs_at(tick)))
+        let (audio, bend) = bends.into_iter().find(|(_, bend)| bend.clip == (channel, start, len, offset) && bend.kept == kept(&clip.audio))?;
+        Some((audio, bend.secs_at(tick + f64::from(clip.offset.saturating_sub(offset)))))
     }
 }

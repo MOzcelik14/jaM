@@ -75,11 +75,15 @@ fn the_arpeggiator_walks_the_chord_in_its_direction_at_its_rate() {
 }
 
 #[test]
+fn a_key_let_go_leaves_the_arpeggio() {
+    let chord = [Tone { held: f64::from(STEP), ..Tone::of(60) }, Tone::of(64)];
+    let played = expanded_tones(&[channel(&[("arp", 1.0)])], &note(60, 4.0 * f64::from(STEP)), &chord);
+    assert_eq!(played.iter().map(|e| e.key).collect::<Vec<_>>(), [60, 64, 64, 64], "the held key goes on alone");
+}
+
+#[test]
 fn each_arpeggiated_tone_keeps_its_own_notes_filter_through_octaves_and_echoes() {
-    let chord = [
-        Tone { key: 60, cutoff: -0.5, resonance: 0.25, release: 0.0, porta: false },
-        Tone { key: 64, cutoff: 0.5, resonance: -0.25, release: 0.0, porta: true },
-    ];
+    let chord = [Tone { cutoff: -0.5, resonance: 0.25, ..Tone::of(60) }, Tone { cutoff: 0.5, resonance: -0.25, porta: true, ..Tone::of(64) }];
     let set = [("arp", 1.0), ("arp_range", 2.0), ("echoes", 1.0)];
     let bar = Played { cutoff: -0.5, resonance: 0.25, ..note(60, 4.0 * f64::from(STEP)) };
     let played: Vec<(u8, f32, f32, bool)> = expanded_tones(&[channel(&set)], &bar, &chord).iter().map(|e| (e.key, e.cutoff, e.resonance, e.porta)).collect();
@@ -157,6 +161,165 @@ fn a_layer_forwards_the_note_to_its_children_once() {
     let chain: Vec<Channel> =
         (1..=40).map(|id| Channel { id, settings: ChannelSettings { layer: vec![id + 1], ..Default::default() }, ..Channel::default() }).collect();
     assert_eq!(play(&chain, 60).len(), 8);
+}
+
+#[test]
+fn a_layer_that_cannot_play_the_note_keeps_no_room_from_the_others() {
+    // Eight layers out of the chord's range, each with as many echoes as there are: their first
+    // strikes alone would take more than a note's events.
+    let mut channels: Vec<Channel> = (1..=10).map(|id| Channel { id, ..channel(if id > 2 { &[("echoes", 16.0), ("key_low", 72.0)] } else { &[] }) }).collect();
+    channels[0].settings.layer = (2..=10).collect();
+    let notes = [at(0, 1, 60), at(0, 1, 64)];
+    let (mut chord, mut out, mut played) = (Vec::with_capacity(16), Vec::with_capacity(MAX_EVENTS), Vec::new());
+    for n in &notes {
+        out.clear();
+        channel::written(
+            &channels,
+            0,
+            (notes.iter(), n),
+            0.0,
+            &mut chord,
+            |m| Tone::of(m.key),
+            |index, instrument, chord, len, room| {
+                channel::own_within(instrument, index, &note(n.key, f64::from(n.len)), chord, len, &mut out, room);
+            },
+        );
+        played.extend(out.iter().map(|e| (e.channel, e.key)));
+    }
+    assert_eq!(played, [(0, 60), (1, 60), (0, 64), (1, 64)], "written");
+    let live = expanded(&channels, &note(60, 24.0), &[]).iter().map(|e| (e.channel, e.key)).collect::<Vec<_>>();
+    assert_eq!(live, [(0, 60), (1, 60)], "live");
+}
+
+#[test]
+fn a_key_written_many_times_over_leaves_room_in_the_chord_for_the_others() {
+    // Sixteen copies of one key and another key, struck together: two keys, both arpeggiated.
+    let channels = [channel(&[("arp", 1.0)])];
+    let mut notes = vec![at(0, 1, 60); 16];
+    notes.push(at(0, 1, 64));
+    let mut chord = Vec::with_capacity(16);
+    let mut keys = Vec::new();
+    channel::written(
+        &channels,
+        0,
+        (notes.iter(), &notes[0]),
+        0.0,
+        &mut chord,
+        |m| Tone::of(m.key),
+        |_, _, chord, _, _| {
+            keys = chord.iter().map(|t| t.key).collect();
+        },
+    );
+    assert_eq!(keys, [60, 64]);
+    assert!(chord.capacity() == 16, "nothing is allocated");
+}
+
+#[test]
+fn a_key_written_again_in_a_full_chord_keeps_the_longer_hold() {
+    // Sixteen keys a step long, and the first of them again, held eight times as long: the
+    // arpeggio lasts as long as that longer one.
+    let channels = [channel(&[("arp", 1.0)])];
+    let mut notes: Vec<Note> = (60..76).map(|key| at(0, 1, key)).collect();
+    notes.push(at(0, 8, 60));
+    let mut chord = Vec::with_capacity(16);
+    let mut held = Vec::new();
+    channel::written(
+        &channels,
+        0,
+        (notes.iter(), &notes[0]),
+        0.0,
+        &mut chord,
+        |m| Tone::of(m.key),
+        |_, _, chord, _, _| {
+            held = chord.iter().map(|t| (t.key, t.held)).collect();
+        },
+    );
+    assert_eq!(held.len(), 16);
+    assert!(held.iter().any(|&(key, h)| key == 60 && h >= f64::from(8 * STEP) - 1.0), "{held:?}");
+}
+
+#[test]
+fn echoes_pitched_past_the_last_key_keep_no_room_from_the_other_layers() {
+    // Eight layers after the first with as many echoes as there are, each an octave pair higher:
+    // of the 17 a strike could be, only the note and two echoes land on a key (60, 84, 108; 64,
+    // 88, 112). The 26 events each key makes fit, so the parent and first layer play both keys.
+    let mut channels: Vec<Channel> =
+        (1..=10).map(|id| Channel { id, ..channel(if id > 2 { &[("echoes", 16.0), ("echo_pitch", 24.0)] } else { &[] }) }).collect();
+    channels[0].settings.layer = (2..=10).collect();
+    let notes = [at(0, 1, 60), at(0, 1, 64)];
+    let starts = |events: &[(usize, u8)], key: u8| [0, 1].map(|ch| events.contains(&(ch, key)));
+    // Written, from the start of the note and from a tick into it (a clip sliced through it).
+    for into in [0.0, 1.0] {
+        let (mut chord, mut out) = (Vec::with_capacity(16), Vec::with_capacity(MAX_EVENTS));
+        for n in &notes {
+            out.clear();
+            channel::written(
+                &channels,
+                0,
+                (notes.iter(), n),
+                into,
+                &mut chord,
+                |m| Tone::of(m.key),
+                |index, instrument, chord, len, room| {
+                    channel::own_within(instrument, index, &note(n.key, len), chord, len, &mut out, room);
+                },
+            );
+            let played: Vec<_> = out.iter().map(|e| (e.channel, e.key)).collect();
+            assert_eq!(played.len(), 26, "into {into}, key {}: {played:?}", n.key);
+            assert_eq!(starts(&played, n.key), [true, true], "into {into}: the parent or first layer lost {}", n.key);
+        }
+    }
+    // Played live.
+    for key in [60, 64] {
+        let live: Vec<_> = expanded(&channels, &note(key, 24.0), &[]).iter().map(|e| (e.channel, e.key)).collect();
+        assert_eq!((live.len(), starts(&live, key)), (26, [true, true]), "live {key}: {live:?}");
+    }
+}
+
+#[test]
+fn arpeggiating_layers_keep_room_only_for_the_echoes_that_can_land_on_a_key() {
+    // An Arp-off parent and first layer, then eight layers that arpeggiate with as many echoes as
+    // there are, each an octave pair higher: from any first key at most six of a strike's 17 land
+    // on a key, so the eight keep room for 48 events and the parent and first layer still play.
+    let mut channels: Vec<Channel> =
+        (1..=10).map(|id| Channel { id, ..channel(if id > 2 { &[("arp", 1.0), ("echoes", 16.0), ("echo_pitch", 24.0)] } else { &[] }) }).collect();
+    channels[0].settings.layer = (2..=10).collect();
+    let notes = [at(0, 1, 60)];
+    let n = &notes[0];
+    let starts = |events: &[(usize, u8)]| (0..10).map(|ch| events.contains(&(ch, 60))).collect::<Vec<_>>();
+    // Written, from the start of the note and from a tick into it (a clip sliced through it).
+    for into in [0.0, 1.0] {
+        let (mut chord, mut out) = (Vec::with_capacity(16), Vec::with_capacity(MAX_EVENTS));
+        channel::written(
+            &channels,
+            0,
+            (notes.iter(), n),
+            into,
+            &mut chord,
+            |m| Tone::of(m.key),
+            |index, instrument, chord, len, room| {
+                channel::own_within(instrument, index, &note(n.key, len), chord, len, &mut out, room);
+            },
+        );
+        let played: Vec<_> = out.iter().map(|e| (e.channel, e.key)).collect();
+        assert_eq!(starts(&played), [true; 10], "into {into}: {played:?}");
+    }
+    // Played live.
+    let live: Vec<_> = expanded(&channels, &note(60, 24.0), &[]).iter().map(|e| (e.channel, e.key)).collect();
+    assert_eq!(starts(&live), [true; 10], "live: {live:?}");
+}
+
+#[test]
+fn a_notes_chord_is_looked_up_among_the_notes_that_start_with_it() {
+    let notes = vec![at(4, 1, 67), at(0, 1, 60), at(4, 1, 64), at(2, 1, 62), at(4, 2, 60)];
+    let p = project(vec![(tone(&[]), notes.clone())]);
+    let id = p.channels[0].id;
+    let onsets = channel::Onsets::of(&p);
+    let with = |notes: &[Note], n: &Note| onsets.with(0, id, notes, n).map(|m| (m.start, m.key)).collect::<Vec<_>>();
+    assert_eq!(with(&notes, &notes[2]), [(4 * STEP, 67), (4 * STEP, 64), (4 * STEP, 60)], "in the order written");
+    assert_eq!(with(&notes, &notes[1]), [(0, 60)]);
+    // Notes it was not made from are looked through whole.
+    assert_eq!(with(&notes[..2], &notes[0]).len(), 2);
 }
 
 #[test]
@@ -994,6 +1157,231 @@ fn the_polyphony_limit_ends_the_oldest_held_note() {
     let level = |out: &AudioBuffer| energy(out, 0.7, 0.95);
     assert!(level(&all) > level(&two) * 1.2 && level(&two) > level(&one) * 1.2, "{} {} {}", level(&all), level(&two), level(&one));
     assert!(near(hz(&one, 0.3, 0.45), 64) && near(hz(&one, 0.6, 0.95), 69), "the newest note is the one heard");
+}
+
+#[test]
+fn a_delayed_hit_applies_the_voice_limit_when_it_sounds() {
+    let note = |start, key| Note { start, key, len: PPQ, ..Note::default() };
+    let mut p = project(vec![(tone(&[("max_voices", 1.0), ("offset", 100.0)]), vec![note(92, 69)])]);
+    p.patterns.push(Default::default());
+    p.patterns[1].notes.insert(p.channels[0].id, vec![note(84, 57)]);
+    let clip =
+        |track, len| Clip { track, start: 0, len, offset: 0, source: ClipSource::Pattern { index: track }, muted: false, group: 0, audio: Default::default() };
+    // The first clip queues A4 at the beat. A3 from the other placement starts after
+    // that beat but before A4 sounds, so A4 must still take its one voice.
+    let hear = |len, frames| {
+        let clips = vec![clip(0, len), clip(1, 2 * PPQ)];
+        let mut r = Renderer::new(Arc::new(Project { clips, ..p.clone() }), bank(), SR as f32);
+        r.mode = PlayMode::Song;
+        r.play();
+        live(&mut r, frames, 0.95)
+    };
+    for frames in [128, 4096] {
+        let (short, long) = (hear(PPQ, frames), hear(2 * PPQ, frames));
+        assert!(near(hz(&short, 0.54, 0.575), 57));
+        assert!(near(hz(&short, 0.7, 0.9), 69));
+        let ratio = energy(&short, 0.7, 0.9) / energy(&long, 0.7, 0.9);
+        assert!((ratio - 1.0).abs() < 0.01, "one voice with either clip length in blocks of {frames}: {ratio}");
+    }
+}
+
+#[test]
+fn a_late_hat_rings_past_the_pattern_wrap_and_each_placement() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    let hit = Note { start: 372, len: 12, key: 60, ..Note::default() };
+    p.patterns[0].notes.insert(p.channels[2].id, vec![hit]);
+    let clip =
+        |start| Clip { track: 0, start, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips = vec![clip(0), clip(384)];
+    let hear = |p: &Project, mode| render_offline(Arc::new(p.clone()), bank(), 8000, mode, 0.5);
+    let bar = 4.0 * 60.0 / 140.0;
+    let check = |out: &AudioBuffer, end: f64, offset: f64| {
+        let expected = end - bar * 12.0 / 384.0 + offset;
+        assert_eq!(energy(out, end - 0.1, expected - 0.001), 0.0);
+        assert!(energy(out, expected, expected + 0.03) > 0.0, "missing hit at {expected}");
+    };
+    for offset in [40.0, 60.0] {
+        assert!(p.channels[2].settings.set("offset", offset));
+        let seconds = f64::from(offset) / 1000.0;
+        check(&hear(&p, PlayMode::Pattern(0)), bar, seconds);
+        let song = hear(&p, PlayMode::Song);
+        check(&song, bar, seconds);
+        check(&song, bar * 2.0, seconds);
+    }
+
+    // Across a live wrap, even when the last block is shorter than the delay.
+    let mut r = Renderer::new(Arc::new(p), bank(), 8000.0);
+    r.play();
+    let mut out = vec![0.0; 2 * 15000];
+    for block in out.chunks_mut(128) {
+        r.render(block);
+    }
+    let wrap = (bar * 8000.0).ceil() as usize;
+    assert!(out[..2 * wrap].iter().all(|s| *s == 0.0));
+    assert!(out[2 * wrap..].iter().any(|s| s.abs() > 1e-4));
+}
+
+#[test]
+fn a_range_ending_on_a_whole_frame_keeps_the_delayed_hit_in_its_tail() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, ..Note::default() }]);
+    p.clips.push(Clip { track: 0, start: 0, len: 768, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() });
+    // The first bar is exactly 75600 frames. Adding up blocks in ticks can fall just short.
+    let render = |end| render_span(Arc::new(p.clone()), bank(), 44100, PlayMode::Song, Some((0, end)), 0.5);
+    let (short, body) = render(384);
+    let (whole, _) = render(768);
+    assert_eq!(body, 75600);
+    assert!(short.channels[0][..body].iter().all(|s| *s == 0.0));
+    assert!(short.channels[0][body..].iter().any(|s| s.abs() > 1e-4));
+    assert!(short.channels[0] == whole.channels[0][..short.frames()], "the tail plays the same single hit as the longer range");
+
+    // Neither tick 372 nor its delayed onset at 385.44 lies in this window. In a live
+    // loop the missing membership check would schedule a new hit on every lap.
+    let range = Some((380, 384));
+    let p = Arc::new(p);
+    let (empty, _) = render_span(p.clone(), bank(), 44100, PlayMode::Song, range, 0.5);
+    assert_eq!(empty.peak(), 0.0);
+    let mut r = Renderer::new(p, bank(), 44100.0);
+    r.mode = PlayMode::Song;
+    r.set_loop(range);
+    r.seek(380.0);
+    r.play();
+    let mut out = vec![0.0; 2 * 4096];
+    for block in out.chunks_mut(256) {
+        r.render(block);
+    }
+    assert!(out.iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn stopping_a_pad_cancels_only_its_own_delayed_slide() {
+    use jam_project::perform::{LaunchMode, Quantize};
+
+    // Both pads use one synth. The second holds A3 and slides to E4 after the beat.
+    // The first pad slides it on to A4 a little later, unless stopped at that beat.
+    let slide = |start, key| Note { start, key, len: 4, slide: true, ..Note::default() };
+    let pad =
+        |track| Clip { track, start: 0, len: PPQ, offset: 0, source: ClipSource::Pattern { index: track }, muted: false, group: 0, audio: Default::default() };
+    let mut p = project(vec![(tone(&[("offset", 100.0)]), vec![slide(92, 69)])]);
+    p.patterns.push(Default::default());
+    p.patterns[1].notes.insert(p.channels[0].id, vec![at(0, 8, 57), slide(80, 64)]);
+    p.clips = vec![pad(0), pad(1)];
+    for (mode, stop, expected) in [(LaunchMode::Trigger, false, 69), (LaunchMode::Trigger, true, 64), (LaunchMode::Loop, true, 64)] {
+        let mut r = Renderer::new(Arc::new(p.clone()), bank(), SR as f32);
+        r.mode = PlayMode::Song;
+        r.perform(true, 0.0);
+        r.launch(0, Some(0), mode, Quantize::None);
+        r.launch(1, Some(1), LaunchMode::Trigger, Quantize::None);
+        r.play();
+        r.render(&mut [0.0; 256]);
+        if stop {
+            assert_eq!(r.launch(0, None, mode, Quantize::Beat), Some(f64::from(PPQ)));
+        }
+        let out = live(&mut r, 128, 0.9);
+        assert!(near(hz(&out, 0.2, 0.4), 57));
+        assert!(near(hz(&out, 0.7, 0.85), expected), "{mode:?}, stop {stop}");
+    }
+}
+
+#[test]
+fn a_slice_between_the_written_and_delayed_start_does_not_repeat_the_hit() {
+    let mut p = project(vec![(hat(false, &[("offset", 60.0)]), vec![at(4, 1, 60)])]);
+    let whole = Clip { track: 0, start: 0, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips.push(whole.clone());
+    let hear = |p: &Project| render_offline(Arc::new(p.clone()), bank(), 8000, PlayMode::Song, 0.5);
+    let once = hear(&p);
+    assert!(energy(&once, 0.56, 0.6) > 0.0);
+    p.clips = vec![Clip { len: 100, ..whole.clone() }, Clip { start: 100, offset: 100, len: 284, ..whole }];
+    for resume in [false, true] {
+        p.play_cut_notes = resume;
+        assert!(hear(&p).channels == once.channels, "resume {resume}");
+    }
+    p.clips[0].muted = true;
+    assert!(hear(&p).channels == once.channels, "the right piece alone can resume the pending hit");
+    p.play_cut_notes = false;
+    assert!(hear(&p).channels == once.channels, "the hit has not started at the cut");
+    // At 120 BPM the hit written at 96 sounds at 107.52. A trim after it
+    // really does cut the note and must not restart it with the option off.
+    p.clips[1].start = 110;
+    p.clips[1].offset = 110;
+    assert_eq!(hear(&p).peak(), 0.0);
+}
+
+// At 140 BPM and 14336 Hz a tick takes exactly 64 frames. Compare both a range
+// export and a live seek with the same samples from uninterrupted playback.
+fn seek_range(p: &Project, from: Tick) -> AudioBuffer {
+    render_span(Arc::new(p.clone()), bank(), 14336, PlayMode::Song, Some((from, 480)), 0.0).0
+}
+
+fn check_seek(p: &Project, from: Tick, through: &AudioBuffer, looping: bool) {
+    let expected = &through.channels[0][(from - 368) as usize * 64..];
+    assert!(expected.iter().any(|s| s.abs() > 1e-4));
+    assert!(seek_range(p, from).channels[0] == expected);
+    let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
+    r.mode = PlayMode::Song;
+    if looping {
+        r.set_loop(Some((from, 480)));
+    }
+    r.seek(f64::from(from));
+    r.play();
+    let mut out = vec![0.0; 2 * expected.len()];
+    for block in out.chunks_mut(if looping { 2 * expected.len() } else { 2 * 64 }) {
+        r.render(block);
+    }
+    assert!(out.iter().step_by(2).eq(expected));
+}
+
+#[test]
+fn a_seek_recovers_a_delayed_hit_from_the_previous_pattern_placement() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, key: 60, ..Note::default() }]);
+    let clip =
+        |start| Clip { track: 0, start, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips = vec![clip(0), clip(384)];
+    let through = seek_range(&p, 368);
+    // The first hit plays at tick 385.44.
+    for from in [384, 385] {
+        check_seek(&p, from, &through, false);
+    }
+    assert_eq!(seek_range(&p, 386).peak(), 0.0);
+    p.clips[0].muted = true;
+    assert_eq!(seek_range(&p, 384).peak(), 0.0);
+}
+
+#[test]
+fn seeking_into_a_slice_before_a_delayed_hit_keeps_its_full_gate_once() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 100.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, key: 60, ..Note::default() }]);
+    let piece =
+        |start, len| Clip { track: 0, start, len, offset: start, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips.push(piece(0, 480));
+    let through = seek_range(&p, 368);
+    // The hit at 394.4 sounds six ticks into a seek to 388.
+    assert_eq!(through.channels[0][20 * 64..].iter().position(|s| s.abs() > 1e-4).unwrap() / 64, 6);
+    for resume in [true, false] {
+        p.play_cut_notes = resume;
+        p.clips = vec![piece(384, 96)];
+        for adjacent in [false, true] {
+            if adjacent {
+                p.clips.push(piece(0, 384));
+            }
+            assert!(seek_range(&p, 368).channels == through.channels);
+            check_seek(&p, 388, &through, false);
+            assert_eq!(seek_range(&p, 396).peak(), 0.0, "no restart after the hit");
+        }
+    }
+    // A piece ending at 392 can pass on the hit from the left but cannot start one.
+    p.clips[0].len = 8;
+    assert!(seek_range(&p, 368).channels == through.channels);
+    check_seek(&p, 388, &through, true);
+    p.clips[1].muted = true;
+    assert_eq!(seek_range(&p, 388).peak(), 0.0);
+    p.clips[1].muted = false;
+    p.clips.push(piece(392, 88));
+    check_seek(&p, 388, &through, true);
 }
 
 #[test]

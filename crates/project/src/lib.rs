@@ -33,6 +33,8 @@ pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 pub const PPQ: u32 = 96;
 /// One step-sequencer step (a sixteenth note).
 pub const STEP: u32 = PPQ / 4;
+/// How many colour groups notes come in ([`Note::color`]).
+pub const NOTE_COLORS: u8 = 16;
 /// The key a step-sequencer step plays (C5 in jaM.'s octave numbering, MIDI 60).
 pub const ROOT_KEY: u8 = 60;
 /// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
@@ -73,6 +75,10 @@ pub struct Note {
     /// to its own key over the channel's porta time. Left out of the file when off.
     #[serde(skip_serializing_if = "is_false")]
     pub porta: bool,
+    /// The note's colour group, 0 to [`NOTE_COLORS`] − 1: the piano roll tints the note by it and
+    /// selects by it, so overlapping notes can be edited apart. Left out of the file at 0.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub color: u8,
 }
 
 impl Default for Note {
@@ -90,6 +96,7 @@ impl Default for Note {
             muted: false,
             slide: false,
             porta: false,
+            color: 0,
         }
     }
 }
@@ -115,6 +122,30 @@ pub struct Channel {
     pub settings: ChannelSettings,
     /// The rack group the channel is filed under; empty is unsorted.
     pub group: String,
+    /// The MIDI keyboard the channel takes its notes from whichever row has focus; none follows the focus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<NoteInput>,
+}
+
+/// A MIDI input port, and one of its MIDI channels or all of them, that a rack channel receives notes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteInput {
+    /// The port's name, as the system lists it.
+    pub port: String,
+    /// The MIDI channel (0..=15) listened to; none listens to all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+}
+
+impl Project {
+    /// Rack rows assigned to this MIDI input. An unmatched input follows the focused row.
+    pub fn input_channels(&self, port: &str, channel: u8) -> Vec<usize> {
+        self.channels
+            .iter()
+            .enumerate()
+            .filter_map(|(row, ch)| ch.input.as_ref().filter(|i| i.port == port && i.channel.is_none_or(|m| m == channel)).map(|_| row))
+            .collect()
+    }
 }
 
 impl Default for Channel {
@@ -132,6 +163,7 @@ impl Default for Channel {
             insert: 0,
             settings: ChannelSettings::default(),
             group: String::new(),
+            input: None,
         }
     }
 }
@@ -233,6 +265,84 @@ pub const CLIP_STRETCH: (f32, f32) = (0.25, 4.0);
 pub const CLIP_TRANSPOSE: f32 = 24.0;
 pub const CLIP_FINE: f32 = 100.0;
 
+/// The surrounding placement of a marker-cut part, for its fades and tempo-warped sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkerSlice {
+    pub before: Tick,
+    pub after: Tick,
+    pub original_offset: Tick,
+    /// Ticks trimmed from the current warp when a slip gave it different bounds from the fades.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warp_trims: Option<(Tick, Tick)>,
+    /// Source offset assigned to this part when cut, before any slip edit.
+    pub cut_offset: Option<Tick>,
+    /// The fades the cut left the part: while they stand, they run on through the cut.
+    pub fade_in: SliceFade,
+    pub fade_out: SliceFade,
+}
+
+/// A fade a part was cut from: it plays on through the part while the part keeps the fade the cut left it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SliceFade {
+    /// The part's own fade when cut.
+    pub kept: Tick,
+    /// The whole fade, from where it starts (or, for a fade out, ends) beyond the part.
+    pub len: Tick,
+    /// The ticks of it that lie beyond the part's edge.
+    pub trimmed: Tick,
+    /// It started on a voice that waited out the sampler's envelope delay.
+    pub delayed: bool,
+}
+
+impl SliceFade {
+    /// Whether a part whose own fade is `fade` still plays this one.
+    pub fn inherited(self, fade: Tick) -> bool {
+        self.len > 0 && fade == self.kept
+    }
+
+    /// What is left of it once `by` more ticks are cut off a part that played `fade` (on a voice
+    /// that waited out the delay if `delayed`), leaving that part a fade of `kept`.
+    fn trimmed(self, fade: Tick, by: Tick, kept: Tick, delayed: bool) -> Self {
+        let whole = if self.inherited(fade) { self } else { SliceFade { len: fade, trimmed: 0, delayed, kept: fade } };
+        SliceFade { kept, trimmed: whole.trimmed.saturating_add(by), ..whole }
+    }
+}
+
+impl MarkerSlice {
+    /// What is left of the part playing `audio` once `left` ticks are cut from its start and
+    /// `right` from its end, leaving it the fades `kept`: it keeps its warp, its fades and its
+    /// source. It plays on from the audio before it as a continuation where `continues`, and
+    /// otherwise only if the part already was one.
+    pub fn trimmed(self, audio: &AudioProps, (left, right): (Tick, Tick), kept: (Tick, Tick), continues: bool) -> Self {
+        if (left, right) == (0, 0) {
+            return self;
+        }
+        let delayed = self.before == 0;
+        let before = if continues || !delayed { self.before.saturating_add(left) } else { 0 };
+        let after = self.after.saturating_add(right);
+        let (warp_left, warp_right) = self.warp_trims.unwrap_or((self.before, self.after));
+        let warp = (warp_left.saturating_add(left), warp_right.saturating_add(right));
+        MarkerSlice {
+            before,
+            after,
+            warp_trims: (warp != (before, after)).then_some(warp),
+            cut_offset: self.cut_offset.map(|offset| offset.saturating_add(left)),
+            fade_in: self.fade_in.trimmed(audio.fade_in, left, kept.0, delayed),
+            fade_out: self.fade_out.trimmed(audio.fade_out, right, kept.1, delayed),
+            ..self
+        }
+    }
+
+    /// The trims into the shared warp if it still covers the part's source offset.
+    pub fn shared_warp_trims(self, offset: Tick) -> Option<(Tick, Tick)> {
+        let (before, after) = self.warp_trims.unwrap_or((self.before, self.after));
+        (self.cut_offset == Some(offset) || offset.checked_sub(self.original_offset).is_some_and(|into| into <= before.saturating_add(after)))
+            .then_some((before, after))
+    }
+}
+
 /// How a clip plays its sample, plus placement properties for automation trims and frozen tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -242,6 +352,12 @@ pub struct AudioProps {
     /// The fades at the clip's two ends, in ticks.
     pub fade_in: Tick,
     pub fade_out: Tick,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_slice: Option<MarkerSlice>,
+    /// How many ticks past the clip's end its fade out reaches silence (0 = at its end): the
+    /// sounding part of a reversed clip cut off the silence after it keeps the fade it was in.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fade_out_past: Tick,
     /// Plays the sample backwards.
     pub reversed: bool,
     /// The shape of each fade.
@@ -267,6 +383,10 @@ pub struct AudioProps {
     /// Whether this automation placement has its own length. Absent in older files and on other clip types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation_trimmed: Option<bool>,
+    /// Source ticks of the last jump and the first tick added for it. They
+    /// differ when part of that step already fit in the placement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_tail: Option<(Tick, Tick)>,
 }
 
 impl Default for AudioProps {
@@ -274,8 +394,10 @@ impl Default for AudioProps {
         let (curve_in, curve_out) = Default::default();
         AudioProps {
             gain: 0.0,
+            marker_slice: None,
             fade_in: 0,
             fade_out: 0,
+            fade_out_past: 0,
             reversed: false,
             curve_in,
             curve_out,
@@ -286,11 +408,17 @@ impl Default for AudioProps {
             keep_length: false,
             frozen: 0,
             automation_trimmed: None,
+            automation_tail: None,
         }
     }
 }
 
 impl AudioProps {
+    /// Whether the voice applies the clip's stretch directly to its playback rate.
+    pub fn resampled(&self) -> bool {
+        self.resample && self.stretched() && self.pitch() == 1.0
+    }
+
     /// Whether the clip plays a stretched copy of its sample: it has a stretch, or keeps its
     /// length while repitched.
     pub fn stretched(&self) -> bool {
@@ -379,6 +507,10 @@ fn is_zero(n: &u32) -> bool {
 
 fn is_zero_f32(x: &f32) -> bool {
     *x == 0.0
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {
@@ -492,12 +624,24 @@ impl Scale {
     pub fn units(&self, level: f32) -> f32 {
         // (A level that is no number is the bottom of the range, not a number that is none either.)
         let v = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
-        if self.fader { (v / 0.8).powi(2) } else { self.min + v * (self.max - self.min) }
+        if self.fader {
+            (v / 0.8).powi(2)
+        } else if v == 1.0 {
+            self.max
+        } else {
+            self.min + v * (self.max - self.min)
+        }
     }
 
     /// The curve level that stands for `units`.
     pub fn level(&self, units: f32) -> f32 {
-        let level = if self.fader { units.max(0.0).sqrt() * 0.8 } else { (units - self.min) / (self.max - self.min).max(1e-9) };
+        let level = if self.fader {
+            units.max(0.0).sqrt() * 0.8
+        } else if self.min == self.max || !units.is_finite() {
+            0.0
+        } else {
+            ((units - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+        };
         if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
     }
 }
@@ -506,12 +650,82 @@ impl Scale {
 pub const PITCH_BEND: u8 = 128;
 
 /// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
-/// channel `channel` (0..=15) moves `target` across its range.
+/// channel `channel` (0..=15) moves `target` across its range, shaped by `mapping`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
+    /// (Projects saved before links had one load as [`Mapping::Default`].)
+    #[serde(default, skip_serializing_if = "Mapping::is_default")]
+    pub mapping: Mapping,
+}
+
+/// How a linked controller's position (0..1) becomes its parameter's level (0..1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mapping {
+    /// One to one.
+    #[default]
+    Default,
+    /// The other way round: the bottom of the controller is the top of the range.
+    Inverted,
+    /// More sensitive at the low end.
+    Log,
+    /// More sensitive at the high end.
+    InvertedLog,
+    /// The bottom of the range until the controller passes halfway, then the top.
+    Switch,
+    /// The controller sweeps the lower half of the range.
+    FirstHalf,
+    /// The controller sweeps the upper half of the range.
+    LastHalf,
+}
+
+impl Mapping {
+    pub const ALL: [Mapping; 7] =
+        [Mapping::Default, Mapping::Inverted, Mapping::Log, Mapping::InvertedLog, Mapping::Switch, Mapping::FirstHalf, Mapping::LastHalf];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mapping::Default => "Default",
+            Mapping::Inverted => "Inverted",
+            Mapping::Log => "Log scale",
+            Mapping::InvertedLog => "Inverted log scale",
+            Mapping::Switch => "Switch",
+            Mapping::FirstHalf => "First half",
+            Mapping::LastHalf => "Last half",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Mapping::Default
+    }
+
+    /// The level a controller at `value` gives. A value that is no number is the bottom of the
+    /// controller, as [`Scale::units`] takes it.
+    pub fn apply(self, value: f32) -> f32 {
+        // How far the log curves bend: Log gives about 0.74 at mid-travel, Inverted log about 0.24.
+        const BEND: f32 = 9.0;
+        let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        let level = match self {
+            Mapping::Default => v,
+            Mapping::Inverted => 1.0 - v,
+            Mapping::Log => (BEND * v).ln_1p() / BEND.ln_1p(),
+            Mapping::InvertedLog => (v * BEND.ln_1p()).exp_m1() / BEND,
+            Mapping::Switch => {
+                if v > 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Mapping::FirstHalf => v * 0.5,
+            Mapping::LastHalf => 0.5 + v * 0.5,
+        };
+        // (The log curves may round a hair past the ends.)
+        level.clamp(0.0, 1.0)
+    }
 }
 
 /// What a control of the user's own control surface looks like and how it moves.
@@ -594,9 +808,22 @@ impl Project {
             let Some(clip) = self.automation.get(i) else { continue };
             let Some(scale) = self.automation_scale(&clip.target) else { continue };
             let Some(clip) = self.automation.get_mut(i) else { continue };
-            for point in &mut clip.points {
-                if let Some(moved) = follow(scale.units(point.value)) {
-                    point.value = scale.level(moved);
+            let range = clip.output_range();
+            let moved_level = |level| follow(scale.units(level)).map_or(level, |row| scale.level(row));
+            if range.min == range.max {
+                clip.min = moved_level(range.min);
+                clip.max = clip.min;
+                continue;
+            }
+            // A channel can move outside the clip's range. Widen it just enough for the
+            // new point levels, keeping the direction of an inverted clip.
+            let levels = clip.points.iter().map(|point| moved_level(range.units(point.value))).collect::<Vec<_>>();
+            let (lo, hi) = levels.iter().fold((range.min.min(range.max), range.min.max(range.max)), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            (clip.min, clip.max) = if range.min < range.max { (lo, hi) } else { (hi, lo) };
+            let updated = clip.output_range();
+            for (point, moved) in clip.points.iter_mut().zip(levels) {
+                if updated.units(point.value) != moved {
+                    point.value = updated.level(moved);
                 }
             }
         }
@@ -705,6 +932,19 @@ impl Project {
 impl Clip {
     pub fn end(&self) -> Tick {
         self.start.saturating_add(self.len)
+    }
+
+    /// Where the automatically added part of a final step yields to other clips.
+    /// Slicing changes the offset, but keeps the original source ticks.
+    pub fn automation_tail_start(&self, project: &Project) -> Option<Tick> {
+        let (jump, added) = self.audio.automation_tail?;
+        let limit = self.offset.saturating_add(self.len);
+        if limit > jump.saturating_add(STEP) {
+            return None;
+        }
+        let bar = project.bar_len_at(self.start.saturating_sub(self.offset));
+        let tail = added.max(jump).max(bar);
+        (tail < limit).then(|| self.start.saturating_add(tail.saturating_sub(self.offset)))
     }
 
     /// A clip a frozen track's audio stands for: muted and out of sight until the track is unfrozen.
@@ -858,11 +1098,13 @@ impl Default for EffectSlot {
     }
 }
 
-/// Whether every mixer track of `a` and `b` holds the same effects in the same order, as the
+/// Whether `a` and `b` hold the same tracks and effects in the same order, as the
 /// renderer knows them ([`EffectSlot::instance`]): where projects that compare equal still differ
 /// for it (a copy and its original moved past each other, a paste over its like).
 pub fn same_effects(a: &Project, b: &Project) -> bool {
-    let same = |x: &Insert, y: &Insert| x.effects.len() == y.effects.len() && x.effects.iter().zip(&y.effects).all(|(s, t)| s.instance == t.instance);
+    let same = |x: &Insert, y: &Insert| {
+        x.instance == y.instance && x.effects.len() == y.effects.len() && x.effects.iter().zip(&y.effects).all(|(s, t)| s.instance == t.instance)
+    };
     a.mixer.len() == b.mixer.len() && a.mixer.iter().zip(&b.mixer).all(|(x, y)| same(x, y))
 }
 
@@ -884,9 +1126,12 @@ pub struct Send {
     pub sidechain: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Insert {
+    /// The same track through mixer edits and undo. Like an effect instance, this is never saved.
+    #[serde(skip, default = "next_instance")]
+    pub instance: u64,
     pub name: String,
     pub color: Rgb,
     /// Linear gain; 1.0 = 0 dB.
@@ -894,6 +1139,8 @@ pub struct Insert {
     pub pan: f32,
     /// Reverses the polarity of both sides after the level and pan, to line up recordings that cancel.
     pub invert: bool,
+    /// Exchanges the left and right sides after the effects, before the width, level and pan.
+    pub swap: bool,
     /// Stereo width, before the level and pan: 0 = mono, 1 = as it comes, 2 = twice the side signal.
     pub width: f32,
     pub muted: bool,
@@ -904,14 +1151,37 @@ pub struct Insert {
     pub sends: Vec<Send>,
 }
 
+impl PartialEq for Insert {
+    fn eq(&self, other: &Self) -> bool {
+        let Insert { instance: _, name, color, volume, pan, invert, swap, width, muted, solo, effects, to_master, sends } = self;
+        (name, color, volume, pan, invert, swap, width, muted, solo, effects, to_master, sends)
+            == (
+                &other.name,
+                &other.color,
+                &other.volume,
+                &other.pan,
+                &other.invert,
+                &other.swap,
+                &other.width,
+                &other.muted,
+                &other.solo,
+                &other.effects,
+                &other.to_master,
+                &other.sends,
+            )
+    }
+}
+
 impl Default for Insert {
     fn default() -> Self {
         Insert {
+            instance: next_instance(),
             name: String::new(),
             color: [86, 98, 108],
             volume: 1.0,
             pan: 0.0,
             invert: false,
+            swap: false,
             width: 1.0,
             muted: false,
             solo: false,
@@ -1027,7 +1297,7 @@ impl Default for Project {
             automation: Vec::new(),
             markers: Vec::new(),
             info: ProjectInfo::default(),
-            mixer: vec![Insert::default(); DEFAULT_INSERTS],
+            mixer: (0..DEFAULT_INSERTS).map(|_| Insert::default()).collect(),
             controllers: Vec::new(),
             surface: Vec::new(),
             arrangements: vec![Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() }],
@@ -1209,14 +1479,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mixer_tracks_reversed_polarity_is_saved_and_older_files_load_it_off() {
+    fn a_mixer_tracks_reversed_polarity_and_swap_are_saved_and_older_files_load_them_off() {
         let mut p = Project::default();
         p.mixer[2].invert = true;
+        p.mixer[3].swap = true;
         let json = serde_json::to_string(&p).unwrap();
         let reopened = serde_json::from_str::<Project>(&json).unwrap();
         assert!(reopened.mixer[2].invert && !reopened.mixer[1].invert);
+        assert!(reopened.mixer[3].swap && !reopened.mixer[2].swap);
+        assert_ne!(reopened.mixer[3], Insert { swap: false, ..reopened.mixer[3].clone() });
         let old: Insert = serde_json::from_str(r#"{"name": "Kick", "volume": 0.5}"#).unwrap();
-        assert!(!old.invert && old.width == 1.0);
+        assert!(!old.invert && !old.swap && old.width == 1.0);
     }
 
     #[test]
@@ -1387,6 +1660,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), flagged);
         // A note from before the flag is a plain one.
         assert!(!serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60, "slide": true}"#).unwrap().porta);
+    }
+
+    #[test]
+    fn a_note_writes_its_color_group_only_when_it_is_not_the_first() {
+        assert!(serde_json::to_value(Note::default()).unwrap().get("color").is_none());
+        let grouped = Note { color: 3, ..Note::default() };
+        let json = serde_json::to_string(&grouped).unwrap();
+        assert!(json.contains("\"color\":3"), "{json}");
+        assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), grouped);
+        // A note from before the groups is in the first.
+        assert_eq!(serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60}"#).unwrap().color, 0);
     }
 
     #[test]
