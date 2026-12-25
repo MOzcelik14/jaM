@@ -20,6 +20,8 @@ serves the Model Context Protocol on stdio with a headless session. Tools: `exec
 Both root options are required. Give the server the smallest input and output folders it needs.
 Use an explicit path to save. Run scripts in the headless session so that each command can be
 checked against the same grants. The bridge cannot enforce those checks inside an app script.
+A preset named over the bridge is looked up by the app, which holds the files it reads to the read
+roots; an app too old to do so refuses the command.
 
 To drive the real window, start the app with a control port and bridge to it:
 

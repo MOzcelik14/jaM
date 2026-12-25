@@ -717,7 +717,7 @@ fn effect_slots(s: &Session, p: &Value) -> Result<(Vec<EffectSlot>, String)> {
     let mut plugin = Plugin::new(kind);
     let preset = text(p, "preset").filter(|name| !name.is_empty());
     if let Some(name) = preset {
-        crate::presets::load(&mut plugin, name)?;
+        crate::presets::load(&mut plugin, name, s.read_roots.as_ref())?;
     }
     let name = preset.map_or_else(|| kind.label().to_string(), |preset| format!("{} {preset}", kind.label()));
     Ok((vec![EffectSlot { plugin, ..EffectSlot::default() }], name))
