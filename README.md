@@ -125,7 +125,7 @@ git clone https://github.com/storytold/loopcraft
 cd loopcraft
 
 cargo run --release -p loopcraft -- --demo                          # desktop app, with the demo song
-cargo run --release -p loopcraft -- --demo --control 9878           # + JSON control channel
+cargo run --release -p loopcraft -- --demo --control 9878           # + JSON control channel (prints its token)
 cargo run --release -p loopcraft-cli -- render --demo -o first-light.wav   # render without a window
 cargo run --release -p loopcraft-cli -- mcp                         # MCP server (stdio)
 cd apps/loopcraft-web && trunk build --release                      # web build (docs/web.md)
@@ -158,10 +158,12 @@ works it four ways that share one command set:
 - **Command line.** `loopcraft-cli run -c 'channel.step {"channel": 0, "step": 4}' --save beat` runs
   commands on a project file; `render`, `info` and `convert` do what they say.
 - **Scripts.** A `.loopscript` file is those commands a line, with variables, repeats and `stop if`; it
-  runs whole or not at all, as one undo step. **Tools ▸ Scripts ▸ Record macro** writes one from what
+  runs whole or not at all, usually as one undo step. **Tools ▸ Scripts ▸ Record macro** writes one from what
   you do ([manual](docs/manual/scripts.md)).
 - **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
-  synthetic mouse and keyboard input.
+  synthetic mouse and keyboard input. Every connection signs in with the control token: the app
+  prints the one it generated, `--control-token-file <file>` (or `--control-token`) fixes one, and
+  `loopcraft-cli control 9878 <method> --control-token-file <file>` signs in with it.
 
 A test in the repository has an MCP client write a four-bar beat with a bassline, arrange it, check its
 own work and export it, using nothing but MCP. The details are in [`docs/agents.md`](docs/agents.md).
@@ -195,7 +197,8 @@ window is covered step by step in the [user manual](docs/manual/README.md).
 
 - **Playlist.** Place pattern, audio and automation clips; move, resize, copy, slice and mute them;
   insert or delete time; loop a region. Markers, time signature and tempo changes along the song, an
-  overview bar to scroll and zoom, track heights you set with Alt+wheel, and track groups that fold away
+  overview bar to scroll and zoom, middle-button drag to pan (with Ctrl it sets the track's height,
+  with Alt it zooms in time), track heights you set with Alt+wheel, and track groups that fold away
   and mute together.
 - **Audio clips.** Gain, fades (straight, equal power or S-curve), reverse, pitch, time-stretch, crossfades, slip editing,
   chopping at transients and stripping silence.
@@ -219,7 +222,7 @@ window is covered step by step in the [user manual](docs/manual/README.md).
   duckers and arpeggiators keep time with it.
   Options ▸ Manage plugins adds folders of your own, hides or stars plugins and looks again; each plugin file
   is opened by a process of its own, so one that crashes is only left out.
-- **Mixer.** A master and as many insert tracks as you need, ten effect slots each, sends, sidechains
+- **Mixer.** A master and as many insert tracks as you need, up to 25 effect slots each, sends, sidechains
   and delay compensation. Meters with peak hold, master volume and pitch, and track states saved to files.
 - **Audio editor.** Cut, copy, paste, fade, normalise (peak or LUFS), time-stretch, pitch-shift, repair
   clicks, draw a gain envelope, and run any effect over a selection, as a waveform or a spectrogram.
@@ -271,10 +274,12 @@ The installers aren't code-signed yet, so Windows asks before the first launch.
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `loopcraft-<ver>-macos-universal.dmg` | Not notarized yet: right-click ▸ Open the first time |
-| Command-line tool, universal | `loopcraft-cli-<ver>-macos-universal.zip` | |
+| App, Apple silicon or Intel | `loopcraft-<ver>-macos-<arch>.dmg` | Not notarized yet: right-click ▸ Open the first time |
+| Command-line tool, Apple silicon or Intel | `loopcraft-cli-<ver>-macos-<arch>.zip` | |
 
 ### Linux
 
@@ -288,9 +293,10 @@ The installers aren't code-signed yet, so Windows asks before the first launch.
 
 ### FreeBSD
 
-| Build | File |
-|---|---|
-| x86_64 | `loopcraft-<ver>-freebsd-x86_64.tar.gz` |
+| Format | x86_64 | aarch64 (ARM64) | Notes |
+|---|---|---|---|
+| Package | `loopcraft-<ver>-freebsd-x86_64.pkg` | `loopcraft-<ver>-freebsd-aarch64.pkg` | FreeBSD 15 |
+| Tarball | `loopcraft-<ver>-freebsd-x86_64.tar.gz` | `loopcraft-<ver>-freebsd-aarch64.tar.gz` | A `/usr/local`-style tree |
 
 ### Web (WebAssembly)
 

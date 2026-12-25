@@ -2,6 +2,7 @@
 //! presets are the tables below (original settings, tuned by ear); a preset only names the
 //! parameters it changes, so it layers over the plugin's defaults.
 
+use craft_mcp::roots::Roots;
 use loopcraft_dsp::{Biquad, BiquadKind};
 use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq};
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use crate::{Error, Result, Session, userpresets};
 
 pub const COMMANDS: &[Command] = &[
     cmd("preset.list", "List presets", "", "", "kind? (plugin id; every kind when omitted): the factory presets, then yours (user: true)", list),
-    cmd("preset.apply", "Load preset", "", "", "name (a factory preset or one of yours), channel? — or — insert?, slot (an effect)", apply),
+    cmd("preset.apply", "Load preset", "", "", "name (a factory preset or one of yours), kind?, channel? — or — insert?, slot (an effect)", apply),
 ];
 
 pub struct Preset {
@@ -626,11 +627,13 @@ pub fn eq_response(plugin: &Plugin, sample_rate: f32) -> impl Fn(f32) -> f32 {
     move |hz| bands.iter().map(|b| b.magnitude_db(hz, sample_rate)).sum()
 }
 
+/// The optional `kind` parameter.
+fn kind_param(p: &Value) -> Result<Option<PluginKind>> {
+    text(p, "kind").map(|id| PluginKind::from_id(id).ok_or_else(|| Error::BadParam(format!("unknown plugin kind '{id}'")))).transpose()
+}
+
 fn list(_: &mut Session, p: &Value) -> Result<Value> {
-    let kind = match text(p, "kind") {
-        None => None,
-        Some(id) => Some(PluginKind::from_id(id).ok_or_else(|| Error::BadParam(format!("unknown plugin kind '{id}'")))?),
-    };
+    let kind = kind_param(p)?;
     let wanted = |k: PluginKind| kind.is_none_or(|kind| kind == k);
     let entry = |kind: PluginKind, name: &str, user: bool| json!({"kind": kind.id(), "name": name, "user": user});
     let factory = FACTORY.iter().filter(|pr| wanted(pr.kind)).map(|pr| entry(pr.kind, pr.name, false));
@@ -638,9 +641,9 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Resets the plugin to its defaults (keeping the files it plays), then applies the preset: the
-/// factory one of that name, else the user's.
-pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
-    let Some(preset) = of(plugin.kind).find(|pr| pr.name.eq_ignore_ascii_case(name)) else { return userpresets::load(plugin, name) };
+/// factory one of that name, else the user's. The files the user's reads are held to `roots`.
+pub(crate) fn load(plugin: &mut Plugin, name: &str, roots: Option<&Roots>) -> Result<()> {
+    let Some(preset) = of(plugin.kind).find(|pr| pr.name.eq_ignore_ascii_case(name)) else { return userpresets::load(plugin, name, roots) };
     plugin.reset();
     for (id, value) in preset.params {
         plugin.set_by_id(id, *value);
@@ -650,14 +653,25 @@ pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
 
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "name").ok_or_else(|| Error::BadParam("'name' is required".into()))?;
+    // Several plugins share preset names: with a kind, a target of another kind is refused.
+    // A kind that is given but not text (null too) must not quietly drop that check.
+    if p.get("kind").is_some_and(|k| !k.is_string()) {
+        return Err(Error::BadParam("'kind' must be a plugin id".into()));
+    }
+    let kind = kind_param(p)?;
+    let roots = s.read_roots.clone();
+    let checked = |plugin: &mut Plugin, what: String| match kind {
+        Some(kind) if kind != plugin.kind => Err(Error::BadParam(format!("{what} is not {}", kind.label()))),
+        _ => load(plugin, name, roots.as_ref()),
+    };
     if p.get("slot").is_some() {
         let (insert, slot) = (index(p, "insert", s.insert)?, index(p, "slot", 0)?);
         let fx =
             s.edit().mixer.get_mut(insert).ok_or_else(|| missing("mixer track", insert))?.effects.get_mut(slot).ok_or_else(|| missing("effect slot", slot))?;
-        load(&mut fx.plugin, name)?;
+        checked(&mut fx.plugin, format!("effect slot {slot} of mixer track {insert}"))?;
     } else {
         let channel = index(p, "channel", s.channel)?;
-        load(&mut s.edit().channels.get_mut(channel).ok_or_else(|| missing("channel", channel))?.plugin, name)?;
+        checked(&mut s.edit().channels.get_mut(channel).ok_or_else(|| missing("channel", channel))?.plugin, format!("channel {channel}"))?;
     }
     // One of the user's may name a sample the bank does not hold yet.
     Ok(json!({"warnings": s.load_samples()}))
@@ -687,7 +701,7 @@ mod tests {
     fn eq_response_is_the_sum_of_the_bands() {
         let mut eq = Plugin::new(PluginKind::ParametricEq);
         assert!([20.0, 1000.0, 20000.0].into_iter().all(|hz| eq_response(&eq, 48000.0)(hz).abs() < 1e-3), "flat by default");
-        load(&mut eq, "Smile").unwrap();
+        load(&mut eq, "Smile", None).unwrap();
         let curve = eq_response(&eq, 48000.0);
         assert!((curve(700.0) + 4.0).abs() < 0.5 && curve(25.0) > 3.0 && curve(19000.0) > 3.0, "{} {} {}", curve(25.0), curve(700.0), curve(19000.0));
     }
@@ -709,6 +723,36 @@ mod tests {
             assert!(s.execute("preset.apply", &bad).is_err(), "{bad}");
         }
         assert!(s.execute("preset.list", &json!({"kind": "nope"})).is_err());
+    }
+
+    #[test]
+    fn a_preset_of_another_plugin_with_the_same_name_is_refused() {
+        let mut s = Session::default();
+        let channel = s.execute("channel.add", &json!({"kind": "additive"})).unwrap()["channel"].as_u64().unwrap();
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "multiband"})).unwrap();
+        let before = s.project.clone();
+        let refused = s.execute("preset.apply", &json!({"channel": channel, "kind": "fm", "name": "Bell"}));
+        assert!(matches!(&refused, Err(Error::BadParam(m)) if m.contains("FM")), "{refused:?}");
+        assert!(s.execute("preset.apply", &json!({"insert": 1, "slot": 0, "kind": "limiter", "name": "Loud"})).is_err());
+        for kind in [json!("nope"), json!(null), json!(3), json!(true), json!(["fm"]), json!({"id": "fm"})] {
+            let refused = s.execute("preset.apply", &json!({"channel": channel, "kind": kind, "name": "Bell"}));
+            assert!(matches!(refused, Err(Error::BadParam(_))), "{kind}: {refused:?}");
+        }
+        assert_eq!(*s.project, *before, "nothing loaded");
+        // The right kind loads its own preset.
+        s.execute("preset.apply", &json!({"channel": channel, "kind": "additive", "name": "Bell"})).unwrap();
+        s.execute("preset.apply", &json!({"insert": 1, "slot": 0, "kind": "multiband", "name": "Loud"})).unwrap();
+        let preset = |kind, name| {
+            let mut plugin = Plugin::new(kind);
+            load(&mut plugin, name, None).map(|()| plugin)
+        };
+        assert_eq!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
+        assert_eq!(s.project.mixer[1].effects[0].plugin, preset(PluginKind::Multiband, "Loud").unwrap());
+        // Without a kind, the name is looked up in whatever plugin is there, as before.
+        s.execute("channel.param", &json!({"channel": channel, "param": 0, "value": 0})).unwrap();
+        assert_ne!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
+        s.execute("preset.apply", &json!({"channel": channel, "name": "Bell"})).unwrap();
+        assert_eq!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
     }
 
     #[test]
