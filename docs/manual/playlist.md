@@ -286,6 +286,8 @@ Use it to save processor load on a finished track.
   with the project, so **Unfreeze** brings them back after a save and reload too, not only by undo.
 - **Unfreeze** removes the frozen clip from the current arrangement and unmutes its originals.
   If another clip uses the render, its channel stays available. The WAV stays on disk.
+- Until then the originals are left out when you edit a clip group they are in, and when
+  **Select all** or another command selects clips.
 - Clips that were muted when you froze the track are left alone.
 - While a track is frozen, edits to its channels and effects are not heard on it until you unfreeze
   and freeze again.

@@ -798,6 +798,32 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A clip group and the commands that pick clips reach the clips a track shows, not the
+    /// originals a freeze keeps muted behind its audio.
+    #[test]
+    fn frozen_originals_stay_out_of_clip_groups_and_picked_clips() {
+        let (mut s, dir) = saved_session("freeze-groups");
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        for track in [0, 1] {
+            s.execute("playlist.addClip", &json!({"track": track, "start": 0})).unwrap();
+        }
+        s.execute("playlist.group", &json!({"clips": [0, 1]})).unwrap();
+        let original = s.project.clips[0].clone();
+        s.execute("playlist.freezeTrack", &json!({"track": 0, "tail": 0})).unwrap();
+        assert!(s.project.clips[0].frozen_original());
+        for muted in [true, false] {
+            s.execute("playlist.muteClips", &json!({"clips": [1], "muted": muted})).unwrap();
+            assert!(s.project.clips[0].muted && s.project.clips[1].muted == muted, "the original would sound on top of its render");
+        }
+        for (id, picked) in [("playlist.selectClipsInTime", json!([1, 2])), ("pattern.selectInPlaylist", json!([1]))] {
+            assert_eq!(s.execute(id, &json!({"start": 0, "end": 96})).unwrap()["clips"], picked, "{id}");
+        }
+        assert_eq!(s.execute("playlist.removeClips", &json!({"clips": [1]})).unwrap()["removed"], 1);
+        assert_eq!(s.execute("playlist.unfreezeTrack", &json!({"track": 0})).unwrap()["restored"], 1);
+        assert_eq!(s.project.clips, [original]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_track_freezes_to_audio_that_plays_the_same_and_thaws_to_what_it_was() {
         let (mut s, dir) = saved_session("freeze");

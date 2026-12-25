@@ -716,7 +716,7 @@ fn insert_silence(s: &mut Session, p: &Value, whole: bool) -> Result<Value> {
 /// Every clip that sounds inside the range (with the rest of its group): the playlist selects them.
 fn select_clips_in_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
-    let inside = s.project.clips.iter().enumerate().filter(|(_, c)| c.start < to && c.end() > from).map(|(i, _)| i).collect();
+    let inside = s.project.clips.iter().enumerate().filter(|(_, c)| !c.frozen_original() && c.start < to && c.end() > from).map(|(i, _)| i).collect();
     let clips = crate::workspace::grouped(&s.project, inside, in_sight(p)?);
     Ok(select_clips(s, clips))
 }
