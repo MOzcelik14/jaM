@@ -622,7 +622,7 @@ pub struct Renderer {
     /// The highest of those since the interface last read them ([`Renderer::snapshot`]): a hit that
     /// falls between two frames still reaches the meters and their peak hold.
     held: Vec<[f32; 2]>,
-    /// The last block of the master output, mono, thinned to about [`SCOPE`] points (for a scope).
+    /// The last block of the master output, mono, thinned to about `SCOPE` points (for a scope).
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
@@ -939,7 +939,7 @@ impl Renderer {
         self.sample_rate
     }
 
-    /// The ring a host's input callback pushes the live input into for monitoring ([`monitor`]).
+    /// The ring a host's input callback pushes the live input into for monitoring (`monitor`).
     pub fn monitor_ring(&self) -> Arc<MonitorRing> {
         self.monitor.ring.clone()
     }
@@ -951,7 +951,7 @@ impl Renderer {
     }
 
     /// The frames by which the output is late: the delay of the effects that look ahead on the
-    /// longest way to the selected output, which every other way is held back to ([`pdc`]). An offline
+    /// longest way to the selected output, which every other way is held back to (`pdc`). An offline
     /// render cuts that much from its start.
     pub fn latency(&self) -> usize {
         self.pdc.output.get(self.output_insert.unwrap_or(0)).copied().unwrap_or(0)
@@ -3064,6 +3064,10 @@ impl Renderer {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
             unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
+            // Before the pan, so pan still means the left and right of the screen.
+            if ins.swap {
+                std::mem::swap(l, r);
+            }
             if ins.width != 1.0 {
                 let w = ins.width.clamp(0.0, 2.0);
                 for (a, b) in l.iter_mut().zip(r.iter_mut()) {
@@ -3409,7 +3413,7 @@ fn placed_after(clip: &Clip, auto: &AutomationClip, pos: f64, tempo: f32) -> Opt
     let origin = f64::from(clip.start) - f64::from(clip.offset);
     let after = auto.points.partition_point(|p| origin + f64::from(p.tick) <= pos);
     match (after.checked_sub(1).and_then(|i| auto.points.get(i)), auto.points.get(after)) {
-        (Some(a), Some(b)) => Some(auto.lfo.apply(a.level_after(b, pos - (origin + f64::from(a.tick))), pos - origin, tempo)),
+        (Some(a), Some(b)) => Some(auto.output(a.level_after(b, pos - (origin + f64::from(a.tick))), pos - origin, tempo)),
         _ => auto.value_after(pos - origin, tempo),
     }
 }
@@ -3653,14 +3657,14 @@ impl TempoMap {
     /// the same curves. (A clip's name, colour or group, and the rest of a project, however large,
     /// are not compared.)
     pub(crate) fn fits(was: &Project, now: &Project) -> bool {
-        type Timing<'a> = ((Tick, Tick, Tick, bool, Option<Tick>), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo);
+        type Timing<'a> = ((Tick, Tick, Tick, bool, Option<Tick>), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo, f32, f32);
         fn tempo_clips(p: &Project) -> impl Iterator<Item = Timing<'_>> {
             p.clips.iter().filter_map(move |clip| {
                 let ClipSource::Automation { index } = clip.source else { return None };
                 let auto = p.automation.get(index).filter(|auto| auto.target == Target::Tempo)?;
                 // A signature change can move or remove the handover inside the last step.
                 let placed = (clip.start, clip.len, clip.offset, clip.muted, clip.automation_tail_start(p));
-                Some((placed, p.tracks.get(clip.track).map(|_| !p.track_audible(clip.track)), auto.points.as_slice(), &auto.lfo))
+                Some((placed, p.tracks.get(clip.track).map(|_| !p.track_audible(clip.track)), auto.points.as_slice(), &auto.lfo, auto.min, auto.max))
             })
         }
         std::ptr::eq(was, now) || (was.tempo.to_bits() == now.tempo.to_bits() && tempo_clips(was).eq(tempo_clips(now)))

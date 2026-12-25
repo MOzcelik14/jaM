@@ -302,6 +302,9 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
         if curve.target != head.target {
             return Err(Error::BadParam(format!("clip {j} drives another parameter than clip {at}")));
         }
+        if (curve.min, curve.max) != (head.min, head.max) {
+            return Err(Error::BadParam(format!("clip {j} has a different output range from clip {at}: merging requires matching Min and Max settings")));
+        }
         if b.start != a.end() {
             return Err(Error::BadParam(format!("clip {j} does not start where clip {i} ends: only clips that meet are merged")));
         }
@@ -405,7 +408,15 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
     // As `playlist.addClip` places a clip: one as long as its curve (or a bar) follows its end.
     let trimmed = len != len.max(project.bars().at(start).len);
     let placed = Clip { start, len, offset: 0, source, audio: AudioProps { automation_trimmed: Some(trimmed), ..AudioProps::default() }, ..first.clone() };
-    let merged = AutomationClip { name: head.name.clone(), color: head.color, target: head.target.clone(), points, ..AutomationClip::default() };
+    let merged = AutomationClip {
+        name: head.name.clone(),
+        color: head.color,
+        target: head.target.clone(),
+        min: head.min,
+        max: head.max,
+        points,
+        ..AutomationClip::default()
+    };
     let made = project.automation.len();
     let project = s.edit();
     project.automation.push(merged);
@@ -615,6 +626,25 @@ mod tests {
     /// The points of the merged curve (the fourth), levels in thousandths.
     fn merged_points(s: &Session) -> Vec<(u32, i32)> {
         s.project.automation[3].points.iter().map(|pt| (pt.tick, (pt.value * 1000.0).round() as i32)).collect()
+    }
+
+    #[test]
+    fn merging_preserves_a_shared_output_range_and_refuses_different_ranges() {
+        let mut s = Session::default();
+        for i in 0..2 {
+            run(&mut s, "automation.add", json!({"target": {"type": "insert-volume", "insert": 1}, "points": [[0, 0.0], [192, 1.0]]}));
+            run(&mut s, "playlist.addClip", json!({"automation": i, "track": 0, "start": i * 192, "len": 192}));
+        }
+        run(&mut s, "automation.range", json!({"automation": 0, "min": 0.8, "max": 0.4}));
+        let before = s.project.clone();
+        let merge = json!({"clips": [0, 1]});
+        assert!(s.execute("playlist.mergeAutomation", &merge).unwrap_err().to_string().contains("different output range"));
+        assert_eq!(s.project, before);
+
+        run(&mut s, "automation.range", json!({"automation": 1, "min": 0.8, "max": 0.4}));
+        let heard: Vec<_> = (0..384).map(|pos| automated(&s, 0, pos)).collect();
+        run(&mut s, "playlist.mergeAutomation", merge);
+        assert!(plays(&s, 0, &heard), "the inverted ramps and the jump at tick 192");
     }
 
     #[test]

@@ -82,6 +82,9 @@ pub(crate) struct State {
     /// drawn); and what the last one found, in seconds.
     pub measuring: Option<f64>,
     pub analysis: Option<std::thread::JoinHandle<Result<f64, String>>>,
+    /// The frame that started the analysis, and the frame now (passes a frame reruns share one).
+    analysing_since: u64,
+    pub frame: u64,
     pub measured: Option<Result<f64, String>>,
 }
 
@@ -221,11 +224,12 @@ impl LoopcraftApp {
     /// the chosen input channel heard, on a thread of its own, and what it finds is taken up in
     /// a frame after.
     fn end_measurement(&mut self) {
-        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+        // Taken up in a frame after the one that started it: a pass the frame reruns is the same frame.
+        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) && self.rec.frame > self.rec.analysing_since {
             let done = self.rec.analysis.take().map(|job| job.join().unwrap_or_else(|_| Err("The measurement failed".into())));
             self.rec.measured = done;
         }
-        if !self.rec.measuring.is_some_and(|until| self.now >= until) {
+        if !self.rec.measuring.is_some_and(|until| self.now >= until) || self.recorder.as_ref().is_some_and(|input| !input.measurement_ready()) {
             return;
         }
         self.rec.measuring = None;
@@ -245,7 +249,7 @@ impl LoopcraftApp {
             })
         };
         match std::thread::Builder::new().name("lc-round-trip".into()).spawn(find) {
-            Ok(job) => self.rec.analysis = Some(job),
+            Ok(job) => (self.rec.analysis, self.rec.analysing_since) = (Some(job), self.rec.frame),
             Err(e) => self.rec.measured = Some(Err(format!("The measurement could not run: {e}"))),
         }
     }
@@ -363,7 +367,11 @@ mod tests {
         let input = Input::default();
         input.0.borrow_mut().heard.sample_rate = RATE;
         let (host, output) = (input.clone(), Output(input.clone()));
-        let mut rig = Rig::hosted(session, 0.01, move |app| app.with_audio_recorder(Box::new(host)).with_audio_settings(Box::new(output)));
+        let mut rig = Rig::hosted(session, 0.01, move |mut app| {
+            app.attach_audio_recorder(Box::new(host));
+            app.attach_audio_settings(Box::new(output));
+            app
+        });
         rig.run("transport.tempo", json!({"bpm": 120}));
         rig.run("transport.mode", json!({"mode": "song"}));
         (rig, input, dir)
@@ -371,21 +379,28 @@ mod tests {
 
     #[test]
     fn tempo_menu_explains_when_half_speed_is_suspended() {
-        use egui::accesskit::Role;
-        use egui_kittest::kittest::Queryable;
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
 
-        let (mut rig, _, _) = rig("half-speed-menu");
+        let (mut rig, _, dir) = rig("half-speed-menu");
+        let checked = |rig: &Rig, label: &str| {
+            let entry = rig.h.get_by_role_and_label(Role::MenuItemCheckBox, label);
+            assert_eq!(entry.accesskit_node().toggled(), Some(Toggled::True));
+        };
         rig.run("options.recordAudio", json!({"on": true}));
         rig.click("transport.record");
         let tempo = rig.rect("transport.tempo").center();
         rig.pick(tempo, "transport.tempo.menu", "halfSpeed");
+        assert!(rig.h.query_by_role_and_label(Role::Menu, "Edit").is_none(), "the field must not leave a second menu open");
         rig.click_at(tempo, json!({"button": "secondary"}));
-        rig.h.get_by_role_and_label(Role::MenuItem, "Half speed (suspended while audio recording is armed)");
+        checked(&rig, "Half speed (suspended while audio recording is armed)");
         rig.key("Escape");
         rig.click("transport.record");
         rig.click_at(tempo, json!({"button": "secondary"}));
-        rig.h.get_by_role_and_label(Role::MenuItem, "Half speed");
+        checked(&rig, "Half speed");
         assert!(rig.app().session.with_renderer(|r| r.half_speed()));
+        drop(rig);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Silence at `rate` with a click `at` frames in, on the channel `on` of `of`.
@@ -493,7 +508,7 @@ mod tests {
         assert_eq!(stacked, [(96, 2, true, true), (96, 2, true, true), (96, 2, true, true), (96, 2, false, true)]);
         // The clip menu of the one on top makes the next take the one that plays (round to the
         // first), and lets the others go.
-        let (top, fourth) = (format!("playlist.clip{}", clips + 3), project.clips[clips + 3].source.clone());
+        let (top, fourth) = (format!("playlist.clip.{}", clips + 3), project.clips[clips + 3].source.clone());
         rig.run("playlist.zoomSelection", json!({"clips": [clips + 3]}));
         rig.click(&format!("{top}.menu"));
         rig.click("playlist.menu.nextTake");
@@ -636,7 +651,12 @@ mod tests {
         input.0.borrow_mut().level = 0.1;
         rig.frames(2);
         assert!(rig.app().rec.clipped && rig.app().rec.level == 0.1);
-        rig.click("settings.audio.clip");
+        let meter = rig.rect("settings.audio.level");
+        let clip = rig.rect("settings.audio.level.clip");
+        let track = rig.rect("settings.audio.monitorTrack");
+        assert!(clip.height() >= track.height() && clip.width() >= track.height(), "clear clip should be a control-sized target: {clip:?} beside {track:?}");
+        assert!(meter.contains_rect(clip) && meter.width() > clip.width() * 2.0 && !meter.intersects(track), "the level needs room beside the clip light");
+        rig.click("settings.audio.level.clip");
         assert!(!rig.app().rec.clipped);
         // Switched off from the settings, nothing is passed on any more.
         rig.click("settings.audio.monitor");
@@ -827,7 +847,8 @@ mod tests {
         let dir = sandbox("async_input_probe");
         let probes = Rc::new(RefCell::new(0));
         let ready = Rc::new(RefCell::new(None));
-        let mut app = LoopcraftApp::new(Session::default()).with_audio_recorder(Box::new(AsyncInput { probes: probes.clone(), ready: ready.clone() }));
+        let mut app = LoopcraftApp::new(Session::default());
+        app.attach_audio_recorder(Box::new(AsyncInput { probes: probes.clone(), ready: ready.clone() }));
 
         // Startup with monitoring off and settings closed never probes the capture device.
         app.follow_input();

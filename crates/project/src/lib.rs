@@ -33,6 +33,8 @@ pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 pub const PPQ: u32 = 96;
 /// One step-sequencer step (a sixteenth note).
 pub const STEP: u32 = PPQ / 4;
+/// How many colour groups notes come in ([`Note::color`]).
+pub const NOTE_COLORS: u8 = 16;
 /// The key a step-sequencer step plays (C5 in LoopCraft's octave numbering, MIDI 60).
 pub const ROOT_KEY: u8 = 60;
 /// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
@@ -73,6 +75,10 @@ pub struct Note {
     /// to its own key over the channel's porta time. Left out of the file when off.
     #[serde(skip_serializing_if = "is_false")]
     pub porta: bool,
+    /// The note's colour group, 0 to [`NOTE_COLORS`] − 1: the piano roll tints the note by it and
+    /// selects by it, so overlapping notes can be edited apart. Left out of the file at 0.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub color: u8,
 }
 
 impl Default for Note {
@@ -90,6 +96,7 @@ impl Default for Note {
             muted: false,
             slide: false,
             porta: false,
+            color: 0,
         }
     }
 }
@@ -411,6 +418,10 @@ fn is_zero_f32(x: &f32) -> bool {
     *x == 0.0
 }
 
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -522,12 +533,24 @@ impl Scale {
     pub fn units(&self, level: f32) -> f32 {
         // (A level that is no number is the bottom of the range, not a number that is none either.)
         let v = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
-        if self.fader { (v / 0.8).powi(2) } else { self.min + v * (self.max - self.min) }
+        if self.fader {
+            (v / 0.8).powi(2)
+        } else if v == 1.0 {
+            self.max
+        } else {
+            self.min + v * (self.max - self.min)
+        }
     }
 
     /// The curve level that stands for `units`.
     pub fn level(&self, units: f32) -> f32 {
-        let level = if self.fader { units.max(0.0).sqrt() * 0.8 } else { (units - self.min) / (self.max - self.min).max(1e-9) };
+        let level = if self.fader {
+            units.max(0.0).sqrt() * 0.8
+        } else if self.min == self.max || !units.is_finite() {
+            0.0
+        } else {
+            ((units - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+        };
         if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
     }
 }
@@ -536,12 +559,82 @@ impl Scale {
 pub const PITCH_BEND: u8 = 128;
 
 /// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
-/// channel `channel` (0..=15) moves `target` across its range.
+/// channel `channel` (0..=15) moves `target` across its range, shaped by `mapping`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
+    /// (Projects saved before links had one load as [`Mapping::Default`].)
+    #[serde(default, skip_serializing_if = "Mapping::is_default")]
+    pub mapping: Mapping,
+}
+
+/// How a linked controller's position (0..1) becomes its parameter's level (0..1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mapping {
+    /// One to one.
+    #[default]
+    Default,
+    /// The other way round: the bottom of the controller is the top of the range.
+    Inverted,
+    /// More sensitive at the low end.
+    Log,
+    /// More sensitive at the high end.
+    InvertedLog,
+    /// The bottom of the range until the controller passes halfway, then the top.
+    Switch,
+    /// The controller sweeps the lower half of the range.
+    FirstHalf,
+    /// The controller sweeps the upper half of the range.
+    LastHalf,
+}
+
+impl Mapping {
+    pub const ALL: [Mapping; 7] =
+        [Mapping::Default, Mapping::Inverted, Mapping::Log, Mapping::InvertedLog, Mapping::Switch, Mapping::FirstHalf, Mapping::LastHalf];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mapping::Default => "Default",
+            Mapping::Inverted => "Inverted",
+            Mapping::Log => "Log scale",
+            Mapping::InvertedLog => "Inverted log scale",
+            Mapping::Switch => "Switch",
+            Mapping::FirstHalf => "First half",
+            Mapping::LastHalf => "Last half",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Mapping::Default
+    }
+
+    /// The level a controller at `value` gives. A value that is no number is the bottom of the
+    /// controller, as [`Scale::units`] takes it.
+    pub fn apply(self, value: f32) -> f32 {
+        // How far the log curves bend: Log gives about 0.74 at mid-travel, Inverted log about 0.24.
+        const BEND: f32 = 9.0;
+        let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        let level = match self {
+            Mapping::Default => v,
+            Mapping::Inverted => 1.0 - v,
+            Mapping::Log => (BEND * v).ln_1p() / BEND.ln_1p(),
+            Mapping::InvertedLog => (v * BEND.ln_1p()).exp_m1() / BEND,
+            Mapping::Switch => {
+                if v > 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Mapping::FirstHalf => v * 0.5,
+            Mapping::LastHalf => 0.5 + v * 0.5,
+        };
+        // (The log curves may round a hair past the ends.)
+        level.clamp(0.0, 1.0)
+    }
 }
 
 /// What a control of the user's own control surface looks like and how it moves.
@@ -624,9 +717,22 @@ impl Project {
             let Some(clip) = self.automation.get(i) else { continue };
             let Some(scale) = self.automation_scale(&clip.target) else { continue };
             let Some(clip) = self.automation.get_mut(i) else { continue };
-            for point in &mut clip.points {
-                if let Some(moved) = follow(scale.units(point.value)) {
-                    point.value = scale.level(moved);
+            let range = clip.output_range();
+            let moved_level = |level| follow(scale.units(level)).map_or(level, |row| scale.level(row));
+            if range.min == range.max {
+                clip.min = moved_level(range.min);
+                clip.max = clip.min;
+                continue;
+            }
+            // A channel can move outside the clip's range. Widen it just enough for the
+            // new point levels, keeping the direction of an inverted clip.
+            let levels = clip.points.iter().map(|point| moved_level(range.units(point.value))).collect::<Vec<_>>();
+            let (lo, hi) = levels.iter().fold((range.min.min(range.max), range.min.max(range.max)), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            (clip.min, clip.max) = if range.min < range.max { (lo, hi) } else { (hi, lo) };
+            let updated = clip.output_range();
+            for (point, moved) in clip.points.iter_mut().zip(levels) {
+                if updated.units(point.value) != moved {
+                    point.value = updated.level(moved);
                 }
             }
         }
@@ -942,6 +1048,8 @@ pub struct Insert {
     pub pan: f32,
     /// Reverses the polarity of both sides after the level and pan, to line up recordings that cancel.
     pub invert: bool,
+    /// Exchanges the left and right sides after the effects, before the width, level and pan.
+    pub swap: bool,
     /// Stereo width, before the level and pan: 0 = mono, 1 = as it comes, 2 = twice the side signal.
     pub width: f32,
     pub muted: bool,
@@ -954,14 +1062,15 @@ pub struct Insert {
 
 impl PartialEq for Insert {
     fn eq(&self, other: &Self) -> bool {
-        let Insert { instance: _, name, color, volume, pan, invert, width, muted, solo, effects, to_master, sends } = self;
-        (name, color, volume, pan, invert, width, muted, solo, effects, to_master, sends)
+        let Insert { instance: _, name, color, volume, pan, invert, swap, width, muted, solo, effects, to_master, sends } = self;
+        (name, color, volume, pan, invert, swap, width, muted, solo, effects, to_master, sends)
             == (
                 &other.name,
                 &other.color,
                 &other.volume,
                 &other.pan,
                 &other.invert,
+                &other.swap,
                 &other.width,
                 &other.muted,
                 &other.solo,
@@ -981,6 +1090,7 @@ impl Default for Insert {
             volume: 1.0,
             pan: 0.0,
             invert: false,
+            swap: false,
             width: 1.0,
             muted: false,
             solo: false,
@@ -1278,14 +1388,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mixer_tracks_reversed_polarity_is_saved_and_older_files_load_it_off() {
+    fn a_mixer_tracks_reversed_polarity_and_swap_are_saved_and_older_files_load_them_off() {
         let mut p = Project::default();
         p.mixer[2].invert = true;
+        p.mixer[3].swap = true;
         let json = serde_json::to_string(&p).unwrap();
         let reopened = serde_json::from_str::<Project>(&json).unwrap();
         assert!(reopened.mixer[2].invert && !reopened.mixer[1].invert);
+        assert!(reopened.mixer[3].swap && !reopened.mixer[2].swap);
+        assert_ne!(reopened.mixer[3], Insert { swap: false, ..reopened.mixer[3].clone() });
         let old: Insert = serde_json::from_str(r#"{"name": "Kick", "volume": 0.5}"#).unwrap();
-        assert!(!old.invert && old.width == 1.0);
+        assert!(!old.invert && !old.swap && old.width == 1.0);
     }
 
     #[test]
@@ -1456,6 +1569,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), flagged);
         // A note from before the flag is a plain one.
         assert!(!serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60, "slide": true}"#).unwrap().porta);
+    }
+
+    #[test]
+    fn a_note_writes_its_color_group_only_when_it_is_not_the_first() {
+        assert!(serde_json::to_value(Note::default()).unwrap().get("color").is_none());
+        let grouped = Note { color: 3, ..Note::default() };
+        let json = serde_json::to_string(&grouped).unwrap();
+        assert!(json.contains("\"color\":3"), "{json}");
+        assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), grouped);
+        // A note from before the groups is in the first.
+        assert_eq!(serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60}"#).unwrap().color, 0);
     }
 
     #[test]

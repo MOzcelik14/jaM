@@ -50,7 +50,8 @@ use crate::{Error, Result, Session, prefs};
 /// menu (the order of `commands::CORE`) and run [`import_midi`] and [`export_midi`].
 pub(crate) const IMPORT_PARAMS: &str = "path, mode? (appendChannels|newProject|intoPattern), split? (byTrack|byChannel|single; by track unless the file is format 0), \
      patterns? (one|perBars(N)|byMarkers; `bars` gives N too), tempo? (take the file's tempo map; false for intoPattern unless given), quantize? (a grid in ticks), \
-     soundfont? (path of an .sf2: every channel plays its preset of the file's program), tick? (where it lands), track? (the playlist track of its clips), \
+     soundfont? (path of an .sf2: every channel plays its preset of the file's program), \
+     parts? (not for intoPattern: the places of the parts brought in, as view.midiImport lists them, from 0; all when omitted), tick? (where it lands), track? (the playlist track of its clips), \
      intoPattern: channel?, pattern?, part? (one track or channel of the file; all of them merged when omitted), channels? (the MIDI channels 1 to 16 whose notes are taken; all when omitted). Answers channels, patterns, notes, bpm, dropped, warnings";
 
 pub(crate) const EXPORT_PARAMS: &str = "path, what? (song|pattern|channel; channel is the piano roll's score, one channel of the selected pattern; `mode` says the same), channel? (for channel: the selected one when omitted), split? (byChannel|single: one track for all), expand? (true writes what is heard: arpeggios, echoes, layers, swing)";
@@ -144,6 +145,9 @@ pub struct ImportOptions {
     pub channel: Option<usize>,
     pub pattern: Option<usize>,
     pub part: Option<usize>,
+    /// [`Mode::NewProject`] and [`Mode::AppendChannels`]: the parts brought in, by their places in
+    /// the dialog's list (sorted, each once); all of them when not given.
+    pub parts: Option<Vec<usize>>,
     /// [`Mode::IntoPattern`]: the MIDI channels (1 to 16) of the file whose notes are taken, before
     /// any are merged: all of them unless chosen.
     pub channels: Vec<u8>,
@@ -167,6 +171,7 @@ impl Default for ImportOptions {
             channel: None,
             pattern: None,
             part: None,
+            parts: None,
             channels: (1..=16).collect(),
             channel_id: None,
         }
@@ -214,6 +219,18 @@ impl ImportOptions {
                 channels.sort_unstable();
                 channels.dedup();
                 self.channels = channels;
+            }
+        }
+        match p.get("parts") {
+            None => {}
+            Some(Value::Null) => self.parts = None,
+            Some(list) => {
+                let bad = || Error::BadParam("'parts' must be a list of the places of parts in the file, from 0".into());
+                let list = list.as_array().ok_or_else(bad)?;
+                let mut parts = list.iter().map(|at| at.as_u64().and_then(|at| usize::try_from(at).ok()).ok_or_else(bad)).collect::<Result<Vec<usize>>>()?;
+                parts.sort_unstable();
+                parts.dedup();
+                self.parts = Some(parts);
             }
         }
         self.channel_id = match p.get("channel_id") {
@@ -1136,9 +1153,19 @@ impl Part {
 /// lengthened the notes held under it, and `grid` (ticks, above 1) has moved their starts. With
 /// `controllers`, the file's controllers too (what no part takes of them is counted); without,
 /// none (the dialog lists the parts by name). Only the notes and controllers of the MIDI channels
-/// in `chosen` (bits, the first channel lowest) are taken. `order` is the file's own tick of each
-/// track's changes ([`load_in_order`]).
-fn parts((smf, order): (&midi::Smf, &[Vec<u32>]), split: Split, stem: &str, grid: u32, controllers: bool, chosen: u16, r: &mut Report) -> (Vec<Part>, Feeds) {
+/// in `chosen` (bits, the first channel lowest) are taken, and none of the parts whose keys are
+/// `left_out` (their notes are counted). `order` is the file's own tick of each track's changes
+/// ([`load_in_order`]).
+fn parts(
+    (smf, order): (&midi::Smf, &[Vec<u32>]),
+    split: Split,
+    stem: &str,
+    grid: u32,
+    controllers: bool,
+    chosen: u16,
+    left_out: &BTreeSet<usize>,
+    r: &mut Report,
+) -> (Vec<Part>, Feeds) {
     let chose = |ch: usize| chosen & 1u16.checked_shl(ch as u32).unwrap_or(0) != 0;
     let mut parts: BTreeMap<usize, Part> = BTreeMap::new();
     let mut room = MAX_NOTES;
@@ -1157,7 +1184,18 @@ fn parts((smf, order): (&midi::Smf, &[Vec<u32>]), split: Split, stem: &str, grid
             }
         }
         let mut setups = setups(track, order.get(t).map_or(&[], Vec::as_slice), smf.ticks, controllers, r);
+        // A mixing track has no selectable part, so its controllers still reach the selected tracks.
+        let excluded_track = split == Split::ByTrack && left_out.contains(&t);
         for (ch, (notes, setup)) in by_channel.iter().zip(&mut setups).enumerate() {
+            if excluded_track {
+                r.lost("controller changes of parts left out", setup.controls.len());
+                if !setup.wheel.is_empty() {
+                    let (_, moves, lost) = bends(&setup.wheel);
+                    r.lost("pitch bend of parts left out", moves);
+                    r.lost("other controllers", lost);
+                }
+                continue;
+            }
             if let Some(first) = notes.iter().map(|n| n.start).min() {
                 let at = first_notes.entry((sequence, ch)).or_insert(first);
                 *at = (*at).min(first);
@@ -1189,6 +1227,10 @@ fn parts((smf, order): (&midi::Smf, &[Vec<u32>]), split: Split, stem: &str, grid
                 _ => String::new(),
             });
             if !chose(ch) {
+                continue;
+            }
+            if left_out.contains(&key) {
+                r.lost("notes of parts left out", notes.len());
                 continue;
             }
             let drums = ch == usize::from(midi::DRUMS);
@@ -1301,6 +1343,21 @@ fn parts((smf, order): (&midi::Smf, &[Vec<u32>]), split: Split, stem: &str, grid
         part.notes.sort_by_key(|n| (n.start, n.key));
     }
     (parts, feeds)
+}
+
+/// The parts of a file as the dialog lists them: every one, by name only.
+fn listed(smf: &midi::Smf, split: Split, stem: &str) -> Vec<Part> {
+    parts((smf, &[]), split, stem, 0, false, u16::MAX, &BTreeSet::new(), &mut Report::default()).0
+}
+
+/// The keys of the parts of `listed` that `parts` (places in that list) leaves out: none when it
+/// is not given. A place past the end of the list is refused.
+fn left_out(listed: &[Part], parts: Option<&[usize]>) -> Result<BTreeSet<usize>> {
+    let Some(parts) = parts else { return Ok(BTreeSet::new()) };
+    if let Some(at) = parts.iter().find(|at| **at >= listed.len()) {
+        return Err(Error::BadParam(format!("'parts': the file has {} parts, none at {at}", listed.len())));
+    }
+    Ok(listed.iter().enumerate().filter(|(at, _)| !parts.contains(at)).map(|(_, part)| part.key).collect())
 }
 
 /// The SoundFont at `path`, loaded if the session does not hold it yet; none for no path.
@@ -1693,12 +1750,16 @@ fn import(s: &mut Session, path: &str, o: &ImportOptions) -> Result<Value> {
     // Into a pattern, the part asked for is the one at that place in the dialog's list, which is of
     // every channel: what the chosen ones leave out of the file can move the others up.
     let part = match o.part.filter(|_| o.mode == Mode::IntoPattern) {
-        Some(at) => Some(
-            parts((&smf, &[]), split, &name, 0, false, u16::MAX, &mut Report::default()).0.get(at).map(|part| part.key).ok_or_else(|| missing("part", at))?,
-        ),
+        Some(at) => Some(listed(&smf, split, &name).get(at).map(|part| part.key).ok_or_else(|| missing("part", at))?),
         None => None,
     };
-    let (mut parts, feeds) = parts((&smf, &order), split, &name, o.quantize, true, o.chosen(), &mut r);
+    // Into a project, the parts asked for are those at their places in the dialog's list too.
+    let left_out = match o.parts.as_deref().filter(|_| o.mode != Mode::IntoPattern) {
+        Some([]) => return Err(Error::BadParam("'parts' leaves out every part of the file".into())),
+        Some(parts) => left_out(&listed(&smf, split, &name), Some(parts))?,
+        None => BTreeSet::new(),
+    };
+    let (mut parts, feeds) = parts((&smf, &order), split, &name, o.quantize, true, o.chosen(), &left_out, &mut r);
     // (Only notes for a pattern are of chosen channels: those of the others may be all there are.)
     if parts.is_empty() && o.chosen() == u16::MAX {
         return Err(Error::Io(format!("{path}: the file holds no notes")));
@@ -1776,18 +1837,25 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"open": false}));
     }
     let shown = s.view.midi_import.clone();
-    let path = match (text(p, "path"), &shown) {
+    let requested_path = text(p, "path");
+    let path = match (requested_path, &shown) {
         (Some(path), _) => path.to_string(),
         (None, Some(shown)) => shown.path.clone(),
         (None, None) => return Err(Error::BadParam("'path' is required".into())),
     };
-    let o = shown.filter(|shown| shown.path == path).map_or_else(ImportOptions::default, |shown| shown.options).with(p)?;
+    let kept = shown.filter(|shown| shown.path == path).map(|shown| shown.options);
+    let mut o = kept.clone().unwrap_or_default().with(p)?;
+    // Opening a file again or changing its split starts with every part selected.
+    if p.get("parts").is_none() && (requested_path.is_some() || kept.is_some_and(|kept| kept.split != o.split)) {
+        o.parts = None;
+    }
     let smf = load(&path)?;
     let split = o.split.unwrap_or(if smf.format == 0 { Split::ByChannel } else { Split::ByTrack });
-    let listed = parts((&smf, &[]), split, &stem(&path), 0, false, u16::MAX, &mut Report::default()).0;
+    let listed = listed(&smf, split, &stem(&path));
     if listed.is_empty() {
         return Err(Error::Io(format!("{path}: the file holds no notes")));
     }
+    left_out(&listed, o.parts.as_deref())?;
     // Into a pattern, a part of several MIDI channels leaves the channels to choose.
     let channels: BTreeSet<usize> = listed.iter().flat_map(|part| part.sources.iter()).filter(|(_, notes)| **notes > 0).map(|((_, ch), _)| *ch).collect();
     if choose == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {

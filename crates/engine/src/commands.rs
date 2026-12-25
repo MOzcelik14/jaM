@@ -3,13 +3,13 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin,
-    PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
+    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, NOTE_COLORS, Note, Pattern,
+    Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
 };
 use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
-use crate::steps::{MANY, each};
+use crate::steps::{MANY, each, is_step};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, midiio, prefs, templates};
 
 #[derive(Clone, Copy)]
@@ -23,6 +23,9 @@ pub struct Command {
     pub params: &'static str,
     /// Whether a project change made by this command is an undo step.
     pub history: bool,
+    /// Whether a run under the drag key of the gesture in progress starts from the project as the
+    /// gesture found it, so the command's amounts are totals since the gesture began.
+    pub from_gesture_base: bool,
     /// Where the shortcut works: empty for everywhere, else only while that place has the keyboard
     /// ([`PLAYLIST_GRID`]). There the place runs the command itself, with what it knows (its
     /// cursor); a shortcut only clashes with the shortcuts of commands of the same place.
@@ -42,11 +45,17 @@ pub(crate) const fn cmd(
     params: &'static str,
     run: fn(&mut Session, &Value) -> Result<Value>,
 ) -> Command {
-    Command { id, label, menu, shortcut, params, history: true, scope: "", run }
+    Command { id, label, menu, shortcut, params, history: true, from_gesture_base: false, scope: "", run }
 }
 
 pub(crate) const fn no_history(mut c: Command) -> Command {
     c.history = false;
+    c
+}
+
+/// Marks `c` as taking totals since its gesture began: see [`Command::from_gesture_base`].
+pub(crate) const fn gesture_relative(mut c: Command) -> Command {
+    c.from_gesture_base = true;
     c
 }
 
@@ -217,7 +226,7 @@ pub const CORE: &[Command] = &[
         "Add note",
         "",
         "",
-        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note)",
+        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note), color? (0–15: its colour group)",
         note_add,
     ),
     cmd(
@@ -225,18 +234,18 @@ pub const CORE: &[Command] = &[
         "Change note",
         "",
         "",
-        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?",
+        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?, color?",
         note_set,
     ),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
-    cmd(
+    gesture_relative(cmd(
         "note.edit",
         "Change notes",
         "",
         "",
-        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
+        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas; under a drag key, totals since the drag began), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
         note_edit,
-    ),
+    )),
     cmd("note.removeMany", "Delete notes", "", "", "channel?, pattern?, indexes? (all when omitted)", note_remove_many),
     cmd("note.stacked", "Find stacked duplicates", "", "", "channel?, pattern?", note_stacked),
     cmd("note.duplicate", "Duplicate notes", "", "Ctrl+D", "channel?, pattern?, indexes?, offset? (ticks; the notes' own span when omitted)", note_duplicate),
@@ -258,7 +267,7 @@ pub const CORE: &[Command] = &[
         "Change clip",
         "",
         "",
-        "clip, track?, start?, len?, offset?, muted?, pattern?, preserveTrim? (keep offset and length instead of using the full replacement pattern)",
+        "clip, track?, start?, len?, offset?, muted?, pattern?, preserveTrim? (keep offset and length instead of using the full replacement pattern); or clips (indexes) and dlen (ticks, the change of length), least? (ticks, the shortest a shortening leaves)",
         playlist_set_clip,
     ),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
@@ -270,14 +279,14 @@ pub const CORE: &[Command] = &[
         "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (points, 16–280, or small, normal, large), insert? (the mixer track audio placed on it plays into; null unlinks it)",
         playlist_track,
     ),
-    cmd(
+    gesture_relative(cmd(
         "playlist.trackHeight",
         "Track height",
         "",
         "",
-        "height (points, 16–280, or small, normal, large), track? (every track when omitted)",
+        "height? (points, 16–280, or small, normal, large), notches? (whole steps of 6 points from the height, or from each track's own; under a drag key, the total since the drag began), track? (every track when omitted)",
         playlist_track_height,
-    ),
+    )),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd(
         "automation.add",
@@ -304,7 +313,7 @@ pub const CORE: &[Command] = &[
         "Mixer track settings",
         "",
         "",
-        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
+        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), swap? (exchange left and right), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
         mixer_set,
     ),
     cmd(
@@ -360,6 +369,15 @@ pub const CORE: &[Command] = &[
 
 pub(crate) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64)
+}
+
+/// An optional number: `None` when left out; anything given that is no number (null too) is
+/// refused rather than taken as left out.
+pub(crate) fn maybe_num(p: &Value, key: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| Error::BadParam(format!("'{key}' must be a number"))),
+    }
 }
 
 pub(crate) fn need(p: &Value, key: &str) -> Result<f64> {
@@ -422,7 +440,12 @@ pub(crate) fn delta(p: &Value, key: &str) -> i64 {
 }
 
 pub(crate) fn tick(p: &Value, key: &str) -> Option<u32> {
-    num(p, key).map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32)
+    maybe_tick(p, key).ok().flatten()
+}
+
+/// [`tick`], refusing a value given as anything but a number ([`maybe_num`]).
+pub(crate) fn maybe_tick(p: &Value, key: &str) -> Result<Option<u32>> {
+    Ok(maybe_num(p, key)?.map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32))
 }
 
 pub(crate) fn color(p: &Value) -> Result<Option<Rgb>> {
@@ -610,15 +633,19 @@ fn transport_tempo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
-    s.song_mode = match text(p, "mode") {
+    let song = match text(p, "mode") {
         Some("song") => true,
         Some("pattern") => false,
         None => !s.song_mode,
         Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
     };
-    // The playhead, and the start it remembers, mean something else in the other mode.
-    s.live.start = 0.0;
-    s.with_renderer(|r| r.seek(0.0));
+    if song != s.song_mode {
+        s.song_mode = song;
+        // The playhead, and the start it remembers, mean something else in the other mode.
+        s.live.start = 0.0;
+        s.with_renderer(|r| r.seek(0.0));
+        s.live.automation.end();
+    }
     Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
 }
 
@@ -795,16 +822,23 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
-    let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
+    let step = need(p, "step")?;
+    // A step outside the rack names no cell, rather than the nearest one (as `step.set`).
+    if !(0.0..=4096.0).contains(&step) || step.fract() != 0.0 {
+        return Err(Error::BadParam(format!("'step' must be a whole number from 0 to 4096, not {step}")));
+    }
+    let step = step as u32;
     let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
-    // The step is whatever note starts inside its cell, however late or at whatever pitch.
-    let was_on = notes.iter().any(|n| n.start / STEP == step);
+    // The step is whatever step-long note starts inside its cell, however late or at whatever
+    // pitch; longer piano-roll notes that start there are kept, as the row tools keep them.
+    let in_cell = |n: &Note| is_step(n) && n.start / STEP == step;
+    let was_on = notes.iter().any(in_cell);
     let on = want.unwrap_or(!was_on);
     if on && !was_on {
         notes.push(Note { start: step * STEP, key: ROOT_KEY, ..Note::default() });
     } else if !on {
-        notes.retain(|n| n.start / STEP != step);
+        notes.retain(|n| !in_cell(n));
     }
     Ok(json!({"on": on}))
 }
@@ -897,6 +931,9 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) -> Result<()> {
     }
     if let Some(on) = flag(p, "porta")? {
         n.porta = on;
+    }
+    if let Some(v) = num(p, "color") {
+        n.color = v.clamp(0.0, f64::from(NOTE_COLORS - 1)) as u8;
     }
     Ok(())
 }
@@ -1008,6 +1045,9 @@ pub(crate) fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> Option
 }
 
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("clips").is_some() {
+        return set_clip_lengths(s, p);
+    }
     let i = p.get("clip").and_then(whole_valued).ok_or_else(|| Error::BadParam("'clip' must be a non-negative integer".into()))?;
     let mut clip = s.project.clips.get(i).cloned().ok_or_else(|| missing("clip", i))?;
     let track = index(p, "track", clip.track)?;
@@ -1062,6 +1102,21 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// `playlist.setClip` on `clips` (and the groups they are in): each one's length changes by
+/// `dlen`, and a shortening stops at `least` (1 when omitted), or at the clip's own length when it
+/// is already shorter. One command for every clip, so one undo step.
+fn set_clip_lengths(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = crate::arrange::clip_list(s, p)?;
+    let (by, least) = (delta(p, "dlen"), i64::from(tick(p, "least").unwrap_or(1).max(1)));
+    let clips = &mut s.edit().clips;
+    for i in list {
+        let Some(clip) = clips.get_mut(i) else { continue };
+        let len = i64::from(clip.len);
+        clip.len = len.saturating_add(by).max(least.min(len)).clamp(1, i64::from(MAX_TICK)) as u32;
+    }
+    Ok(Value::Null)
+}
+
 fn playlist_remove_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "clip")? as usize;
     let clips = &mut s.edit().clips;
@@ -1111,16 +1166,34 @@ fn track_height(p: &Value) -> Result<Option<f32>> {
     points.map(|h| Some(h.clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1))).ok_or_else(bad)
 }
 
+/// What a notch of Alt+wheel adds to a track's height, in points.
+const HEIGHT_NOTCH: f32 = 6.0;
+
 fn playlist_track_height(s: &mut Session, p: &Value) -> Result<Value> {
-    let tall = track_height(p)?.ok_or_else(|| Error::BadParam("'height' is required".into()))?;
+    let tall = track_height(p)?;
+    let notches = match p.get("notches") {
+        None => None,
+        Some(n) => Some(n.as_f64().filter(|n| n.is_finite()).ok_or_else(|| Error::BadParam(format!("notches {n} is not a number")))?.trunc() as f32),
+    };
+    if tall.is_none() && notches.is_none() {
+        return Err(Error::BadParam("'height' or 'notches' is required".into()));
+    }
+    // A turn's notches count from each track's own height, which under the turn's drag key is the
+    // height the turn found it at.
+    let to = |own: f32| (tall.unwrap_or(own) + HEIGHT_NOTCH * notches.unwrap_or(0.0)).clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1);
     let tracks = &mut s.edit().tracks;
     if p.get("track").is_some() {
         let i = need(p, "track")? as usize;
-        tracks.get_mut(i).ok_or_else(|| missing("track", i))?.height = tall;
-    } else {
-        tracks.iter_mut().for_each(|track| track.height = tall);
+        let track = tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+        track.height = to(track.height);
+        return Ok(json!({"height": track.height}));
     }
-    Ok(json!({"height": tall}))
+    tracks.iter_mut().for_each(|track| track.height = to(track.height));
+    match (tall, notches) {
+        // Every track at one height.
+        (Some(tall), None) => Ok(json!({"height": tall})),
+        _ => Ok(json!({"heights": tracks.iter().map(|track| track.height).collect::<Vec<_>>()})),
+    }
 }
 
 // ---- mixer ----
@@ -1157,6 +1230,9 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(invert) = flag(p, "invert")? {
             ins.invert = invert;
+        }
+        if let Some(swap) = flag(p, "swap")? {
+            ins.swap = swap;
         }
     }
     Ok(Value::Null)
@@ -1292,11 +1368,9 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    let click = s.saved_metronome();
+    let routes = s.saved_input_routes();
     let out = file_open(s, &json!({"path": path}))?;
-    if let Some(click) = click {
-        s.rebind_metronome(click);
-    }
+    s.rebind_input_routes(routes);
     Ok(out)
 }
 
@@ -1767,4 +1841,47 @@ fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
         clip.favorite = on;
     }
     Ok(json!({"automation": i, "on": on}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The playlist's Lengthen and Shorten keys: one command changes every taken clip's length, a
+    /// shortening stops at a cell (or at a clip already shorter than one), and the press is one
+    /// undo step however many clips it changed.
+    #[test]
+    fn a_length_change_of_several_clips_is_one_step() {
+        let mut s = Session::default();
+        for (start, len) in [(0, 384), (768, 48)] {
+            s.execute("playlist.addClip", &json!({"start": start, "len": len})).unwrap();
+        }
+        let lens = |s: &Session| s.project.clips.iter().map(|c| c.len).collect::<Vec<_>>();
+        let before = s.project.clone();
+
+        s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": 96})).unwrap();
+        let longer = lens(&s);
+        assert!(longer[0] > 384 && longer[1] > 48, "{longer:?}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before, "one press is one undo step");
+
+        s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": -960, "least": 96})).unwrap();
+        let shorter = lens(&s);
+        assert!(shorter[0] == 96 && shorter[1] == 48, "a shortening stops at a cell, or at a clip already shorter: {shorter:?}");
+    }
+
+    #[test]
+    fn channel_step_refuses_a_step_outside_the_rack() {
+        let mut s = Session::default();
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        let before = s.project.clone();
+        for step in [json!(-1), json!(2.7), json!(4097), json!(99999)] {
+            for p in [json!({"channel": 0, "step": step, "on": true}), json!({"channel": 0, "step": step})] {
+                let err = s.execute("channel.step", &p).unwrap_err().to_string();
+                assert!(err.contains("whole number from 0 to 4096"), "{p}: {err}");
+            }
+        }
+        assert_eq!(*before, *s.project, "a refused step changes nothing");
+        assert_eq!(s.execute("channel.step", &json!({"channel": 0, "step": 4096, "on": true})).unwrap(), json!({"on": true}));
+    }
 }

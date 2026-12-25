@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, PPQ, Project, Tick, Track, TrackGroup, settle_groups};
+use loopcraft_project::{AudioProps, AutomationClip, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, PPQ, Project, Tick, Track, TrackGroup, settle_groups};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -102,7 +102,7 @@ pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Res
 
 pub const COMMANDS: &[Command] = &[
     cmd("playlist.snap", "Playlist snap", "", "", SNAP_PARAMS, |s, p| set_snap(&mut s.view.arrange.snap, p)),
-    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
+    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip, start? (defaults to its end), track? (defaults to its track)", duplicate_clip),
     cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
     cmd(
         "playlist.moveClips",
@@ -129,8 +129,22 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes; the copies land the time selection's length later, else just after the group's span)",
         duplicate_clips,
     ),
-    cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
-    cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (it gets its own copy of its pattern, or of its audio channel)", make_unique),
+    cmd(
+        "playlist.muteClips",
+        "Mute clips",
+        "",
+        "",
+        "clips (indexes), muted? (toggles when omitted), alone? (only these, not the rest of their clip groups)",
+        mute_clips,
+    ),
+    cmd(
+        "playlist.makeUnique",
+        "Make clip unique",
+        "",
+        "",
+        "clip (it gets its own copy of its pattern, its audio channel or its automation curve)",
+        make_unique,
+    ),
     cmd(
         "playlist.duplicateUnique",
         "Duplicate clip as unique",
@@ -324,8 +338,14 @@ pub(crate) fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
 
 fn duplicate_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (_, clip) = clip_at(s, p)?;
+    let start = tick(p, "start").unwrap_or_else(|| clip.end()).min(MAX_TICK);
+    let track = index(p, "track", clip.track)?;
+    if track >= s.project.tracks.len() {
+        return Err(missing("track", track));
+    }
+    fits_track(&s.project, track, &clip.source)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { start: clip.end().min(MAX_TICK), group: 0, ..clip });
+    clips.push(Clip { start, track, group: 0, ..clip });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
@@ -821,23 +841,29 @@ fn in_sight_of(s: &Session, visible: bool, track: usize) -> Result<()> {
 }
 
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
-/// whole at the start of the song and at the first and last track.
+/// whole at the start and the end of the song and at the first and last track.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let delta = |key: &str| crate::commands::delta(p, key);
     let last = i64::try_from(s.project.tracks.len().saturating_sub(1)).unwrap_or(i64::MAX);
     let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
-    let first_start = chosen().map(|c| i64::from(c.start)).min().unwrap_or(0);
+    let (first_start, last_start) = (chosen().map(|c| i64::from(c.start)).min().unwrap_or(0), chosen().map(|c| i64::from(c.start)).max().unwrap_or(0));
     let (top, bottom) = (chosen().map(track).min().unwrap_or(0), chosen().map(track).max().unwrap_or(0));
-    let (dstart, dtrack) = (delta("dstart").max(-first_start), delta("dtrack").min(last.saturating_sub(bottom)).max(-top));
+    let dstart = delta("dstart").min(i64::from(MAX_TICK) - last_start).max(-first_start);
+    let dtrack = delta("dtrack").min(last.saturating_sub(bottom)).max(-top);
     // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
             let visible = in_sight(p)?;
-            for clip in chosen() {
+            let began = s.gesture_base("playlist.moveClips", p);
+            for (i, clip) in list.iter().filter_map(|i| Some((*i, s.project.clips.get(*i)?))) {
                 let to = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
-                fits_track(&s.project, to, &clip.source)?;
+                // A drag may bring a clip back to the track it took it from, locked or not.
+                let home = began.and_then(|began| began.clips.get(i)).is_some_and(|from| from.track == to && from.source == clip.source);
+                if !home {
+                    fits_track(&s.project, to, &clip.source)?;
+                }
                 in_sight_of(s, visible, to)?;
             }
         }
@@ -913,7 +939,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Mutes or unmutes a group of clips; with no `muted`, unmutes when all are muted, else mutes.
 fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let all = list.iter().all(|i| s.project.clips.get(*i).is_some_and(|c| c.muted));
     let muted = flag(p, "muted")?.unwrap_or(!all);
     let clips = &mut s.edit().clips;
@@ -923,18 +949,20 @@ fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"muted": muted}))
 }
 
-/// Gives a pattern clip its own copy of its pattern, or an audio clip its own copy of its channel
-/// (the same file, its own settings), and selects the copy, so editing it leaves the other clips
-/// of that source alone. The clip keeps its place, trim and fades.
+/// Gives a pattern clip its own copy of its pattern, an audio clip its own copy of its channel
+/// (the same file, its own settings), or an automation clip its own copy of its curve, and selects
+/// the pattern or channel copy, so editing it leaves the other clips of that source alone. The
+/// clip keeps its place, trim and fades.
 fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, clip) = clip_at(s, p)?;
     if clip.audio.frozen != 0 {
         return Err(Error::BadParam("unfreeze the track before making its clip unique".into()));
     }
-    if let ClipSource::Audio { channel } = clip.source {
-        return unique_channel(s, i, clip.track, channel);
-    }
-    let ClipSource::Pattern { index } = clip.source else { return Err(Error::BadParam(format!("clip {i} is neither a pattern nor an audio clip"))) };
+    let index = match clip.source {
+        ClipSource::Audio { channel } => return unique_channel(s, i, clip.track, channel),
+        ClipSource::Automation { index } => return unique_curve(s, i, clip.track, index),
+        ClipSource::Pattern { index } => index,
+    };
     let clone = ALL.iter().find(|c| c.id == "pattern.clone").ok_or_else(|| Error::UnknownCommand("pattern.clone".into()))?;
     let made = (clone.run)(s, &json!({"pattern": index}))?;
     let pattern = made["pattern"].as_u64().ok_or_else(|| Error::NotFound("the cloned pattern".into()))? as usize;
@@ -964,6 +992,30 @@ fn duplicate_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = clips.len() - 1;
     let made = make_unique(s, &json!({"clip": copy}))?;
     Ok(json!({"clip": copy, "pattern": made["pattern"]}))
+}
+
+/// Points automation clip `i` at a copy of curve `index`, added at the end of the automation
+/// list under a numbered name, so its points can change without moving the other clips' curve.
+fn unique_curve(s: &mut Session, i: usize, track: usize, index: usize) -> Result<Value> {
+    let curve = s.project.automation.get(index).ok_or_else(|| missing("automation clip", index))?;
+    let made = s.project.automation.len();
+    let mut number = made + 1;
+    let name = loop {
+        let name = format!("{} #{number}", curve.name);
+        if !s.project.automation.iter().any(|other| other.name == name) {
+            break name;
+        }
+        number += 1;
+    };
+    let copy = AutomationClip { name, favorite: false, ..curve.clone() };
+    let source = ClipSource::Automation { index: made };
+    fits_track(&s.project, track, &source)?;
+    let project = s.edit();
+    project.automation.push(copy);
+    if let Some(clip) = project.clips.get_mut(i) {
+        clip.source = source;
+    }
+    Ok(json!({"automation": made}))
 }
 
 /// Points audio clip `i` at a copy of channel `id`, placed after it in the rack. Unlike
@@ -1891,6 +1943,17 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_stops_with_clips_held_at_the_end_of_the_song() {
+        let mut s = Session::default();
+        for start in [0, 384] {
+            run(&mut s, "playlist.addClip", json!({"track": 0, "start": start, "pattern": 0}));
+        }
+        let moved = run(&mut s, "playlist.cursorLater", json!({"tick": 0, "track": 0, "clips": [0, 1], "step": MAX_TICK}));
+        assert_eq!(moved["cursor"], json!([MAX_TICK - 384, 0]));
+        assert_eq!(spans(&s), [(0, MAX_TICK - 384), (0, MAX_TICK)]);
+    }
+
+    #[test]
     fn clip_groups_move_duplicate_mute_and_go() {
         let mut s = Session::default();
         for (track, start) in [(0, 0), (1, 384), (2, 768)] {
@@ -1903,10 +1966,24 @@ mod tests {
         let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -5000, "dtrack": -9}));
         assert_eq!((moved["dstart"].as_i64(), moved["dtrack"].as_i64()), (Some(-96), Some(-2)));
         assert_eq!(spans(&s), [(0, 0), (1, 384), (2, 768)]);
+        // And at the end of the song, reporting how far it went.
+        let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": MAX_TICK}));
+        assert_eq!(moved["dstart"].as_i64(), Some(i64::from(MAX_TICK) - 384));
+        assert_eq!(spans(&s), [(0, MAX_TICK - 384), (1, MAX_TICK), (2, 768)]);
+        run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1e12}));
         let last = s.project.tracks.len() - 1;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1e12}));
         assert_eq!(spans(&s), [(last - 1, 0), (last, 384), (2, 768)]);
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": -1e12}));
+        // A drag brings a clip back to the locked track it left, which takes nothing else, and leaves no undo step.
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": true}));
+        let steps = s.undo.len();
+        let drag = |dtrack: i32, key: &str| json!({"clips": [0], "dtrack": dtrack, "drag": key});
+        run(&mut s, "playlist.moveClips", drag(3, "a"));
+        assert!(s.execute("playlist.moveClips", &drag(-3, "b")).is_err(), "another drag began elsewhere");
+        run(&mut s, "playlist.moveClips", drag(-3, "a"));
+        assert_eq!((spans(&s)[0].0, s.undo.len()), (0, steps));
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": false}));
         // A move that goes nowhere is not an undo step.
         let revision = s.revision;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1, "dtrack": -1}));
@@ -2551,6 +2628,63 @@ mod tests {
         assert_eq!((&clip.source, clip.offset, clip.len), (&ClipSource::Pattern { index: 1 }, 0, 384));
         s.edit().clips[0].source = ClipSource::Automation { index: 0 };
         assert!(s.execute("playlist.setClip", &swap).is_err());
+    }
+
+    #[test]
+    fn an_automation_clip_gets_its_own_curve() {
+        let mut s = Session::default();
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "filter"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "effect-param", "insert": 1, "slot": 0, "param": 1}, "place": true}));
+        run(&mut s, "automation.points", json!({"automation": 0, "points": [[0, 0.0], [384, 1.0]]}));
+        s.edit().automation[0].favorite = true;
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1536}));
+        s.edit().clips[1].offset = 96;
+        let placed = s.project.clips[1].clone();
+        assert_eq!(placed.source, ClipSource::Automation { index: 0 });
+        let before = s.project.clone();
+
+        assert_eq!(run(&mut s, "playlist.makeUnique", json!({"clip": 1})), json!({"automation": 1}));
+        assert_eq!(s.project.automation.len(), 2);
+        let clip = &s.project.clips[1];
+        assert_eq!((&clip.source, clip.start, clip.len, clip.offset), (&ClipSource::Automation { index: 1 }, placed.start, placed.len, placed.offset));
+        let (a, b) = (&s.project.automation[0], &s.project.automation[1]);
+        assert_eq!((&b.target, &b.points, &b.lfo, b.color), (&a.target, &a.points, &a.lfo, a.color), "the same curve");
+        assert!(b.name != a.name && !b.favorite, "{}", b.name);
+
+        run(&mut s, "automation.points", json!({"automation": 1, "points": [[0, 0.5]]}));
+        assert_eq!(s.project.automation[0], before.automation[0], "the other placement's curve is untouched");
+        assert_eq!((s.project.automation[1].points.len(), &s.project.clips[0]), (1, &before.clips[0]));
+        let dir = std::env::temp_dir().join(format!("loopcraft-unique-curve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.loopproj");
+        run(&mut s, "file.saveAs", json!({"path": path}));
+        let mut opened = Session::default();
+        run(&mut opened, "file.open", json!({"path": path}));
+        assert_eq!((&opened.project.automation, &opened.project.clips), (&s.project.automation, &s.project.clips), "a save and reopen keeps both curves");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "one undo step");
+
+        let track = s.project.clips[1].track;
+        s.edit().tracks[track].locked = true;
+        let refused = s.execute("playlist.makeUnique", &json!({"clip": 1})).unwrap_err();
+        assert!(refused.to_string().contains("locked to its content"), "{refused}");
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "a refusal leaves nothing behind");
+    }
+
+    #[test]
+    fn unique_automation_curve_names_survive_deletion() {
+        let mut s = Session::default();
+        run(&mut s, "automation.add", json!({"name": "Cutoff", "target": {"type": "tempo"}, "place": true}));
+        run(&mut s, "automation.add", json!({"name": "Other", "target": {"type": "tempo"}}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 384}));
+        run(&mut s, "playlist.makeUnique", json!({"clip": 1}));
+        run(&mut s, "automation.remove", json!({"automation": 1}));
+        run(&mut s, "playlist.makeUnique", json!({"clip": 0}));
+        assert_eq!(s.project.automation[1].name, "Cutoff #3");
+        assert_eq!(s.project.automation[2].name, "Cutoff #4");
     }
 
     #[test]

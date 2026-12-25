@@ -215,7 +215,7 @@ static LOADER: OnceLock<Box<dyn Loader>> = OnceLock::new();
 /// kept when it was last saved.
 static LIVE: Mutex<Option<Arc<Hosts>>> = Mutex::new(None);
 
-/// Names the copies the real-time render plays ([`LIVE`]), as it takes them over
+/// Names the copies the real-time render plays (`LIVE`), as it takes them over
 /// ([`crate::Renderer::install`]): copies loaded and never played (for a device open that was
 /// called off, say) are never named. Answers with those named before, for the caller to drop
 /// after it has let go of the renderer.
@@ -355,7 +355,7 @@ impl Hosts {
 
     /// The frames the copy of the hosted plugin `uid` delays what passes through it, as it said
     /// when it was loaded (0 for none): what delay compensation makes up for on the paths beside
-    /// it ([`crate::pdc`], which plans with the copies it plans for, and never holds a copy's lock).
+    /// it (`crate::pdc`, which plans with the copies it plans for, and never holds a copy's lock).
     pub fn delay(&self, uid: u64) -> usize {
         self.delays.iter().find(|(u, _)| *u == uid).map_or(0, |(_, frames)| *frames)
     }

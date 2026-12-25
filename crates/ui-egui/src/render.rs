@@ -1,77 +1,56 @@
-//! The pattern render dialog: what Patterns ▸ Render as audio clip and Render and replace open
-//! instead of rendering at once. Its choice is `Session::view.composer.bypass_master` (so `inspect`
-//! shows it, and Quick render keeps to it), and Render starts the command with it in the background.
+//! Pattern renders ask whether to include the master's effects. The choice lives in
+//! `Session::view.composer` so inspecting the project and Quick render use the same setting.
 
-use egui::{Rect, Sense, Ui, pos2, vec2};
+use craft::ui::contract::ShowContainer as _;
+use craft::ui::runtime::focus::Initial;
+use craft::ui::sections::{DialogRole, FooterButton};
+use egui::Ui;
+use loopcraft_engine::bounce::RenderDialog;
 use serde_json::json;
 
-use crate::LoopcraftApp;
-use crate::export::Rows;
-use crate::theme as t;
-use crate::widgets;
+use crate::export::{form, lamp};
+use crate::{LoopcraftApp, widgets};
 
-const SIZE: egui::Vec2 = vec2(360.0, 132.0);
-const PAD: f32 = 12.0;
-
-/// Opens the dialog for render command `id`. Returns whether `id` was such a command.
-pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
+/// Open on the original pattern even if another is selected or the patterns move before Render.
+pub(crate) fn open(app: &mut LoopcraftApp, id: &str) -> bool {
     let replace = match id {
         "pattern.render" => false,
         "pattern.renderAndReplace" => true,
         _ => return false,
     };
-    app.session.view.composer.render = loopcraft_engine::bounce::RenderDialog::selected(&mut app.session, replace);
+    app.session.view.composer.render = RenderDialog::selected(&mut app.session, replace);
     true
 }
 
-fn window_id() -> egui::Id {
-    egui::Id::unique("patternRender")
-}
-
-pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+/// The modeless tool window shares the export controls. Enter starts the render and a refusal
+/// leaves the dialog open, with the reason in the hint bar.
+pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let Some(dialog) = app.session.view.composer.render else { return };
-    let Some(pattern) = dialog.pattern(&app.session) else {
+    let Some((pattern, target)) = dialog.pattern(&app.session).and_then(|i| app.session.project.patterns.get(i).map(|target| (i, target))) else {
         app.session.view.composer.render = None;
         return;
     };
-    let replace = dialog.replace;
-    let title = if replace { "Render and replace" } else { "Render as audio clip" };
-    let title = format!("{title}: {}", app.session.project.patterns[pattern].name);
-    let mut done = false;
-    let at = workspace.center() - SIZE / 2.0;
-    let open = widgets::window(app, ctx, window_id(), &title, at, workspace, frame, |app, ui| done = body(app, ui, pattern, replace));
-    if !open || done {
-        app.session.view.composer.render = None;
-    }
-}
-
-/// Paints the dialog and applies what is clicked. Returns whether it is done with (rendering or
-/// cancelled): a render that is refused (its reason is in the hint bar) keeps it open.
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, pattern: usize, replace: bool) -> bool {
-    let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
-    let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
-    let inner = rect.shrink(PAD);
-    let panel = Rect::from_min_max(inner.min, inner.max - vec2(0.0, 36.0));
-    widgets::sunken(&p, panel, 4.0, t::INSET());
-    let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0, prefix: "patternRender" };
+    let (title, command) = if dialog.replace { ("Render and replace", "pattern.renderAndReplace") } else { ("Render as audio clip", "pattern.render") };
+    let title = format!("{title}: {}", target.name);
+    let mut open = true;
     let previous = !app.session.view.composer.bypass_master;
     let mut master_fx = previous;
-    let hint = "Master effects: off renders without the effects on the master track, which the audio plays through again";
-    rows.toggle(app, ui, "masterFx", "Master effects", &mut master_fx, hint);
+    let buttons = [
+        FooterButton::new("Cancel", DialogRole::Cancel).key("cancel").tooltip("Close without rendering"),
+        FooterButton::new("Render", DialogRole::Accept).key("go").stays_open(true).tooltip("Render the selected pattern in the background"),
+    ];
+    let shown = widgets::tool_window("patternRender", &title, &mut open).initial_focus(Initial::Default).buttons(buttons).show(ui, |ui, _| {
+        form(ui, "Pattern render", |ui, _| {
+            let hint = "Master effects: off renders without the effects on the master track, which the audio plays through again";
+            lamp(ui, "patternRender", "masterFx", "Master effects", &mut master_fx, hint, true);
+        });
+    });
     if master_fx != previous {
         app.exec("pattern.setRenderMasterFx", json!({"master_fx": master_fx}));
     }
-
-    let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 24.0), inner.max);
-    let (cancel, go) = Rect::from_min_max(pos2(foot.right() - 196.0, foot.top()), foot.max).split_left_right_at_fraction(0.5);
-    let cancelled = widgets::text_button(app, ui, "patternRender.cancel", cancel.shrink2(vec2(2.0, 0.0)), "Cancel", false, "Close without rendering");
-    let clicked =
-        widgets::text_button(app, ui, "patternRender.go", go.shrink2(vec2(2.0, 0.0)), "Render", true, "Render the selected pattern in the background");
-    // Enter is the Render button.
-    let go = clicked || app.entered(ui.ctx(), window_id());
-    let id = if replace { "pattern.renderAndReplace" } else { "pattern.render" };
-    cancelled || (go && app.exec(id, json!({"pattern": pattern, "background": true})).is_some())
+    if !open || (shown.picked == Some(1) && app.exec(command, json!({"pattern": pattern, "background": true})).is_some()) {
+        app.session.view.composer.render = None;
+    }
 }
 
 #[cfg(test)]

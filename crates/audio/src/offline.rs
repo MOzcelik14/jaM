@@ -18,7 +18,7 @@ const BLOCK: usize = 1024;
 const QUIET: f32 = 1e-5;
 
 /// An effect chain run over a buffer offline, as the mixer runs the effects of an insert (the
-/// same [`FxChain`]): what the audio editor applies to a selection. Like [`Offline`], it can be
+/// same `FxChain`): what the audio editor applies to a selection. Like [`Offline`], it can be
 /// put down and picked up again, a block at a time.
 pub struct FxRender {
     slots: Vec<EffectSlot>,

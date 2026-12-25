@@ -651,7 +651,7 @@ pub struct Callback {
 }
 
 impl Callback {
-    /// Fills interleaved stereo `out` and never waits longer than [`SPINS`] tries. `clock` reads the host's clock in seconds
+    /// Fills interleaved stereo `out` and never waits longer than `SPINS` tries. `clock` reads the host's clock in seconds
     /// (the engine has none), for the load the renderer reports.
     pub fn fill(&mut self, renderer: &Mutex<Renderer>, out: &mut [f32], mut clock: impl FnMut() -> f64) {
         let started = clock();

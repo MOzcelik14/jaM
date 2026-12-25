@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use loopcraft_audio::ClickSound;
-use loopcraft_project::Project;
+use loopcraft_project::{PITCH_BEND, Project, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, flag, index, missing, no_history, text};
-use crate::controllers::Switches;
+use crate::controllers::{GlobalLink, Switches};
 use crate::recopts::RecordOptions;
 use crate::scope::Scoped;
 use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, bounce, gridkeys, views, workspace};
@@ -33,7 +33,7 @@ pub const COMMANDS: &[Command] = &[
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          metronome_track (0 = direct output, -1 = master, positive = mixer insert), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         piano_roll_at_click (a double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer, else at its first bar), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), global_links (controller links of every project: see controller.link), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         piano_roll_at_click (a double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer, else at its first bar), \n         position_in_time (the toolbar's song position shows minutes:seconds:centiseconds, else bar:step:tick), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
     no_history(cmd(
@@ -47,6 +47,7 @@ pub const COMMANDS: &[Command] = &[
     // The projects worked on are no setting: the list of recent ones stays.
     cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| {
         s.metronome_insert = None;
+        s.monitor_insert = None;
         commit(s, Prefs { recent_projects: recent_projects(), ..Prefs::default() })
     }),
     cmd(
@@ -97,8 +98,9 @@ pub const COMMANDS: &[Command] = &[
 /// value chosen from one left alone; one set otherwise holds. After that the user's choice holds
 /// again. Before 5 Find next empty had no keys of its own (F4 and Ctrl+F4 since): a command or
 /// script the user bound to one of them keeps it, and Find next empty goes without. Version 6
-/// likewise preserves existing assignments when Quantize clips gains Shift+Q.
-pub const PREFS_VERSION: u32 = 6;
+/// likewise preserves existing assignments when Quantize clips gains Shift+Q, as does version 7 when
+/// Render to audio file gains Shift+Alt+R.
+pub const PREFS_VERSION: u32 = 7;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +194,10 @@ pub struct Prefs {
     /// MIDI remote control, output, master sync, external clock and time code (the Options menu's switches).
     #[serde(flatten)]
     pub controllers: Switches,
+    /// Controller links that work in every project (`controller.link` with `global`): one whose
+    /// target the open project lacks is skipped, and the project's own link on the same
+    /// controller wins.
+    pub global_links: Vec<GlobalLink>,
     /// Keyboard shortcuts that differ from the commands' own: command id to shortcut; empty is none.
     pub shortcuts: BTreeMap<String, String>,
     /// Keyboard shortcuts of the user's scripts (Tools ▸ Scripts): script name to shortcut. A
@@ -214,6 +220,9 @@ pub struct Prefs {
     /// A double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer
     /// (counting the clip's trimmed start), instead of at the pattern's first bar.
     pub piano_roll_at_click: bool,
+    /// The toolbar's song position shows real time, minutes:seconds:centiseconds, instead of
+    /// bar:step:tick.
+    pub position_in_time: bool,
     /// Lettering and the outlines of controls stand out more from what they are on; `None`
     /// follows the system's high-contrast setting.
     pub high_contrast: Option<bool>,
@@ -251,6 +260,7 @@ impl Default for Prefs {
             midi_output_port: String::new(),
             midi_rack_preview: 0,
             controllers: Switches::default(),
+            global_links: Vec::new(),
             shortcuts: BTreeMap::new(),
             script_shortcuts: BTreeMap::new(),
             hidden_toolbars: BTreeSet::new(),
@@ -260,6 +270,7 @@ impl Default for Prefs {
             show_welcome: true,
             always_piano_roll: false,
             piano_roll_at_click: false,
+            position_in_time: false,
             high_contrast: None,
             reduce_motion: None,
         }
@@ -447,6 +458,24 @@ pub const KEYS: &[&str] = &[
     "7",
     "8",
     "9",
+    "NumpadEnter",
+    "Numpad0",
+    "Numpad1",
+    "Numpad2",
+    "Numpad3",
+    "Numpad4",
+    "Numpad5",
+    "Numpad6",
+    "Numpad7",
+    "Numpad8",
+    "Numpad9",
+    "NumpadAdd",
+    "NumpadSubtract",
+    "NumpadMultiply",
+    "NumpadDivide",
+    "NumpadDecimal",
+    "NumpadComma",
+    "NumpadEqual",
     "A",
     "B",
     "C",
@@ -549,7 +578,7 @@ pub const KEYS: &[&str] = &[
 ];
 
 /// The other names the frontend knows keys by (beside a letter in lower case, `KeyA`, `Digit0`
-/// and `Numpad0`; see [`key_named`]), each with the one name in [`KEYS`] it stands for. Shortcuts
+/// and `Digit0`; see [`key_named`]), each with the one name in [`KEYS`] it stands for. Shortcuts
 /// saved by earlier versions may use them: they are read as that key.
 pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("Esc", "Escape"),
@@ -563,13 +592,6 @@ pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("ArrowUp", "Up"),
     ("ArrowLeft", "Left"),
     ("ArrowRight", "Right"),
-    ("NumpadAdd", "Plus"),
-    ("NumpadSubtract", "Minus"),
-    ("NumpadEnter", "Enter"),
-    ("NumpadDecimal", "Period"),
-    ("NumpadDivide", "Slash"),
-    ("NumpadEqual", "Equals"),
-    ("NumpadComma", "Comma"),
     ("OSLeft", "SuperLeft"),
     ("OSRight", "SuperRight"),
     ("MetaLeft", "SuperLeft"),
@@ -586,7 +608,7 @@ pub fn key_named(name: &str) -> Option<&'static str> {
         return Some(key);
     }
     let letter = name.strip_prefix("Key").unwrap_or(name);
-    let digit = name.strip_prefix("Digit").or_else(|| name.strip_prefix("Numpad"));
+    let digit = name.strip_prefix("Digit");
     match (letter.as_bytes(), digit.map(str::as_bytes)) {
         ([c], _) if c.is_ascii_alphabetic() && (letter.len() < name.len()) == c.is_ascii_uppercase() => one(&letter.to_ascii_uppercase()),
         (_, Some([c])) if c.is_ascii_digit() => one(digit.unwrap_or_default()),
@@ -594,7 +616,7 @@ pub fn key_named(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `keys` (spelled as [`spelled`] spells them) is a combination the desktop's window
+/// Whether `keys` (spelled as `spelled` spells them) is a combination the desktop's window
 /// system turns into copy, cut or paste before any shortcut sees it as keys: Ctrl with C, X or V
 /// (whatever else is held), Ctrl or Shift with Insert, Shift with Delete, and the Copy, Cut and
 /// Paste keys. The commands that are bound to them by default (Edit ▸ Copy, Cut, Paste) are the
@@ -623,7 +645,7 @@ fn own_shortcut(id: &str) -> Option<&'static str> {
 
 /// Whether the playlist grid runs `command` itself: its cursor commands, and Quantize clips, which
 /// takes its key there before them.
-fn on_playlist(command: &Command) -> bool {
+pub fn on_playlist(command: &Command) -> bool {
     command.scope == crate::PLAYLIST_GRID || command.id == "playlist.quantizeClips"
 }
 
@@ -664,6 +686,16 @@ impl Prefs {
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
         self.midi_rack_preview = self.midi_rack_preview.min(16);
         self.controllers.timecode_fps = loopcraft_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
+        // As `controller.link` keeps them: one parameter per controller and one controller per
+        // parameter (the last named wins), and none that a MIDI controller cannot drive.
+        let drivable = |global: &GlobalLink| {
+            let l = &global.link;
+            l.channel <= 15 && l.cc <= PITCH_BEND && !matches!(l.target, Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. })
+        };
+        for link in std::mem::take(&mut self.global_links).into_iter().filter(drivable) {
+            // Past the most kept, the rest are dropped.
+            let _full = crate::controllers::relink_global(&mut self.global_links, link);
+        }
         for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
                 *name = name.chars().take(MAX_NAME).collect();
@@ -688,7 +720,7 @@ impl Prefs {
                 Some((own_shortcut(&id).map(|_| id)?, usable(&keys).unwrap_or_default()))
             })
             .collect();
-        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips")] {
+        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips"), (7, "mixer.renderTracks")] {
             if self.version < version {
                 let mut saved = self.shortcuts.values().chain(self.script_shortcuts.values());
                 if saved.any(|keys| spelled(keys).as_deref() == own_shortcut(id)) {
@@ -771,6 +803,11 @@ pub(crate) fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
     })
 }
 
+/// The colour theme in force.
+pub fn theme() -> Theme {
+    with(|prefs| prefs.theme)
+}
+
 /// The saved preferences.
 pub fn stored() -> Prefs {
     with(Prefs::clone)
@@ -797,6 +834,21 @@ pub fn script_shortcut(name: &str) -> String {
 /// new start of the app would.
 pub fn reload() {
     store(None);
+}
+
+/// The controller links that work in every project ([`Prefs::global_links`]).
+pub fn global_links() -> Vec<GlobalLink> {
+    with(|prefs| prefs.global_links.clone())
+}
+
+/// Saves a global link edit independently of the open session's settings. A failed write
+/// leaves the edit in memory and returns a warning alongside the result.
+pub(crate) fn edit_global_links<T>(change: impl FnOnce(&mut Vec<GlobalLink>) -> Result<T>) -> Result<(T, Value)> {
+    let mut prefs = stored();
+    let result = change(&mut prefs.global_links)?;
+    let warning = save(&prefs).err().map(|e| format!("not saved: {e}"));
+    store(Some(prefs));
+    Ok((result, json!(warning)))
 }
 
 /// Whether the toolbar shows the group `id` (View ▸ Toolbars).
@@ -830,13 +882,15 @@ pub(crate) fn remember(s: &mut Session, path: &str) {
         return;
     }
     let mut prefs = stored();
-    let slot = s.metronome_slot(prefs.metronome_track);
-    if slot != prefs.metronome_track {
-        prefs.metronome_track = slot;
-        if let Some((saved, _)) = &mut s.metronome_insert {
-            *saved = slot;
+    let click = s.mixer_slot(prefs.metronome_track, s.metronome_insert);
+    let monitor = s.mixer_slot(prefs.monitor_track as i32, s.monitor_insert);
+    for (slot, saved, binding) in [(click, prefs.metronome_track, &mut s.metronome_insert), (monitor, prefs.monitor_track as i32, &mut s.monitor_insert)] {
+        if let Some((bound, _)) = binding.as_mut().filter(|(bound, _)| *bound == saved) {
+            *bound = slot;
         }
     }
+    prefs.metronome_track = click;
+    prefs.monitor_track = monitor as u32;
     // In full, so that it opens from wherever LoopCraft is started next.
     let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
     prefs.recent_projects.insert(0, path);
@@ -864,6 +918,11 @@ pub fn always_piano_roll() -> bool {
 /// Whether a double-click on a pattern clip opens the piano roll at the bar clicked (Settings ▸ General).
 pub fn piano_roll_at_click() -> bool {
     with(|prefs| prefs.piano_roll_at_click)
+}
+
+/// Whether the toolbar's song position shows minutes:seconds:centiseconds (a click on it switches).
+pub fn position_in_time() -> bool {
+    with(|prefs| prefs.position_in_time)
 }
 
 /// Whether the app starts on the welcome window: when it `opened` no project (none was named, and
@@ -906,6 +965,9 @@ fn commit(s: &mut Session, mut prefs: Prefs) -> Result<Value> {
     if s.metronome_insert.is_some_and(|(saved, _)| saved != prefs.metronome_track) {
         prefs.metronome_track = with(|p| p.metronome_track);
     }
+    if s.monitor_insert.is_some_and(|(saved, _)| saved != prefs.monitor_track as i32) {
+        prefs.monitor_track = with(|p| p.monitor_track);
+    }
     s.apply_prefs(&prefs);
     let mut out = json!(s.prefs());
     if let Err(e) = save(&prefs) {
@@ -930,8 +992,14 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     fields.extend(given.clone());
     let mut prefs = serde_json::from_value::<Prefs>(merged).map_err(|e| Error::BadParam(e.to_string()))?.clamped();
+    if given.contains_key("monitor_track") {
+        s.monitor_insert = s.choose_insert(prefs.monitor_track as i32);
+        if let Some((saved, _)) = s.monitor_insert {
+            prefs.monitor_track = saved as u32;
+        }
+    }
     if given.contains_key("metronome_track") {
-        s.metronome_insert = s.choose_metronome(prefs.metronome_track);
+        s.metronome_insert = s.choose_insert(prefs.metronome_track);
         if let Some((saved, _)) = s.metronome_insert {
             prefs.metronome_track = saved;
         }
@@ -1063,8 +1131,8 @@ fn shadowed(prefs: &Prefs, id: &str) -> Vec<(String, &'static str)> {
 
 impl Session {
     /// Resolve the saved preference against this version of the mixer, including undo states.
-    fn metronome_slot(&self, saved: i32) -> i32 {
-        if let Some((bound, instance)) = self.metronome_insert
+    fn mixer_slot(&self, saved: i32, binding: Option<(i32, u64)>) -> i32 {
+        if let Some((bound, instance)) = binding
             && bound == saved
             && self.project.mixer.get(saved as usize).is_none_or(|t| t.instance != instance)
         {
@@ -1073,36 +1141,39 @@ impl Session {
         saved
     }
 
-    /// The binding for a click the user sends to mixer track `live` as the mixer is now: that
-    /// track, with the slot its file has it at (as opened or last saved), so that reverting unsaved
-    /// moves takes the click back with it. A track the file does not have yet plays the click live
-    /// but is saved as the direct output (0) until the project is saved with it, so that reverting
-    /// does not send the click to whichever track then holds its slot.
-    /// None for the direct output or the master.
-    fn choose_metronome(&self, live: i32) -> Option<(i32, u64)> {
+    /// Binds a destination chosen in the live mixer to its instance and its last saved slot.
+    /// A track added since the last save has no slot in the file yet and uses the default (0).
+    fn choose_insert(&self, live: i32) -> Option<(i32, u64)> {
         let instance = usize::try_from(live).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i))?.instance;
         let saved = self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0).and_then(|i| i32::try_from(i).ok());
         Some((saved.unwrap_or(0), instance))
     }
 
-    /// The click's saved preference and its track's slot in the file as last opened or saved, for
-    /// a revert to find the track there: a headless save of a copy leaves the shared slot alone.
-    pub(crate) fn saved_metronome(&self) -> Option<(i32, usize)> {
-        let (bound, instance) = self.metronome_insert.filter(|&(bound, _)| bound == with(|p| p.metronome_track))?;
-        Some((bound, self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0)?))
+    /// Remember both destinations by file position across a revert, which creates new instances.
+    pub(crate) fn saved_input_routes(&self) -> [Option<(i32, usize)>; 2] {
+        let (monitor, click) = with(|p| (p.monitor_track as i32, p.metronome_track));
+        [(monitor, self.monitor_insert), (click, self.metronome_insert)].map(|(saved, binding)| {
+            let (_, instance) = binding.filter(|(bound, _)| *bound == saved)?;
+            Some((saved, self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0)?))
+        })
     }
 
-    /// Binds the click to the track at `slot` of the project just reopened, leaving the preference.
-    pub(crate) fn rebind_metronome(&mut self, (saved, slot): (i32, usize)) {
-        self.metronome_insert = self.project.mixer.get(slot).map(|t| (saved, t.instance));
-    }
-
-    pub(crate) fn follow_metronome(&mut self) -> i32 {
-        let saved = with(|p| p.metronome_track);
-        if self.metronome_insert.is_none_or(|(bound, _)| bound != saved) {
-            self.metronome_insert = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
+    pub(crate) fn rebind_input_routes(&mut self, routes: [Option<(i32, usize)>; 2]) {
+        for (route, binding) in routes.into_iter().zip([&mut self.monitor_insert, &mut self.metronome_insert]) {
+            if let Some((saved, slot)) = route {
+                *binding = self.project.mixer.get(slot).map(|t| (saved, t.instance));
+            }
         }
-        self.metronome_slot(saved)
+    }
+
+    pub(crate) fn follow_input_routes(&mut self) -> (i32, i32) {
+        let (monitor, click) = with(|p| (p.monitor_track as i32, p.metronome_track));
+        for (saved, binding) in [(monitor, &mut self.monitor_insert), (click, &mut self.metronome_insert)] {
+            if binding.is_none_or(|(bound, _)| bound != saved) {
+                *binding = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
+            }
+        }
+        (self.mixer_slot(monitor, self.monitor_insert), self.mixer_slot(click, self.metronome_insert))
     }
 
     /// The preferences as they stand: the saved ones, with this session's theme and options.
@@ -1116,7 +1187,8 @@ impl Session {
             record_audio: self.record_audio,
             record: self.record,
             controllers: self.controllers.switches,
-            metronome_track: self.metronome_slot(saved.metronome_track),
+            metronome_track: self.mixer_slot(saved.metronome_track, self.metronome_insert),
+            monitor_track: self.mixer_slot(saved.monitor_track as i32, self.monitor_insert) as u32,
             ..saved
         }
     }
@@ -1177,14 +1249,16 @@ pub(crate) mod tests {
         bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
         bind(s, json!({"command": "pianoRoll.moveLeft"})).unwrap();
         assert_eq!(
-            (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Numpad7"), spelled("Return")),
+            (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Digit7"), spelled("Return")),
             (Some("Ctrl+A".into()), Some("Shift+Q".into()), Some("7".into()), Some("Enter".into()))
         );
-        // NumpadEqual is Equals: it takes the key from the command that had it.
-        let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "NumpadEqual"})).unwrap();
-        assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!(["pianoRoll.lengthen"]), "Equals".to_string()));
-        bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
-        bind(s, json!({"command": "pianoRoll.lengthen"})).unwrap();
+        // Return is Enter, Equal is Equals: each takes the key from the command that had it.
+        for (other, holder, own) in [("Return", "pianoRoll.selectNote", "Enter"), ("Equal", "pianoRoll.lengthen", "Equals")] {
+            let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": other})).unwrap();
+            assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!([holder]), own.to_string()), "{other}");
+            bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
+            bind(s, json!({"command": holder})).unwrap();
+        }
         // A name for no key the keyboard has is refused: it could be another name for one that is taken.
         assert!(matches!(bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "Ctrl+Hyperspace"})), Err(Error::BadParam(_))));
         for tab in ["Tab", "Shift+Tab", "Escape", "Esc"] {
@@ -1224,12 +1298,8 @@ pub(crate) mod tests {
         // There = is + and Shift does not count with + and −: such a key is taken from the command that had it.
         for (keys, had) in [
             ("Equals", "playlist.cursorEndLater"),
-            ("NumpadAdd", "playlist.cursorEndLater"),
             ("Equal", "playlist.cursorEndLater"),
-            ("NumpadEqual", "playlist.cursorEndLater"),
-            ("Shift+NumpadAdd", "playlist.cursorEndLater"),
             ("Shift+Equal", "playlist.cursorEndLater"),
-            ("Shift+NumpadEqual", "playlist.cursorEndLater"),
             ("Shift+Plus", "playlist.cursorEndLater"),
             ("Shift+Minus", "playlist.cursorEndEarlier"),
         ] {
@@ -1334,12 +1404,15 @@ pub(crate) mod tests {
             store(None);
             assert_eq!(stored().shortcut_of("playlist.quantizeClips"), "", "{keys}");
         }
-        for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
-            std::fs::write(&path, json!({"version": 5, (setting): {(owner): "Shift+Q"}}).to_string()).unwrap();
-            store(None);
-            let prefs = stored();
-            assert_eq!(prefs.shortcut_of("playlist.quantizeClips"), "");
-            assert_eq!(json!(prefs)[setting][owner], "Shift+Q");
+        for (version, command, keys) in [(5, "playlist.quantizeClips", "Shift+Q"), (6, "mixer.renderTracks", "Shift+Alt+R")] {
+            assert_eq!(Prefs::default().shortcut_of(command), keys);
+            for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
+                std::fs::write(&path, json!({"version": version, (setting): {(owner): keys}}).to_string()).unwrap();
+                store(None);
+                let prefs = stored();
+                assert_eq!(prefs.shortcut_of(command), "");
+                assert_eq!(json!(prefs)[setting][owner], keys);
+            }
         }
         std::fs::write(&path, kept).unwrap();
         store(None);
@@ -1360,7 +1433,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!((&out["script_shortcuts"], &out["shortcuts"]), (&json!({"Slower": "Alt+Q"}), &json!({"file.open": "Ctrl+Shift+7"})));
-        for (name, key) in [("Esc", "Escape"), ("ArrowUp", "Up"), ("a", "A"), ("KeyZ", "Z"), ("Numpad3", "3"), ("F12", "F12")] {
+        for (name, key) in [("Esc", "Escape"), ("ArrowUp", "Up"), ("a", "A"), ("KeyZ", "Z"), ("Digit3", "3"), ("Numpad3", "Numpad3"), ("F12", "F12")] {
             assert_eq!(key_named(name), Some(key), "{name}");
         }
         for name in ["Keya", "Key", "aa", "Digit10", "Numpad", "Del"] {
@@ -1805,10 +1878,16 @@ pub(crate) mod tests {
         let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "record_bits": 32, "monitor_track": 4, "metronome_track": -1});
         let midi = json!({
             "midi_output_port": "Synth", "midi_rack_preview": 10, "midi_remote": true, "midi_output": true, "midi_sync": false,
-            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
+            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30, "auto_accept": false,
+            "global_links": [{"channel": 1, "cc": 20, "target": {"type": "insert-volume", "insert": 0}}],
         });
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, midi, installed, json!({"always_piano_roll": true, "piano_roll_at_click": true, "metronome_sound": "cowbell"})] {
+        for more in [
+            recording,
+            midi,
+            installed,
+            json!({"always_piano_roll": true, "piano_roll_at_click": true, "position_in_time": true, "metronome_sound": "cowbell"}),
+        ] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);

@@ -225,7 +225,8 @@ repoints the channel as one project undo step.
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in
-progress). Every control is painted and hit-tested through `widgets::hit`, which registers an
-automation id and rectangle each frame. The control channel exposes commands, state, that id list,
-and synthetic pointer and keyboard input, so an agent can do anything a person can, and verify it
+progress). Every control is a framework component: the framework registers its automation key
+(`Props::automation_key`) and its access node (role, name, value, rectangle) each frame. The control
+channel exposes commands, state, `ui.widgets` (the projection of that access tree) and the
+framework's synthetic pointer and keyboard input, so an agent can do anything a person can, and verify it
 with `engine.inspect` or a screenshot. See [agents.md](agents.md).
