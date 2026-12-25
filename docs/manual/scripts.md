@@ -45,8 +45,10 @@ script touches no file except through the commands it runs.
 unclosed repeat or a bad variable name stops it there, with its line number. A command that fails
 while it runs stops it too, and the project goes back to what it was before the script (files the
 script wrote stay written, and the project counts as unsaved). A script that runs is one undo step
-(<kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back), unless it says `# undo: each`, or it opens a
-project or saves it under another name: then each command is a step, as it would be by hand.
+(<kbd>Ctrl</kbd>+<kbd>Z</kbd> takes it all back), unless it says `# undo: each`, it opens a
+project or saves it under another name, or it undoes or redoes (`edit.undo`, `edit.redo`,
+`edit.step`): then each command is a step, as it would be by hand, and an undo is no edit of its
+own, so a later `edit.redo` still brings back what it undid.
 
 **Bounds.** A script holds up to 10,000 lines (1 MB), runs at most 100,000 lines and turns of a
 repeat in all, nests repeats 8 deep and runs other scripts 4 deep. Past a bound it stops with an
@@ -54,6 +56,21 @@ error that says which.
 
 `script.check` reads a script without running it: unknown commands, broken JSON and variables used
 before they are set are errors, and a parameter the command does not list is a warning.
+
+## JSON-lines scripts
+
+`loopcraft-cli script` also runs a file ending in `.jsonl` (or `.json`, `.ndjson`): one
+`{"id": "<command>", "params": {...}}` object per line, `params` optional, blank lines and lines
+starting with `#` or `//` skipped. It has none of the language above: no variables, repeats or
+`stop if`. `loopcraft-cli describe <command>` prints a line to start from, with `"<name>"` where a
+value goes; its `params` text says which parameters are needed and which are alternatives.
+
+It holds to the same size limits as a script (1 MiB, 10,000 lines). The whole file is read and
+checked first: a line that is not JSON, or has no `id`, stops it before anything runs. After that
+it is **not** run whole or not at all: the first command that fails stops the script with its line
+number, and what the commands before it did stays done, files they wrote included (a `file.save` or
+`file.export` partway through). Put file outputs last, or use `--save` and `--bounce`, which only
+run once every line has.
 
 ## Recording a macro
 

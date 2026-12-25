@@ -27,6 +27,14 @@ on a pad in a Drum Pads window, or with **Edit sample…** in an audio clip's me
   its loudness in LUFS.
 - **Marker** marks the cursor (a flag in the ruler); right-click a flag to remove it. Where a Slicer
   plays the same file, its cuts show as faint lines.
+- **To slicer** (`audio.markersToSlicer`) makes a Slicer channel that starts a slice at each marker.
+  The sample as you hear it (with the edits and the gain envelope) is written as a new file,
+  `<name> slices <n>.wav`, with the markers in it as cue points, and the Slicer plays it in Markers
+  mode. The edits stay in the editor, not yet applied. A Slicer has 68 keys (C5 up), so it takes
+  67 markers inside the sample at most; with more it says so and writes nothing. The file is a
+  32-bit float WAV, so nothing over full scale is clipped; a sample whose file would be too large to
+  load again (over 2 GB, or over 268,435,456 frames) is refused the same way. **To pads** makes a Drum
+  Pads kit of the stretches between the markers instead.
 
 ![The audio editor showing the spectrum over time of the demo song](images/audio-editor-spectrogram.png)
 
@@ -56,11 +64,12 @@ needs a selection says so in the hint bar. The boxes along the bottom set what t
 | Trim silence | Removes what lies under the **Threshold** at both ends of the sample |
 | Stretch | Makes the selection as many times as long as the **Stretch** box says, at its own pitch |
 | Pitch | Moves the selection up or down by the semitones in the **Pitch** box, keeping its length. **Quality** Tonal keeps notes whole, Rhythmic keeps the attack of every hit |
-| Effect | Runs the effect in the **Effect** box over the selection: one of the mixer's effects as you set it there, or any effect with a **Preset**. With a **Tail**, what rings on after the selection is mixed over what follows. It renders in the background; the render strip shows how far it is |
+| Effect | Runs the effect in the **Effect** box over the selection: one of the mixer's effects as you set it there (every one loaded in a slot, even one hidden in **Options ▸ Manage plugins**), or a built-in effect with a **Preset**: the ones Manage plugins offers, the ★ favourites first. With a **Tail**, what rings on after the selection is mixed over what follows. It renders in the background; the render strip shows how far it is |
 | Resample | Converts the whole sample to the **Rate** |
 | To mono | Mixes the channels into one |
 | Tempo | Finds the tempo from the hits; **Use as stretch tempo** then makes it the Sampler's own |
 | To pads | Makes a Drum Pads channel with a pad for each stretch between the markers (16 at most) |
+| To playlist | Puts the selection, or the whole sample with nothing selected, in the [playlist](playlist.md) as a new audio clip at the song position, on the first unlocked track that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no clips, else the first unlocked track that plays, else the first unlocked track with no clips, else the first unlocked track. <kbd>Shift</kbd>+<kbd>C</kbd> over the window does the same. What you hear (the edits and the gain envelope) is written as a new file, `<name> clip <n>.wav`, played by a Sampler channel of its own; the editor's sample and its edits stay as they are. One step of the project's undo takes the clip and its channel away |
 
 The **pencil** draws the samples themselves: light it, zoom in until the samples show, and drag.
 **Envelope** draws a gain envelope over the sample: click to add a point, drag one to move it,
@@ -70,7 +79,8 @@ right-click it to remove it. It is heard when you play and written when you appl
 
 The editor keeps its edits to itself until you apply them. The undo and redo keys at the top, or
 <kbd>Ctrl</kbd>+<kbd>Z</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> over the window, step
-through them; <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd> and <kbd>V</kbd> cut, copy and paste.
+through them; <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd> and <kbd>V</kbd> cut, copy and paste, and
+<kbd>Shift</kbd>+<kbd>C</kbd> sends the selection to the playlist.
 **Revert** drops them all.
 
 **Apply** (or closing the editor, or opening it on another sample) writes them, under the envelope,
@@ -92,8 +102,8 @@ over, and a file that cannot be read is skipped and named in the result.
 - One sample at a time, of a Sampler channel or a Drum Pads pad.
 - The editor keeps its last 100 edits, and the sound of as many of them as fit in about 128 MB;
   older ones are made again when you step back to them, which takes a moment on a long sample.
-- Markers belong to the editor: the Slicer cuts only into equal parts or at transients, so markers
-  go to a Drum Pads kit instead. They are not saved in the file.
+- Markers belong to the editor and are not saved in the sample's own file: **To slicer** writes
+  them into a new file.
 - The tempo is read from the first two minutes, between 60 and 200 BPM.
 - The files of undone edits stay on disk until you remove them. The web app cannot apply edits.
 - Edits and effects were checked by the files they wrote and by measurements, not by ear.

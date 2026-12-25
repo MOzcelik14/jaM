@@ -25,6 +25,35 @@ pub const COMMANDS: &[Command] = &[
     cmd("pattern.removeUnused", "Delete unused", "Patterns/Delete unused", "", "", remove_unused),
 ];
 
+fn next_pattern_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Most commands that create patterns append them, leaving existing places intact.
+pub(crate) fn identify_appended(s: &mut Session) {
+    let count = s.project.patterns.len();
+    if s.pattern_ids.len() != count {
+        std::sync::Arc::make_mut(&mut s.pattern_ids).resize_with(count, next_pattern_id);
+    }
+}
+
+/// Apply the playlist's pattern index map to operations that will use those indexes later.
+pub(crate) fn follow_patterns(s: &mut Session, now: impl Fn(usize) -> Option<usize>) {
+    let mut ids = vec![0; s.project.patterns.len()];
+    for (old, &id) in s.pattern_ids.iter().enumerate() {
+        if let Some(slot) = now(old).and_then(|i| ids.get_mut(i)) {
+            *slot = id;
+        }
+    }
+    for slot in ids.iter_mut().filter(|id| **id == 0) {
+        *slot = next_pattern_id();
+    }
+    s.pattern_ids = ids.into();
+    crate::midiio::follow_patterns(s, now);
+}
+
 /// Puts the patterns in `order`, each named by the place it has now. One that is left out is
 /// deleted, and its playlist clips with it; the clips of the others and the selection follow
 /// their patterns to where they land. A project always has a pattern: with none kept, an empty one.
@@ -50,9 +79,11 @@ pub(crate) fn relist(s: &mut Session, order: &[usize]) {
             _ => true,
         });
     }
+    // The picker's picks are places, which now hold other patterns (even identical ones).
+    s.view.arrange.pattern_picks = None;
     // A selected pattern that went leaves the one that took its place selected.
     s.pattern = now(selected).unwrap_or(selected).min(s.project.patterns.len().saturating_sub(1));
-    crate::midiio::follow_patterns(s, now);
+    follow_patterns(s, now);
 }
 
 /// The addressed pattern's place, which must exist.
@@ -239,6 +270,13 @@ mod tests {
         assert_eq!(names(&s), "ABCD");
         // Find first empty picks the first without notes, used or not.
         assert_eq!(run(&mut s, "pattern.firstEmpty", json!({}))["pattern"], 1);
+        // Find next empty looks after the selected pattern only, and makes one past the end.
+        for id in ["pattern.nextEmpty", "pattern.nextEmptyNoName"] {
+            let mut s = session();
+            run(&mut s, "pattern.select", json!({"pattern": 2}));
+            assert_eq!((run(&mut s, id, json!({}))["pattern"].clone(), s.pattern, names(&s).as_str()), (json!(3), 3, "ABCD"), "{id}");
+            assert_eq!((run(&mut s, id, json!({}))["pattern"].clone(), s.pattern, s.project.patterns.len()), (json!(4), 4, 5), "{id}");
+        }
         // Nothing but empty patterns: one stays, the selected one.
         let mut empty = Session::default();
         run(&mut empty, "pattern.add", json!({"name": "Two"}));

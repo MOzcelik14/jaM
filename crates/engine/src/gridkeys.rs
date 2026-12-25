@@ -5,10 +5,10 @@
 //! shortcuts are the grid's own: they run only while the grid has the keyboard, and a combination
 //! bound to one of them is taken from no command elsewhere ([`on_grid`]).
 
-use loopcraft_project::{MAX_TICK, Note, PPQ, STEP};
+use loopcraft_project::{MAX_TICK, NOTE_COLORS, Note, PPQ, STEP};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, need, note_indexes, notes_mut, num, tick};
+use crate::commands::{Command, cmd, flag, need, note_indexes, notes_mut, num, tick};
 use crate::{Result, Session};
 
 /// What every one of them is addressed with.
@@ -22,13 +22,20 @@ macro_rules! at {
 }
 
 pub const COMMANDS: &[Command] = &[
-    cmd("pianoRoll.addNote", "Add note at cursor", "", "Insert", "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1)", add),
+    cmd(
+        "pianoRoll.addNote",
+        "Add note at cursor",
+        "",
+        "Insert",
+        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), slide?, porta?, color? (0–15)",
+        add,
+    ),
     cmd(
         "pianoRoll.selectNote",
         "Select note at cursor",
         "",
         "Enter",
-        "channel?, pattern?, start (ticks), key, len? (ticks, of the note written where there is none)",
+        "channel?, pattern?, start (ticks), key, len?, slide?, porta?, color? (of the note written where there is none: ticks, a slide or portamento note, its colour group)",
         select,
     ),
     cmd("pianoRoll.moveLeft", "Move notes left", "", "Alt+Left", at!(", grid? (ticks, default a step)"), |s, p| nudge(s, p, -1, 0)),
@@ -111,18 +118,20 @@ fn grid(p: &Value) -> u32 {
     num(p, "grid").map_or(STEP, |g| g.clamp(1.0, MAX_GRID) as u32)
 }
 
-/// A note at the cursor. One that already starts there on that key is not written twice: it is
-/// answered with instead (`added` false).
+/// A note at the cursor, a slide or portamento note as the draw mode says. One that already
+/// starts there on that key is not written twice: it is answered with instead (`added` false).
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let at = point(p)?;
     let len = tick(p, "len").unwrap_or(2 * STEP).max(1);
     let vel = num(p, "vel").map_or(Note::default().vel, |v| v.clamp(0.0, 1.0) as f32);
+    let (slide, porta) = (flag(p, "slide")?.unwrap_or(false), flag(p, "porta")?.unwrap_or(false));
+    let color = num(p, "color").map_or(0, |c| c.clamp(0.0, f64::from(NOTE_COLORS - 1)) as u8);
     let notes = notes_mut(s, p)?;
     // (Of several that start there, the one [`top`] gives: the last, drawn over the others.)
     if let Some(i) = notes.iter().rposition(|n| (n.start, n.key) == at) {
         return Ok(json!({"indexes": [i], "added": false}));
     }
-    notes.push(Note { start: at.0, key: at.1, len, vel, ..Note::default() });
+    notes.push(Note { start: at.0, key: at.1, len, vel, slide, porta, color, ..Note::default() });
     Ok(json!({"indexes": [notes.len() - 1], "added": true}))
 }
 
@@ -136,8 +145,18 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 /// Moves the notes by `across` grids and `up` semitones, all of them or none: a note that would
 /// leave the grid keeps them all where they are (`moved` false).
 fn nudge(s: &mut Session, p: &Value, across: i64, up: i64) -> Result<Value> {
-    let semitones = num(p, "semitones").map_or(1, |n| n.clamp(1.0, MAX_SEMITONES) as i64);
+    let semitones = match num(p, "semitones") {
+        None => 1,
+        Some(n) if !n.is_finite() || n < 0.0 => return Err(crate::Error::BadParam(format!("'semitones' must be 0 or greater, not {n}"))),
+        Some(0.0) => 0,
+        Some(n) => n.clamp(1.0, MAX_SEMITONES) as i64,
+    };
     let (dtick, dkey) = (across * i64::from(grid(p)), up * semitones);
+    if dtick == 0 && dkey == 0 {
+        let notes = notes_mut(s, p)?;
+        let picked = group(notes, p)?;
+        return Ok(json!({"indexes": picked, "moved": false, "dstart": 0, "dkey": 0}));
+    }
     let notes = notes_mut(s, p)?;
     let picked = group(notes, p)?;
     let lands = |n: &Note| {
@@ -323,7 +342,44 @@ mod tests {
     }
 
     #[test]
+    fn insert_and_enter_write_the_kind_of_note_the_draw_mode_says_and_enter_still_selects() {
+        let mut s = Session::default();
+        let flags = |s: &Session| {
+            let id = s.project.channels[s.channel].id;
+            s.project.patterns[s.pattern].notes.get(&id).into_iter().flatten().map(|n| (n.slide, n.porta)).collect::<Vec<_>>()
+        };
+        run(&mut s, "pianoRoll.addNote", json!({"start": 0, "key": 60, "porta": true}));
+        run(&mut s, "pianoRoll.selectNote", json!({"start": 96, "key": 60, "slide": true}));
+        run(&mut s, "pianoRoll.addNote", json!({"start": 192, "key": 60}));
+        assert_eq!(flags(&s), [(false, true), (true, false), (false, false)]);
+        // On a note, Enter selects it and changes nothing; Insert answers with it.
+        let out = run(&mut s, "pianoRoll.selectNote", json!({"start": 100, "key": 60, "porta": true}));
+        assert_eq!((out["indexes"].clone(), out["added"].clone()), (json!([1]), json!(false)));
+        run(&mut s, "pianoRoll.addNote", json!({"start": 0, "key": 60, "slide": true}));
+        assert_eq!(flags(&s), [(false, true), (true, false), (false, false)]);
+    }
+
+    #[test]
     fn only_grid_commands_are_on_the_grid() {
         assert!(on_grid("pianoRoll.moveLeft") && !on_grid("marker.prev") && !on_grid("note.edit"));
+    }
+
+    #[test]
+    fn nudge_with_zero_moves_nothing_and_negative_is_refused() {
+        let mut s = Session::default();
+        run(&mut s, "pianoRoll.addNote", json!({"start": 192, "key": 60, "len": 48}));
+        let down = run(&mut s, "pianoRoll.moveDown", json!({"start": 192, "key": 60, "semitones": 0}));
+        assert_eq!((down["moved"].clone(), down["dkey"].clone()), (json!(false), json!(0)));
+        let up = run(&mut s, "pianoRoll.moveUp", json!({"start": 192, "key": 60, "semitones": 0}));
+        assert_eq!((up["moved"].clone(), up["dkey"].clone()), (json!(false), json!(0)));
+        assert!(s.execute("pianoRoll.moveDown", &json!({"start": 192, "key": 60, "semitones": -3})).is_err());
+        let id = s.project.channels[s.channel].id;
+        assert_eq!(s.project.patterns[s.pattern].notes[&id][0].key, 60);
+        let frac_up = run(&mut s, "pianoRoll.moveUp", json!({"start": 192, "key": 60, "semitones": 0.5}));
+        assert_eq!((frac_up["moved"].clone(), frac_up["dkey"].clone()), (json!(true), json!(1)));
+        assert_eq!(s.project.patterns[s.pattern].notes[&id][0].key, 61);
+        let frac_down = run(&mut s, "pianoRoll.moveDown", json!({"start": 192, "key": 61, "semitones": 0.5}));
+        assert_eq!((frac_down["moved"].clone(), frac_down["dkey"].clone()), (json!(true), json!(-1)));
+        assert_eq!(s.project.patterns[s.pattern].notes[&id][0].key, 60);
     }
 }

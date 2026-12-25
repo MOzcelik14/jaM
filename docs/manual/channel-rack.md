@@ -17,7 +17,7 @@ Each row is a channel: one instrument. From left to right:
 | Light | Mute. Right-click to solo; right-click again to bring the others back |
 | First knob | Pan |
 | Second knob | Volume |
-| Number box | The mixer track the channel plays into. Drag up or down, or turn the wheel over it. **—** is the master |
+| Number box | The mixer track the channel plays into. Drag up or down, or turn the wheel over it. Hold <kbd>Shift</kbd> as you drag for finer control. **—** is the master |
 | Name | Click to open the instrument's window. Drag up or down to move the row. Right-click for the menu |
 | Thin bar | Selects the channel |
 | Small light in the name | Lit while the channel plays: its own notes, the steps of its arpeggio, its echoes, and the notes of a channel it is [layered](#layers) under. It fades out rather than snapping off |
@@ -41,6 +41,8 @@ Each row is a channel: one instrument. From left to right:
 Select a channel and click **Graph editor**. A bar appears under each lit step. Click in a bar, or
 drag across the bars, to set the value. The box at the left chooses what the bars edit: **Velocity**,
 **Pan**, **Pitch** (semitones from the root key) or **Shift** (how late in the step the note plays).
+From the keyboard each bar is a slider: <kbd>↑</kbd> <kbd>↓</kbd> change it (a semitone or a tick
+at a time for Pitch and Shift), as they turn a knob.
 
 ![The graph editor open under the rows, showing the velocity of the selected channel's steps](images/channel-rack-graph.png)
 
@@ -65,6 +67,9 @@ The Patterns menu also has:
 
 - **Find first empty** (<kbd>Shift</kbd>+<kbd>F4</kbd>): selects the first pattern without notes,
   or makes one.
+- **Find next empty** (<kbd>F4</kbd>): selects the next pattern without notes after the selected
+  one, or makes one, and asks for its name. <kbd>Ctrl</kbd>+<kbd>F4</kbd> does the same without
+  asking.
 - **Delete unused**: removes every pattern that has no notes and no playlist clip.
 
 Playlist clips follow their pattern when patterns move or go, and all of this can be undone.
@@ -84,16 +89,18 @@ Right-click a channel's name.
 |---|---|
 | Rename…, Color… | The name and the colour of the row |
 | Move to group | Files the channel into a group, or makes a new one |
+| Receive notes from | Binds the channel to a MIDI keyboard (an input switched on in Settings ▸ MIDI), on all its MIDI channels or one of them: that keyboard then plays and records this channel whichever row is selected. **Selected channel** undoes it. Matching rows play together. Notes with no matching assignment play the selected channel. `record.key` with `source` `midi`, its `port` and `midiChannel`, and no `channel` follows the same assignment. Saved with the project |
 | Piano roll | Opens the channel's notes |
-| Fill each 2 steps, Fill each 4 steps | Lights every second or fourth step |
+| Fill each 2 steps, Fill each 4 steps | Replaces the steps of the first bar with every second or fourth step; longer notes stay |
 | Rotate left, Rotate right | Moves the steps round by one; the bar wraps |
-| Randomize | Replaces the steps with a random pattern |
+| Randomize | Replaces the steps of the first bar with a random pattern; longer notes stay |
 | Copy steps, Paste steps | Carries one row's steps to another |
 | Clear steps | Removes the steps and keeps longer notes |
 | Clear notes in this pattern | Removes everything the channel plays in this pattern |
 | Layer selected channels under this one, Clear layer | See [Layers](#layers) |
 | Route to free mixer track | Gives the channel a mixer track nothing else uses |
 | Move up, Move down, Clone, Delete | Act on the channel, or on the selection |
+| Sort by name, Sort by mixer track | Reorders the whole rack: alphabetically (channels of the same name by mixer track), or by mixer track (channels on the same track keep their order). Only the rows move; each channel keeps its sound, notes and mixer track. One undo puts the old order back |
 | Save state…, Load state… | Writes the channel's sound to a `.loopchan` file, or takes one over: the instrument, the [channel settings](#channel-settings), level, pan, pitch, name and colour. The channel keeps its notes, its mixer track, its group and its layer |
 
 ## Selecting several channels

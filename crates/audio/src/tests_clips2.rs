@@ -95,11 +95,120 @@ fn a_clip_stretched_twice_lasts_twice_as_long_at_its_pitch() {
         (AudioProps { transpose: -12.0, fine: 0.0, ..AudioProps::default() }, 2.0, 220.0),
         (AudioProps { stretch: 2.0, transpose: 12.0, ..AudioProps::default() }, 2.0, 880.0),
         (AudioProps { stretch: 2.0, transpose: 11.0, fine: 100.0, ..AudioProps::default() }, 2.0, 880.0),
+        // Keeping its length, a clip at a stretch of one is repitched and lasts as long.
+        (AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() }, 1.0, 880.0),
+        (AudioProps { transpose: -12.0, keep_length: true, ..AudioProps::default() }, 1.0, 220.0),
+        // Resample links pitch and speed while keeping independent transpose/fine active and preserving duration.
+        (AudioProps { transpose: 12.0, resample: true, ..AudioProps::default() }, 0.5, 880.0),
+        (AudioProps { transpose: 12.0, keep_length: true, resample: true, ..AudioProps::default() }, 1.0, 880.0),
+        (AudioProps { stretch: 2.0, resample: true, ..AudioProps::default() }, 2.0, 220.0),
+        (AudioProps { stretch: 2.0, fine: -50.0, resample: true, ..AudioProps::default() }, 2.0, 220.0 * 2.0f32.powf(-0.5 / 12.0)),
+        (AudioProps { stretch: 2.0, fine: 50.0, resample: true, ..AudioProps::default() }, 2.0, 220.0 * 2.0f32.powf(0.5 / 12.0)),
+        (AudioProps { stretch: 2.0, transpose: 12.0, resample: true, ..AudioProps::default() }, 2.0, 440.0),
     ] {
         let (project, bank) = song(tone(440.0, 1.0), audio);
         let (secs, hz) = heard(&render(project, bank));
         assert!((secs / long - 1.0).abs() < 0.05 && (hz / pitch - 1.0).abs() < 0.03, "{audio:?}: {secs} s at {hz} Hz");
     }
+    // Fine tuning on a resampled stretched clip moves pitch on opposite sides of the zero-Fine render.
+    let measure = |fine: f32| {
+        let (project, bank) = song(tone(440.0, 1.0), AudioProps { stretch: 2.0, fine, resample: true, ..AudioProps::default() });
+        heard(&render(project, bank)).1
+    };
+    let (down, zero, up) = (measure(-50.0), measure(0.0), measure(50.0));
+    assert!(down < zero - 3.0 && up > zero + 3.0, "expected fine to move pitch around {zero} Hz: down={down}, up={up}");
+}
+
+#[test]
+fn a_reversed_resampled_clip_plays_the_same_span_backwards() {
+    // First half-second is 220 Hz, second half-second is 880 Hz.
+    let mut wave = tone(220.0, 0.5);
+    wave.extend(tone(880.0, 0.5));
+    let audio = AudioProps { stretch: 2.0, resample: true, reversed: true, ..AudioProps::default() };
+    let (mut project, bank) = song(wave, audio);
+    Arc::make_mut(&mut project).clips[0].len = PPQ;
+    // Forward stretched 2× consumes source seconds 0–0.5 at 110 Hz; reversed must stay in that same span.
+    let (secs, hz) = heard(&render(project.clone(), bank.clone()));
+    assert!((secs - 1.0).abs() < 0.05 && (hz / 110.0 - 1.0).abs() < 0.05, "from start: {secs} s at {hz} Hz");
+    // Seeking halfway into the clip (0.5 s = PPQ / 2 ticks at 60 BPM) still plays the first half of the sample (~110 Hz), not the 880 Hz tail.
+    let seeked = render_span(project, bank, RATE as u32, PlayMode::Song, Some((PPQ / 2, PPQ)), 0.0).0.channels.swap_remove(0);
+    let (secs, hz) = heard(&seeked);
+    assert!((secs - 0.5).abs() < 0.05 && (hz / 110.0 - 1.0).abs() < 0.05, "after seek: {secs} s at {hz} Hz");
+    // A 1.1× reversed resampled clip seeked a quarter of the way in matches the suffix of an uninterrupted render.
+    let mut wave = tone(220.0, 0.5);
+    wave.extend(tone(660.0, 0.5));
+    let audio = AudioProps { stretch: 1.1, resample: true, reversed: true, ..AudioProps::default() };
+    let (mut project, bank) = song(wave, audio);
+    Arc::make_mut(&mut project).clips[0].len = PPQ;
+    let full = render_span(project.clone(), bank.clone(), RATE as u32, PlayMode::Song, Some((0, PPQ)), 0.0).0.channels.swap_remove(0);
+    let seeked = render_span(project, bank, RATE as u32, PlayMode::Song, Some((PPQ / 4, PPQ)), 0.0).0.channels.swap_remove(0);
+    let suffix = &full[full.len() - seeked.len()..];
+    // Skip the first few milliseconds where the voice attack envelope ramps in after a seek.
+    let skip = RATE / 100;
+    let diff = seeked[skip..].iter().zip(&suffix[skip..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(diff < 1e-3, "1.1× reversed seek diverged from uninterrupted render: max diff {diff}");
+}
+
+#[test]
+fn a_clip_that_keeps_its_length_is_raised_an_octave_and_its_sibling_is_not() {
+    // A second of 220 Hz, placed twice: the first raised an octave at its own length.
+    let up = AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() };
+    let (mut project, bank) = song(tone(220.0, 1.0), up);
+    let p = Arc::make_mut(&mut project);
+    p.clips.push(Clip { start: PPQ * 4, audio: AudioProps::default(), ..p.clips[0].clone() });
+    assert!(up.stretched() && up.speed() == 1.0 && !AudioProps { keep_length: true, ..AudioProps::default() }.stretched());
+    let out = render(project, bank);
+    let (secs, hz) = heard(&out[..RATE * 4]);
+    assert!((secs - 1.0).abs() < 0.05 && (hz / 440.0 - 1.0).abs() < 0.03, "raised: {secs} s at {hz} Hz");
+    let (secs, hz) = heard(&out[RATE * 4..]);
+    assert!((secs - 1.0).abs() < 0.05 && (hz / 220.0 - 1.0).abs() < 0.03, "the sibling: {secs} s at {hz} Hz");
+}
+
+#[test]
+fn a_clip_that_keeps_its_length_is_raised_when_launched_under_a_tempo_ramp() {
+    use loopcraft_project::perform::{LaunchMode, Quantize};
+    use loopcraft_project::{AutoPoint, AutomationClip, TEMPO_RANGE, sampler};
+    // The sampler follows the tempo (stored at its own), and a ramp lies under the clip: it has a copy along the curve too.
+    let up = AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() };
+    let (mut project, bank) = song(tone(220.0, 1.0), up);
+    let p = Arc::make_mut(&mut project);
+    let plugin = &mut p.channels.last_mut().unwrap().plugin;
+    assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 60.0));
+    let value = |bpm: f32| (bpm - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+    p.automation.push(AutomationClip {
+        target: Target::Tempo,
+        points: vec![AutoPoint::at(0, value(60.0)), AutoPoint::at(PPQ * 4, value(90.0))],
+        ..AutomationClip::default()
+    });
+    p.clips.push(Clip {
+        track: 1,
+        start: 0,
+        len: PPQ * 4,
+        offset: 0,
+        source: ClipSource::Automation { index: 0 },
+        muted: false,
+        group: 0,
+        audio: AudioProps::default(),
+    });
+    p.clips.push(Clip { track: 2, audio: AudioProps::default(), ..p.clips[0].clone() });
+    // Launched alone, each plays from a performance: the raised one an octave up, as long as its sibling.
+    let launched = |clip: usize| {
+        let mut r = Renderer::new(project.clone(), bank.clone(), RATE as f32);
+        r.mode = PlayMode::Song;
+        r.perform(true, 0.0);
+        r.launch(project.clips[clip].track, Some(clip), LaunchMode::Trigger, Quantize::None);
+        r.play();
+        let mut out = Vec::new();
+        let mut block = [0.0f32; 512];
+        for _ in 0..RATE * 2 / 256 {
+            r.render(&mut block);
+            out.extend(block.as_chunks::<2>().0.iter().map(|f| f[0]));
+        }
+        heard(&out)
+    };
+    let ((secs, hz), (sibling_secs, sibling_hz)) = (launched(0), launched(2));
+    assert!((secs / sibling_secs - 1.0).abs() < 0.05 && (hz / 440.0 - 1.0).abs() < 0.03, "raised: {secs} s at {hz} Hz");
+    assert!((sibling_hz / 220.0 - 1.0).abs() < 0.03, "sibling: {sibling_secs} s at {sibling_hz} Hz");
 }
 
 #[test]

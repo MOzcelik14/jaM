@@ -33,7 +33,10 @@ in the list, and `Project::switch_arrangement` swaps one in. What follows a patt
 automation clip wherever it is played goes over `Project::clip_lists()`, and `sanitise` holds
 every arrangement to the same rules.
 
-The project has a time signature of its own (`beats_per_bar`, `beat_unit`), in force from tick 0. A
+The project has a time signature of its own (`beats_per_bar`, `beat_unit`), which supplies each arrangement's
+default opening meter. Applying `playlist.timeSignature` from tick 0 can give the active arrangement
+its own opening signature marker, anchored at tick 0. The range edit preserves existing signature
+markers outside the selection and is rejected if rounding or settling would change them. A
 marker of the kind `signature` changes it from its tick on, which is a bar line of the signature
 before it (`Project::settle_signatures` keeps that so: commands and `sanitise` call it). One
 mapping answers every question about a place in the song, `Project::bars()`
@@ -97,7 +100,7 @@ a frozen track keeps the master pitch it was frozen at.
 An audio clip starts a sampler voice on its channel and shapes it (`Voice::shape`): a gain, and a
 fade at each end along one of three curves (`FadeCurve`; the straight one is the ramp it always
 was, to the bit). A clip with a pitch of its own is resampled by its voice. One with a stretch of
-its own plays a stretched copy of the sample, which is slow to make, so the renderer never makes
+its own, or repitched with `keep_length`, plays a stretched copy of the sample, which is slow to make, so the renderer never makes
 it: `Stretched` (`crates/audio/src/stretch.rs`) holds the copies a project asks for, by sample,
 length, pitch and quality, so clips stretched alike share one; whoever owns the renderer builds
 them (the session on a worker, an offline render before its first block) and a block only looks
@@ -222,7 +225,8 @@ repoints the channel as one project undo step.
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in
-progress). Every control is painted and hit-tested through `widgets::hit`, which registers an
-automation id and rectangle each frame. The control channel exposes commands, state, that id list,
-and synthetic pointer and keyboard input, so an agent can do anything a person can, and verify it
+progress). Every control is a framework component: the framework registers its automation key
+(`Props::automation_key`) and its access node (role, name, value, rectangle) each frame. The control
+channel exposes commands, state, `ui.widgets` (the projection of that access tree) and the
+framework's synthetic pointer and keyboard input, so an agent can do anything a person can, and verify it
 with `engine.inspect` or a screenshot. See [agents.md](agents.md).

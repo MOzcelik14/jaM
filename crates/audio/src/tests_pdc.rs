@@ -61,7 +61,7 @@ fn what_is_played_together_sounds_together_whatever_looks_ahead_on_its_way() {
     // The two clicks land on one sample: four beats, a few samples each, and nothing between.
     let lit = |out: &AudioBuffer| out.channels[0].iter().filter(|s| s.abs() > top * 0.05).count();
     assert!(top > 0.5 && lit(&reference) <= 16, "{top} {}", lit(&reference));
-    assert_eq!((latency(&plain), pdc::Plan::of(&plain, RATE as f32) == pdc::Plan::default()), (0, true));
+    assert_eq!((latency(&plain), pdc::Plan::of(&plain, RATE as f32, &Hosts::default()) == pdc::Plan::default()), (0, true));
 
     type Edit = fn(&mut Project);
     let cases: [(&str, usize, Edit); 5] = [
@@ -90,6 +90,19 @@ fn what_is_played_together_sounds_together_whatever_looks_ahead_on_its_way() {
         let (span, body) = render_span(Arc::new(p), bank.clone(), RATE, PlayMode::Pattern(0), None, 0.0);
         assert!(body == 2 * RATE as usize && span.frames() >= body && apart(&span, &reference) < 1e-6, "{what}: a span of {body}");
     }
+}
+
+#[test]
+fn an_insert_stem_compensates_only_the_latency_on_its_own_path() {
+    let (mut p, bank) = clicks();
+    p.mixer[1].to_master = false;
+    p.mixer[1].sends.push(Send { to: 3, level: 1.0, sidechain: false });
+    let stem = |p: &Project| Offline::span_output(Arc::new(p.clone()), bank.clone(), RATE, PlayMode::Pattern(0), None, 0.0, 3).run().0;
+    let reference = stem(&p);
+    p.mixer[1].effects.push(ahead(5.0));
+    p.mixer[3].effects.push(ahead(2.0));
+    p.mixer[0].effects.push(ahead(5.0));
+    assert!(reference.peak() > 0.1 && apart(&stem(&p), &reference) < 1e-6);
 }
 
 #[test]

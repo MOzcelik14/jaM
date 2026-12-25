@@ -13,11 +13,13 @@
 //! shortcut: a looping or reversed sampler and a reversed clip keep the stored tempo's copy under
 //! a tempo curve; unroll the loop (or mirror the curve) into the clip's copy if that is missed.
 //!
-//! An audio clip with a stretch of its own (`AudioProps::stretch`) plays a copy as well, whatever
+//! An audio clip with a stretch of its own (`AudioProps::stretch`, or a pitch it keeps its length
+//! at: `AudioProps::keep_length`) plays a copy as well, whatever
 //! its sampler's stretch is set to: the sample made that many times as long (on top of what the
 //! sampler's own stretch makes of it), with the clip's own pitch in it, so the length holds. Such
-//! a copy is found by what it was made as, so clips stretched alike share one.
-//! shortcut: a clip with a stretch of its own does not follow a tempo curve (it keeps the stored
+//! a copy is found by what it was made as, so clips stretched alike share one. One that only keeps
+//! its length at a stretch of 1 follows a tempo curve: its copy along the curve has its pitch in it.
+//! shortcut: a clip with a stretch other than 1 does not follow a tempo curve (it keeps the stored
 //! tempo's length); bend its copy along the curve too if that is missed.
 
 use std::sync::Arc;
@@ -25,43 +27,41 @@ use std::sync::Arc;
 use loopcraft_dsp::{AudioBuffer, MAX_RATIO, Quality};
 use loopcraft_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
-use crate::{SampleBank, key_ratio, sane_tempo, span_time};
+use crate::{SampleBank, clock_pieces, key_ratio, sane_tempo};
 
-/// The ticks between two readings of the tempo along a clip, and the most a clip is read at.
+/// The ticks between two readings of the tempo along a clip, the most a clip is read at, and the
+/// most entries its timing holds with the points and steps of the curve.
 const KNOT: Tick = 12;
 const MAX_KNOTS: Tick = 1 << 16;
+const MAX_ENTRIES: usize = 4 * MAX_KNOTS as usize;
 
-/// An audio clip under a tempo curve: which one, the frames of the sample it plays from and to,
-/// the frames a tick of it holds, and the seconds of the song from its start to every [`KNOT`]
-/// and to its end.
+/// An audio clip under a tempo curve: which one (and the pitch it keeps its length at), the frames
+/// of the sample it plays from and to, the frames a tick of it holds, and the seconds of the song
+/// from its start to every [`KNOT`], every point and step of the tempo curve, and its end.
 #[derive(Clone, PartialEq)]
 struct Bend {
     clip: (u32, Tick, Tick, Tick),
+    kept: f64,
     from: f64,
     to: f64,
     per_tick: f64,
-    secs: Vec<f64>,
+    /// (tick of the clip, seconds of the song to it), both rising.
+    secs: Vec<(f64, f64)>,
 }
 
 impl Bend {
-    /// The tick of the clip at knot `i`.
-    fn tick(&self, i: usize) -> f64 {
-        f64::from(self.clip.2.min((i as Tick).saturating_mul(KNOT)))
-    }
-
     /// The seconds of the song from the clip's start to `tick` of it.
     fn secs_at(&self, tick: f64) -> f64 {
-        let i = ((tick.max(0.0) / f64::from(KNOT)) as usize).min(self.secs.len().saturating_sub(2));
-        let (Some(a), Some(b)) = (self.secs.get(i), self.secs.get(i + 1)) else { return 0.0 };
-        let within = (self.tick(i + 1) - self.tick(i)).max(1.0);
-        a + (b - a) * ((tick - self.tick(i)) / within).clamp(0.0, 1.0)
+        let i = self.secs.partition_point(|(at, _)| *at <= tick).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(&(t0, a)), Some(&(t1, b))) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        a + (b - a) * if t1 > t0 { ((tick - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 }
     }
 
     /// The tick of the clip that plays `secs` after its start.
     fn tick_at(&self, secs: f64) -> f64 {
-        let i = self.secs.partition_point(|at| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
-        let (Some(a), Some(b)) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
-        self.tick(i - 1) + (self.tick(i) - self.tick(i - 1)) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
+        let i = self.secs.partition_point(|(_, at)| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(&(t0, a)), Some(&(t1, b))) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        t0 + (t1 - t0) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
     }
 }
 
@@ -106,12 +106,13 @@ fn stretching(p: &Plugin) -> Option<(f64, f64, Quality)> {
 /// How a clip with a stretch of its own plays the plugin's sample at `tempo`: what the sampler
 /// makes of it, as many times as long again and at the clip's pitch. `None` for a clip without one.
 fn own(p: &Plugin, audio: &AudioProps, tempo: f32) -> Option<Recipe> {
-    if p.kind != PluginKind::Sampler || !audio.stretched() {
+    if p.kind != PluginKind::Sampler || !audio.stretched() || (audio.resample && audio.pitch() == 1.0) {
         return None;
     }
     let (time, pitch) = factors(p, tempo).map_or((1.0, 1.0), |whole| (whole.time, whole.pitch));
     let stretch = f64::from(audio.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1));
-    Some(Recipe { time: time * stretch, pitch: pitch * audio.pitch(), quality: quality(p), bend: None })
+    let clip_pitch = if audio.resample { audio.pitch() / stretch } else { audio.pitch() };
+    Some(Recipe { time: time * stretch, pitch: pitch * clip_pitch, quality: quality(p), bend: None })
 }
 
 /// How the plugin's sample is to play at `tempo`; `None` when it plays as it is.
@@ -126,35 +127,59 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
 fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &AudioBuffer) -> Option<Recipe> {
     let (own, pitch, quality) = stretching(p).filter(|(own, ..)| *own > 0.0)?;
     let knots = clip.len.div_ceil(KNOT);
-    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || clip.audio.reversed || clip.audio.stretched() || knots > MAX_KNOTS {
+    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || !follows(&clip.audio) || knots > MAX_KNOTS {
         return None;
     }
-    let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
-    let (mut secs, mut moved) = (Vec::with_capacity(knots as usize + 1), false);
-    secs.push(0.0);
-    for knot in 0..knots {
-        let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
-        let time = span_time(project, start + a, start + b);
-        moved |= (time * stored / (b - a) - 1.0).abs() > 1e-9;
-        secs.push(secs.last().copied().unwrap_or(0.0) + time * 60.0 / f64::from(PPQ));
-    }
+    let kept = kept(&clip.audio);
     let ((lo, hi), _) = sampler::regions(p);
     let (frames, per_tick) = (source.frames() as f64, f64::from(source.sample_rate) * 60.0 / (own * f64::from(PPQ)));
     let (from, to) = (f64::from(lo) * frames + f64::from(clip.offset) * per_tick, f64::from(hi) * frames);
-    let bend = Bend { clip: (channel, clip.start, clip.len, clip.offset), from, to, per_tick, secs };
-    moved.then_some(Recipe { time: 1.0, pitch, quality, bend: Some(bend) })
+    // Only the ticks the sample's region reaches are timed, as [`Recipe::make`] plays them.
+    let audible = f64::from(clip.len).min((to - from) / per_tick);
+    let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
+    let (mut secs, mut moved) = (vec![(0.0, 0.0)], false);
+    for knot in (0..knots).take_while(|knot| f64::from(knot * KNOT) < audible) {
+        let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
+        // A jump of the tempo inside the knot gets an entry of its own: time is a straight line only between them.
+        for (end, time) in clock_pieces(project, start + a, start + b) {
+            // shortcut: a curve too dense to time within the budget keeps the stored tempo's copy.
+            if secs.len() > MAX_ENTRIES {
+                return None;
+            }
+            let (tick, at) = secs.last().copied().unwrap_or_default();
+            // Each piece against the stored tempo: jumps that cancel out over a knot still move what lies between.
+            moved |= (time * stored * f64::from(PPQ) / 60.0 / (end - start - tick) - 1.0).abs() > 1e-9;
+            secs.push((end - start, at + time));
+        }
+    }
+    let bend = Bend { clip: (channel, clip.start, clip.len, clip.offset), kept, from, to, per_tick, secs };
+    moved.then_some(Recipe { time: 1.0, pitch: pitch * kept, quality, bend: Some(bend) })
 }
 
-/// The copies `project` plays: the sample each is made from and how.
+/// Whether a clip's own settings let it follow a tempo curve: it plays forwards with no stretch
+/// other than 1 (one that only keeps its length at a pitch of its own follows it at that pitch).
+fn follows(audio: &AudioProps) -> bool {
+    !audio.reversed && !AudioProps { keep_length: false, ..*audio }.stretched()
+}
+
+/// The pitch a clip that keeps its length plays its copy at (1 for any other: its voice is tuned).
+fn kept(audio: &AudioProps) -> f64 {
+    if audio.stretched() { audio.pitch() } else { 1.0 }
+}
+
+/// The copies `project` plays: the sample each is made from and how. A clip that keeps its length
+/// under a tempo curve has both its copy along the curve and its own (which a performance plays).
 fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item = (&'a Arc<AudioBuffer>, Recipe)> {
     let tempo = sane_tempo(project.tempo);
     let whole = project.channels.iter().filter_map(move |ch| Some((bank.get(&ch.plugin.sample)?, factors(&ch.plugin, tempo)?)));
-    let clips = project.clips.iter().filter_map(move |clip| {
-        let ClipSource::Audio { channel } = clip.source else { return None };
-        let plugin = &project.channels.iter().find(|ch| ch.id == channel)?.plugin;
-        let source = bank.get(&plugin.sample)?;
-        Some((source, bent(project, clip, channel, plugin, source).or_else(|| own(plugin, &clip.audio, tempo))?))
+    let clips = project.clips.iter().flat_map(move |clip| {
+        let ClipSource::Audio { channel } = clip.source else { return [None, None] };
+        let Some((plugin, source)) = project.channels.iter().find(|ch| ch.id == channel).and_then(|ch| Some((&ch.plugin, bank.get(&ch.plugin.sample)?))) else {
+            return [None, None];
+        };
+        [bent(project, clip, channel, plugin, source), own(plugin, &clip.audio, tempo)].map(|recipe| Some((source, recipe?)))
     });
+    let clips = clips.flatten();
     whole.chain(clips)
 }
 
@@ -211,6 +236,12 @@ impl Stretched {
         self.nearest(own(plugin, audio, tempo)?, bank.get(&plugin.sample)?)
     }
 
+    /// The entries of every clip's timing along its tempo curve.
+    #[cfg(test)]
+    pub(crate) fn timing_entries(&self) -> usize {
+        self.0.iter().filter_map(|e| e.recipe.bend.as_ref()).map(|bend| bend.secs.len()).sum()
+    }
+
     fn nearest(&self, wanted: Recipe, source: &Arc<AudioBuffer>) -> Option<&Arc<AudioBuffer>> {
         let other = |e: &Entry| f64::from(u8::from(e.recipe.quality != wanted.quality));
         let off = |e: &Entry| (e.recipe.time - wanted.time).abs() + (e.recipe.pitch - wanted.pitch).abs() + other(e);
@@ -222,8 +253,12 @@ impl Stretched {
     /// gone by at `tick` of the clip; `None` when the clip plays what any note of its channel does.
     /// While the copy for a curve just changed is still being made, this is the old curve's.
     pub(crate) fn clip(&self, channel: u32, clip: &Clip, tick: f64) -> Option<(&Arc<AudioBuffer>, f64)> {
+        // A placement that cannot follow the curve plays its own copy, however like another it lies.
+        if !follows(&clip.audio) {
+            return None;
+        }
         let bends = self.0.iter().filter_map(|e| Some((&e.audio, e.recipe.bend.as_ref()?)));
-        let (audio, bend) = bends.into_iter().find(|(_, bend)| bend.clip == (channel, clip.start, clip.len, clip.offset))?;
+        let (audio, bend) = bends.into_iter().find(|(_, bend)| bend.clip == (channel, clip.start, clip.len, clip.offset) && bend.kept == kept(&clip.audio))?;
         Some((audio, bend.secs_at(tick)))
     }
 }

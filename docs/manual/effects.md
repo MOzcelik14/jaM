@@ -74,7 +74,17 @@ With **Look-ahead** at 0 the Maximizer acts on a peak as it arrives: nothing is 
 steps down, and a peak between two samples can pass the ceiling for a few samples. Turn it up
 (5 ms is a good start; the presets **Clean Look-Ahead** and **Loud Look-Ahead** use it) and the
 Maximizer delays the sound by that long and has its gain glide down before the peak arrives:
-less distortion, and true peaks stay at the ceiling to within a few hundredths of a dB.
+less distortion, and fewer true peaks over the ceiling. The Maximizer estimates peaks between
+samples from a short stretch of sound, so it can read high-frequency crests low even on steady
+tones. For example, with 5 ms of look-ahead, an 80 ms release and a −1 dB ceiling, a full-scale
+17.64 kHz sine at a 44.1 kHz sample rate went about 0.44 dB over the ceiling at +6 dB gain.
+A short, bright burst went about 0.47 dB over at the same settings, and broadband noise went
+about 2.6 dB over at +12 dB gain.
+
+The headroom you need depends on the signal. If the finished file must meet a true-peak limit,
+set the ceiling below that limit and measure the export with an independent true-peak meter.
+The built-in Loudness Meter uses the same detector and can read the same crests low. If the export
+exceeds the limit, lower the ceiling, export again and remeasure.
 
 The mixer makes up for the delay. Every other track, send and sidechain key is held back by the same
 amount, so everything still sounds together, and an exported file starts where the song starts.
@@ -241,6 +251,15 @@ you change it.
 
 ![The Tuner window reading D3, in tune](images/effect-tuner.png)
 
+## Installed effects
+
+CLAP and VST3 effects installed on your computer load into mixer slots like the built-in ones. Each
+is told the song's tempo, time signature and position and whether it is playing, so a synced delay,
+an LFO or a volume ducker keeps time with the song: change the tempo, or let a tempo automation clip
+change it, and its beat follows. While the transport is stopped or counting in, it is told the song
+stands still. While song playback loops over a loop region, it is told the region too, so a looper,
+a sequencer or an arpeggiator can go round with it.
+
 ## Known limits
 
 - A Peak or Envelope Controller drives one control, and not the tempo. Its target follows the level
@@ -257,7 +276,8 @@ you change it.
 - Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
   others while the automation plays. A Maximizer with look-ahead placed before a sidechained
   Compressor on the same track makes the compressor react early by the look-ahead.
-- No third-party effects.
+- Applied to a selection in the audio editor, an installed effect is told the song stands still at
+  the start, with no loop region.
 - An impulse response file is cut at the Decay setting, so the reverb plays at most its first
   4 seconds.
 - The Stutter was given its automation clip for this manual but not played under it, and the

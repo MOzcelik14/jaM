@@ -11,7 +11,7 @@ use crate::{Error, Result, Session, userpresets};
 
 pub const COMMANDS: &[Command] = &[
     cmd("preset.list", "List presets", "", "", "kind? (plugin id; every kind when omitted): the factory presets, then yours (user: true)", list),
-    cmd("preset.apply", "Load preset", "", "", "name (a factory preset or one of yours), channel? — or — insert?, slot (an effect)", apply),
+    cmd("preset.apply", "Load preset", "", "", "name (a factory preset or one of yours), kind?, channel? — or — insert?, slot (an effect)", apply),
 ];
 
 pub struct Preset {
@@ -460,6 +460,12 @@ pub const FACTORY: &[Preset] = &[
     preset(K::ToneGen, "Brown Noise", &[("signal", 2.0), ("level", -6.0)]),
     preset(K::ToneGen, "Reference Tone", &[("signal", 3.0), ("level", -18.0)]),
     preset(K::ToneGen, "Ten Second Sweep", &[("signal", 4.0), ("level", -18.0), ("sweep", 10.0)]),
+    // The Piano: set by the numbers, not yet by ear.
+    preset(K::Piano, "Grand", &[]),
+    preset(K::Piano, "Soft Felt", &[("tone", 0.15), ("touch", 0.8), ("hammer", 0.15), ("decay", 6.0), ("release", 0.5)]),
+    preset(K::Piano, "Bright Pop", &[("tone", 0.9), ("touch", 0.4), ("hammer", 0.6), ("release", 0.25)]),
+    preset(K::Piano, "Held Pedal", &[("decay", 14.0), ("release", 2.5)]),
+    preset(K::Piano, "Staccato Keys", &[("tone", 0.6), ("hammer", 0.5), ("decay", 3.0), ("release", 0.08)]),
     // Look-ahead and the Peak Controller: set by the numbers, not yet by ear.
     preset(K::Maximizer, "Clean Look-Ahead", &[("gain", 3.0), ("ceiling", -1.0), ("release", 120.0), ("lookahead", 5.0)]),
     preset(K::Maximizer, "Loud Look-Ahead", &[("gain", 9.0), ("ceiling", -0.3), ("release", 60.0), ("lookahead", 5.0)]),
@@ -620,11 +626,13 @@ pub fn eq_response(plugin: &Plugin, sample_rate: f32) -> impl Fn(f32) -> f32 {
     move |hz| bands.iter().map(|b| b.magnitude_db(hz, sample_rate)).sum()
 }
 
+/// The optional `kind` parameter.
+fn kind_param(p: &Value) -> Result<Option<PluginKind>> {
+    text(p, "kind").map(|id| PluginKind::from_id(id).ok_or_else(|| Error::BadParam(format!("unknown plugin kind '{id}'")))).transpose()
+}
+
 fn list(_: &mut Session, p: &Value) -> Result<Value> {
-    let kind = match text(p, "kind") {
-        None => None,
-        Some(id) => Some(PluginKind::from_id(id).ok_or_else(|| Error::BadParam(format!("unknown plugin kind '{id}'")))?),
-    };
+    let kind = kind_param(p)?;
     let wanted = |k: PluginKind| kind.is_none_or(|kind| kind == k);
     let entry = |kind: PluginKind, name: &str, user: bool| json!({"kind": kind.id(), "name": name, "user": user});
     let factory = FACTORY.iter().filter(|pr| wanted(pr.kind)).map(|pr| entry(pr.kind, pr.name, false));
@@ -644,14 +652,24 @@ pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
 
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "name").ok_or_else(|| Error::BadParam("'name' is required".into()))?;
+    // Several plugins share preset names: with a kind, a target of another kind is refused.
+    // A kind that is given but not text (null too) must not quietly drop that check.
+    if p.get("kind").is_some_and(|k| !k.is_string()) {
+        return Err(Error::BadParam("'kind' must be a plugin id".into()));
+    }
+    let kind = kind_param(p)?;
+    let checked = |plugin: &mut Plugin, what: String| match kind {
+        Some(kind) if kind != plugin.kind => Err(Error::BadParam(format!("{what} is not {}", kind.label()))),
+        _ => load(plugin, name),
+    };
     if p.get("slot").is_some() {
         let (insert, slot) = (index(p, "insert", s.insert)?, index(p, "slot", 0)?);
         let fx =
             s.edit().mixer.get_mut(insert).ok_or_else(|| missing("mixer track", insert))?.effects.get_mut(slot).ok_or_else(|| missing("effect slot", slot))?;
-        load(&mut fx.plugin, name)?;
+        checked(&mut fx.plugin, format!("effect slot {slot} of mixer track {insert}"))?;
     } else {
         let channel = index(p, "channel", s.channel)?;
-        load(&mut s.edit().channels.get_mut(channel).ok_or_else(|| missing("channel", channel))?.plugin, name)?;
+        checked(&mut s.edit().channels.get_mut(channel).ok_or_else(|| missing("channel", channel))?.plugin, format!("channel {channel}"))?;
     }
     // One of the user's may name a sample the bank does not hold yet.
     Ok(json!({"warnings": s.load_samples()}))
@@ -703,5 +721,65 @@ mod tests {
             assert!(s.execute("preset.apply", &bad).is_err(), "{bad}");
         }
         assert!(s.execute("preset.list", &json!({"kind": "nope"})).is_err());
+    }
+
+    #[test]
+    fn a_preset_of_another_plugin_with_the_same_name_is_refused() {
+        let mut s = Session::default();
+        let channel = s.execute("channel.add", &json!({"kind": "additive"})).unwrap()["channel"].as_u64().unwrap();
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "multiband"})).unwrap();
+        let before = s.project.clone();
+        let refused = s.execute("preset.apply", &json!({"channel": channel, "kind": "fm", "name": "Bell"}));
+        assert!(matches!(&refused, Err(Error::BadParam(m)) if m.contains("FM")), "{refused:?}");
+        assert!(s.execute("preset.apply", &json!({"insert": 1, "slot": 0, "kind": "limiter", "name": "Loud"})).is_err());
+        for kind in [json!("nope"), json!(null), json!(3), json!(true), json!(["fm"]), json!({"id": "fm"})] {
+            let refused = s.execute("preset.apply", &json!({"channel": channel, "kind": kind, "name": "Bell"}));
+            assert!(matches!(refused, Err(Error::BadParam(_))), "{kind}: {refused:?}");
+        }
+        assert_eq!(*s.project, *before, "nothing loaded");
+        // The right kind loads its own preset.
+        s.execute("preset.apply", &json!({"channel": channel, "kind": "additive", "name": "Bell"})).unwrap();
+        s.execute("preset.apply", &json!({"insert": 1, "slot": 0, "kind": "multiband", "name": "Loud"})).unwrap();
+        let preset = |kind, name| {
+            let mut plugin = Plugin::new(kind);
+            load(&mut plugin, name).map(|()| plugin)
+        };
+        assert_eq!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
+        assert_eq!(s.project.mixer[1].effects[0].plugin, preset(PluginKind::Multiband, "Loud").unwrap());
+        // Without a kind, the name is looked up in whatever plugin is there, as before.
+        s.execute("channel.param", &json!({"channel": channel, "param": 0, "value": 0})).unwrap();
+        assert_ne!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
+        s.execute("preset.apply", &json!({"channel": channel, "name": "Bell"})).unwrap();
+        assert_eq!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
+    }
+
+    #[test]
+    fn a_piano_is_added_edited_automated_and_kept_like_any_instrument() {
+        use loopcraft_project::piano;
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        let mut s = Session::default();
+        let channel = run(&mut s, "channel.add", json!({"kind": "piano"}))["channel"].as_u64().unwrap() as usize;
+        let piano = |s: &Session| s.project.channels[channel].plugin.clone();
+        assert_eq!(piano(&s), Plugin::new(PluginKind::Piano));
+        // Its knobs are the standard parameters: set by id, clamped to their range, one undo step each.
+        run(&mut s, "channel.param", json!({"channel": channel, "param": "tone", "value": 0.9}));
+        run(&mut s, "channel.param", json!({"channel": channel, "param": "release", "value": 99}));
+        assert_eq!((piano(&s).get(piano::TONE), piano(&s).get(piano::RELEASE)), (0.9, 4.0));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((piano(&s).get(piano::TONE), piano(&s).get(piano::RELEASE)), (0.9, 0.3));
+        let id = s.project.channels[channel].id;
+        run(&mut s, "automation.add", json!({"target": {"type": "channel-param", "channel": id, "param": piano::DECAY}, "points": [[0, 0.0], [384, 1.0]]}));
+        // Its factory presets, and a file that keeps all of it.
+        assert_eq!(run(&mut s, "preset.list", json!({"kind": "piano"})).as_array().unwrap().len(), of(PluginKind::Piano).count());
+        run(&mut s, "preset.apply", json!({"channel": channel, "name": "Soft Felt"}));
+        assert_eq!((piano(&s).get(piano::TONE), piano(&s).get(piano::DECAY)), (0.15, 6.0));
+        let path = std::env::temp_dir().join(format!("loopcraft-piano-{}.loopproj", std::process::id()));
+        run(&mut s, "file.save", json!({"path": path.to_str().unwrap()}));
+        let saved = s.project.clone();
+        run(&mut s, "file.new", json!({}));
+        run(&mut s, "file.open", json!({"path": path.to_str().unwrap()}));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(*s.project, *saved);
+        assert_eq!(s.project.channels[channel].plugin.kind, PluginKind::Piano);
     }
 }
