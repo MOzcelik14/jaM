@@ -269,8 +269,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// Whether the window may close now, or the exit waits on a question. While an update replaces
-/// the app's files the window stays. A close the app sent itself goes through. Unsaved work or a
-/// render still running goes through File ▸ Exit, whose guard asks about it and closes once answered.
+/// the app's files the window stays. A close the app sent itself goes through. Unsaved work, an audio
+/// take in progress among it, or a render still running goes through File ▸ Exit, whose guard asks
+/// about it and closes once answered.
 pub(crate) fn close_requested(app: &mut LoopcraftApp) -> CloseDecision {
     #[cfg(not(target_arch = "wasm32"))]
     if app.updates.is_installing() {
@@ -278,6 +279,10 @@ pub(crate) fn close_requested(app: &mut LoopcraftApp) -> CloseDecision {
     }
     if std::mem::take(&mut app.pending.leaving) {
         return CloseDecision::Close;
+    }
+    if !app.session.jobs.busy() {
+        // What a take has captured is in the project, and so unsaved work, only once it ends.
+        app.end_take();
     }
     if app.session.dirty || app.session.jobs.busy() {
         app.invoke("file.exit");
