@@ -125,7 +125,7 @@ git clone https://github.com/storytold/loopcraft
 cd loopcraft
 
 cargo run --release -p loopcraft -- --demo                          # desktop app, with the demo song
-cargo run --release -p loopcraft -- --demo --control 9878           # + JSON control channel
+cargo run --release -p loopcraft -- --demo --control 9878           # + JSON control channel (prints its token)
 cargo run --release -p loopcraft-cli -- render --demo -o first-light.wav   # render without a window
 cargo run --release -p loopcraft-cli -- mcp                         # MCP server (stdio)
 cd apps/loopcraft-web && trunk build --release                      # web build (docs/web.md)
@@ -161,7 +161,9 @@ works it four ways that share one command set:
   runs whole or not at all, usually as one undo step. **Tools ▸ Scripts ▸ Record macro** writes one from what
   you do ([manual](docs/manual/scripts.md)).
 - **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
-  synthetic mouse and keyboard input.
+  synthetic mouse and keyboard input. Every connection signs in with the control token: the app
+  prints the one it generated, `--control-token-file <file>` (or `--control-token`) fixes one, and
+  `loopcraft-cli control 9878 <method> --control-token-file <file>` signs in with it.
 
 A test in the repository has an MCP client write a four-bar beat with a bassline, arrange it, check its
 own work and export it, using nothing but MCP. The details are in [`docs/agents.md`](docs/agents.md).
@@ -195,7 +197,8 @@ window is covered step by step in the [user manual](docs/manual/README.md).
 
 - **Playlist.** Place pattern, audio and automation clips; move, resize, copy, slice and mute them;
   insert or delete time; loop a region. Markers, time signature and tempo changes along the song, an
-  overview bar to scroll and zoom, track heights you set with Alt+wheel, and track groups that fold away
+  overview bar to scroll and zoom, middle-button drag to pan (with Ctrl it sets the track's height,
+  with Alt it zooms in time), track heights you set with Alt+wheel, and track groups that fold away
   and mute together.
 - **Audio clips.** Gain, fades (straight, equal power or S-curve), reverse, pitch, time-stretch, crossfades, slip editing,
   chopping at transients and stripping silence.
