@@ -267,9 +267,21 @@ struct Timer {
 #[derive(Default)]
 struct RunLoop {
     timers: Vec<Timer>,
-    files: Vec<(i32, clap_posix_fd_flags)>,
+    files: Vec<Watched>,
     /// The id the next timer gets: ids are not used again in one copy.
     next_id: clap_id,
+    /// The registration the next file gets, as the timers' ids.
+    next_file: u64,
+}
+
+/// A file a plugin registered: which registration it is, the file, and what it is watched for.
+/// The registration tells one apart from a later one for the same file, which the plugin may make
+/// from inside a callback.
+#[derive(Clone, Copy)]
+struct Watched {
+    registration: u64,
+    fd: i32,
+    flags: clap_posix_fd_flags,
 }
 
 impl RunLoop {
@@ -318,36 +330,48 @@ impl RunLoop {
     /// Watches the file `fd` for what `flags` asks. Only reading is offered: the editor windows'
     /// thread waits for files to read, and a file open for writing would be ready at every look.
     fn add_file(&mut self, fd: i32, flags: clap_posix_fd_flags) -> bool {
-        if fd < 0 || !reads_only(flags) || self.files.len() >= MOST_REGISTRATIONS || self.files.iter().any(|&(f, _)| f == fd) {
+        if fd < 0 || !watchable(flags) || self.files.len() >= MOST_REGISTRATIONS || self.files.iter().any(|f| f.fd == fd) {
             return false;
         }
-        self.files.push((fd, flags));
+        let registration = self.next_file;
+        self.next_file += 1;
+        self.files.push(Watched { registration, fd, flags });
         true
     }
 
-    /// The flags `fd` was watched for before they became `flags`.
+    /// The flags `fd` was watched for before they became `flags`. It stays the same registration.
     fn modify_file(&mut self, fd: i32, flags: clap_posix_fd_flags) -> Option<clap_posix_fd_flags> {
-        if !reads_only(flags) {
+        if !watchable(flags) {
             return None;
         }
-        let entry = self.files.iter_mut().find(|(f, _)| *f == fd)?;
-        Some(std::mem::replace(&mut entry.1, flags))
+        let entry = self.files.iter_mut().find(|f| f.fd == fd)?;
+        Some(std::mem::replace(&mut entry.flags, flags))
     }
 
     /// The flags `fd` was watched for, no longer.
     fn remove_file(&mut self, fd: i32) -> Option<clap_posix_fd_flags> {
-        let at = self.files.iter().position(|&(f, _)| f == fd)?;
-        Some(self.files.swap_remove(at).1)
+        let at = self.files.iter().position(|f| f.fd == fd)?;
+        Some(self.files.swap_remove(at).flags)
     }
 
-    fn watches(&self, fd: i32) -> Option<clap_posix_fd_flags> {
-        self.files.iter().find(|&&(f, _)| f == fd).map(|&(_, flags)| flags)
+    /// The flags the registration `registration` is watched for, while it stands.
+    fn watches(&self, registration: u64) -> Option<clap_posix_fd_flags> {
+        self.files.iter().find(|f| f.registration == registration).map(|f| f.flags)
+    }
+
+    /// Ends the registration `registration`, not a later one for the same file: its file and the
+    /// flags it was watched for.
+    fn forget(&mut self, registration: u64) -> Option<(i32, clap_posix_fd_flags)> {
+        let at = self.files.iter().position(|f| f.registration == registration)?;
+        let file = self.files.swap_remove(at);
+        Some((file.fd, file.flags))
     }
 }
 
-/// `flags` ask for nothing but reading and errors.
-fn reads_only(flags: clap_posix_fd_flags) -> bool {
-    flags & !(CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR) == 0
+/// `flags` ask to read, and for nothing but reading and errors. Errors alone are refused: the
+/// editor windows' thread waits for files to read, so nothing would wake the interface for them.
+fn watchable(flags: clap_posix_fd_flags) -> bool {
+    flags & CLAP_POSIX_FD_READ != 0 && flags & !(CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR) == 0
 }
 
 /// Tells the editor windows' thread to wait for `fd` when `flags` ask to read it, or no longer.
@@ -481,7 +505,8 @@ unsafe fn run_loop<'a>(host: *const clap_host) -> std::sync::MutexGuard<'a, RunL
 }
 
 unsafe extern "C" fn register_timer(host: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
-    if timer_id.is_null() {
+    // Nothing would wake the interface for it without the editor windows' thread.
+    if timer_id.is_null() || !crate::editor::serve() {
         return false;
     }
     // SAFETY: the plugin calls back with the host it was given.
@@ -500,6 +525,10 @@ unsafe extern "C" fn unregister_timer(host: *const clap_host, timer_id: clap_id)
 static TIMER_SUPPORT: clap_host_timer_support = clap_host_timer_support { register_timer: Some(register_timer), unregister_timer: Some(unregister_timer) };
 
 unsafe extern "C" fn register_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    // Nothing would wake the interface for it without the editor windows' thread.
+    if !crate::editor::serve() {
+        return false;
+    }
     // SAFETY: the plugin calls back with the host it was given.
     let added = unsafe { run_loop(host) }.add_file(fd, flags);
     if added {
@@ -883,24 +912,26 @@ impl Instance {
             let mut run_loop = self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner);
             (run_loop.due(Instant::now()), run_loop.files.clone())
         };
-        let still = |fd: i32| self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).watches(fd);
+        let still = |registration| self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).watches(registration);
         if !files.is_empty() {
-            let fds: Vec<std::ffi::c_int> = files.iter().map(|&(fd, _)| fd).collect();
-            for ((fd, _), ready) in files.into_iter().zip(crate::editor::readable(&fds)) {
+            let fds: Vec<std::ffi::c_int> = files.iter().map(|f| f.fd).collect();
+            for (Watched { registration, fd, .. }, ready) in files.into_iter().zip(crate::editor::readable(&fds)) {
                 let told = match ready {
                     crate::editor::Ready::Nothing => continue,
                     crate::editor::Ready::Data => CLAP_POSIX_FD_READ,
                     // Its end: it is told once, then no longer watched (it would stay "readable").
                     crate::editor::Ready::Ended => CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR,
                 };
-                let Some(flags) = still(fd) else { continue };
+                // One a callback before it let go of, or replaced, is not told what was polled for it.
+                let Some(flags) = still(registration) else { continue };
                 let files_ext = self.files;
                 // SAFETY: its own extension, on the main thread, for a file it registered.
                 let _ = self.call(|plugin| unsafe {
                     files_ext.as_ref().and_then(|f| f.on_fd).inspect(|on_fd| on_fd(plugin, fd, told & (flags | CLAP_POSIX_FD_ERROR)))
                 });
+                // Only the registration that ended: one the plugin made again as it was told stays.
                 if ready == crate::editor::Ready::Ended
-                    && let Some(before) = self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).remove_file(fd)
+                    && let Some((fd, before)) = self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner).forget(registration)
                 {
                     watch(fd, before, false);
                 }
@@ -949,11 +980,52 @@ impl Instance {
             return Err(format!("{} has no editor", self.name));
         }
         let api = crate::editor::API.as_ptr();
-        // SAFETY: its own editor extension, on the main thread, as CLAP orders the calls: create,
-        // scale, size, parent, show.
-        let floating = !self.call(|plugin| unsafe { crate::editor::EMBEDS && (*gui).is_api_supported.is_some_and(|f| f(plugin, api, false)) })?;
-        // SAFETY: as above.
-        let made = self.call(|plugin| unsafe { (*gui).create.is_some_and(|create| create(plugin, api, floating)) })?;
+        // SAFETY: its own editor extension, on the main thread.
+        let (embeds, floats) = self.call(|plugin| unsafe {
+            let supported = |floating| (*gui).is_api_supported.is_some_and(|f| f(plugin, api, floating));
+            (crate::editor::EMBEDS && supported(false), supported(true))
+        })?;
+        if embeds {
+            match self.open_embedded(title) {
+                Ok(()) => return Ok(()),
+                // Its own window may still show where ours did not (no X11 display, say).
+                Err(e) if floats && self.crash().is_none() => log::warn!("{e}; {} shows its editor in a window of its own", self.name),
+                Err(e) => return Err(e),
+            }
+        }
+        self.open_floating(title)
+    }
+
+    /// Makes its editor in a window of its own, as CLAP orders the calls: create, title, show.
+    /// Main thread.
+    fn open_floating(&self, title: &str) -> Result<(), String> {
+        let (gui, api) = (self.gui, crate::editor::API.as_ptr());
+        // SAFETY: its own editor extension, on the main thread.
+        let made = self.call(|plugin| unsafe { (*gui).create.is_some_and(|create| create(plugin, api, true)) })?;
+        if !made {
+            return Err(format!("{} could not make its editor", self.name));
+        }
+        let title = CString::new(title).unwrap_or_default();
+        // SAFETY: as above, after a successful `create`; `title` outlives the calls.
+        let shown = self.call(|plugin| unsafe {
+            (*gui).suggest_title.inspect(|f| f(plugin, title.as_ptr()));
+            (*gui).show.is_some_and(|f| f(plugin))
+        });
+        if !shown.unwrap_or(false) {
+            // SAFETY: as above: CLAP has a failed editor destroyed.
+            let _ = self.call(|plugin| unsafe { (*gui).destroy.inspect(|f| f(plugin)) });
+            return Err(format!("{} would not show its editor", self.name));
+        }
+        self.floating.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Makes its editor in a window of ours, as CLAP orders the calls: create, scale, size,
+    /// parent, show. A failure takes the editor down again. Main thread.
+    fn open_embedded(&self, title: &str) -> Result<(), String> {
+        let (gui, api) = (self.gui, crate::editor::API.as_ptr());
+        // SAFETY: its own editor extension, on the main thread.
+        let made = self.call(|plugin| unsafe { (*gui).create.is_some_and(|create| create(plugin, api, false)) })?;
         if !made {
             return Err(format!("{} could not make its editor", self.name));
         }
@@ -962,20 +1034,6 @@ impl Instance {
             // SAFETY: its own editor extension, on the main thread, after a successful `create`.
             let _ = self.call(|plugin| unsafe { (*gui).destroy.inspect(|f| f(plugin)) });
         };
-        if floating {
-            let title = CString::new(title).unwrap_or_default();
-            // SAFETY: as above; `title` outlives the calls.
-            let shown = self.call(|plugin| unsafe {
-                (*gui).suggest_title.inspect(|f| f(plugin, title.as_ptr()));
-                (*gui).show.is_some_and(|f| f(plugin))
-            });
-            if !shown.unwrap_or(false) {
-                destroy();
-                return Err(format!("{} would not show its editor", self.name));
-            }
-            self.floating.store(true, Ordering::Release);
-            return Ok(());
-        }
         let (mut width, mut height) = (640u32, 480u32);
         let scale = crate::editor::scale();
         // SAFETY: as above. Cocoa sizes are logical and the plugin reads its scale from AppKit:
@@ -1046,8 +1104,8 @@ impl Drop for Instance {
         });
         // What it left registered (one that crashed could not let go) is watched no longer.
         let run_loop = std::mem::take(&mut *self.data.run_loop.lock().unwrap_or_else(PoisonError::into_inner));
-        for (fd, flags) in run_loop.files {
-            watch(fd, flags, false);
+        for file in run_loop.files {
+            watch(file.fd, file.flags, false);
         }
         if self.crash().is_none() {
             // SAFETY: the plugin is destroyed and holds them no more; never used again.
@@ -1448,17 +1506,29 @@ mod run_loop_tests {
     }
 
     #[test]
-    fn a_file_is_watched_once_and_only_for_reading() {
+    fn a_file_is_watched_once_for_reading_and_ended_by_its_own_registration() {
         let mut run_loop = RunLoop::default();
         assert!(run_loop.add_file(7, CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR));
         assert!(!run_loop.add_file(7, CLAP_POSIX_FD_READ), "a file is registered once");
         assert!(!run_loop.add_file(-1, CLAP_POSIX_FD_READ), "no such file");
         assert!(!run_loop.add_file(8, CLAP_POSIX_FD_WRITE), "writing is not offered");
+        assert!(!run_loop.add_file(8, CLAP_POSIX_FD_ERROR), "nor errors alone");
         assert_eq!(run_loop.modify_file(7, CLAP_POSIX_FD_WRITE), None);
+        assert_eq!(run_loop.modify_file(7, CLAP_POSIX_FD_ERROR), None);
         assert_eq!(run_loop.modify_file(7, CLAP_POSIX_FD_READ), Some(CLAP_POSIX_FD_READ | CLAP_POSIX_FD_ERROR));
         assert_eq!(run_loop.modify_file(9, CLAP_POSIX_FD_READ), None, "not registered");
-        assert_eq!(run_loop.watches(7), Some(CLAP_POSIX_FD_READ));
+        let first = run_loop.files[0].registration;
+        assert_eq!(run_loop.watches(first), Some(CLAP_POSIX_FD_READ), "a modified file stays the same registration");
         assert_eq!(run_loop.remove_file(7), Some(CLAP_POSIX_FD_READ));
         assert_eq!(run_loop.remove_file(7), None);
+        // The same file registered again is another registration: ending the first leaves it.
+        assert!(run_loop.add_file(7, CLAP_POSIX_FD_READ));
+        let again = run_loop.files[0].registration;
+        assert_ne!(again, first);
+        assert_eq!(run_loop.watches(first), None);
+        assert_eq!(run_loop.forget(first), None, "the first registration ended already");
+        assert_eq!(run_loop.watches(again), Some(CLAP_POSIX_FD_READ));
+        assert_eq!(run_loop.forget(again), Some((7, CLAP_POSIX_FD_READ)));
+        assert!(run_loop.files.is_empty());
     }
 }
