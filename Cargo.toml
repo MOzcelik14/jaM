@@ -45,7 +45,7 @@ thiserror = "2"
 # The command line of jam-cli (RFC-0018); the generators are dev-dependencies, for the man pages and completions.
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 log = "0.4"
 # Safe clock calls for the fuzz tests' render budget (the render thread's CPU time, Linux); Apache-2.0 or MIT.
 rustix = { version = "1", features = ["time"] }
