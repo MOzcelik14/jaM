@@ -1206,11 +1206,16 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         let by = |ticks: Tick| (f64::from(ticks) * ratio).round().min(f64::from(MAX_TICK)) as Tick;
         (len, offset) = (by(original.len).max(1), by(original.offset));
         (audio.fade_in, audio.fade_out) = (by(before.fade_in), by(before.fade_out));
+        audio.fade_out_past = by(before.fade_out_past);
         (audio.stretch, audio.keep_length) = (target.stretch, target.keep_length);
         if anchor_end {
             len = len.min(end);
             start = end - len;
         }
+    }
+    // A fade out asked for ends at the clip's end.
+    if tick(p, "fade_out").is_some() {
+        audio.fade_out_past = 0;
     }
     // (A fade that is not asked about stays: the part of a clip cut inside its fade keeps one longer than itself.)
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {
@@ -1609,10 +1614,12 @@ mod tests {
         }
         assert_eq!(s.project.clips, before);
 
-        // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the cut is inside.
+        // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the
+        // cut is inside. Played backwards, the short sample is silent long before the cut: the first
+        // half keeps the whole fade, which reaches silence past its end where the clip's did.
         s.execute("playlist.sliceClip", &json!({"clip": 0, "tick": 96})).unwrap();
         let halves = [s.project.clips[0].audio, s.project.clips[2].audio];
-        assert_eq!(halves.map(|a| (a.fade_in, a.fade_out, a.reversed)), [(48, 96, true), (0, 384, true)]);
+        assert_eq!(halves.map(|a| (a.fade_in, a.fade_out, a.fade_out_past, a.reversed)), [(48, 384, 288, true), (0, 384, 0, true)]);
         for _ in 0..3 {
             s.execute("edit.undo", &json!({})).unwrap();
         }

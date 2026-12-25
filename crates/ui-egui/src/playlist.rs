@@ -487,7 +487,8 @@ impl LoopcraftApp {
             self.desk.moved_clips(&before, revision, &self.session);
         }
         self.playlist.held.keep(&self.session.project);
-        if let Some(made) = result["clips"].as_array() {
+        // (A slice names the parts it made, but leaves the selection where it was.)
+        if let Some(made) = result["clips"].as_array().filter(|_| command != "playlist.sliceClip") {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
         } else if let Some(split) = result["splitAfter"].as_array() {
             // Each new automation half shifts the clips after its original.

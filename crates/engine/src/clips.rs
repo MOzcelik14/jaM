@@ -7,11 +7,13 @@
 use std::sync::Arc;
 
 use loopcraft_audio::ticks_to_secs;
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{AudioProps, AutoPoint, AutomationClip, Clip, ClipSource, FadeCurve, MAX_POINTS, MAX_TICK, STEP, Target, Tick, sampler};
+use loopcraft_dsp::{AudioBuffer, MAX_RATIO};
+use loopcraft_project::{
+    AudioProps, AutoPoint, AutomationClip, CLIP_STRETCH, Clip, ClipSource, FadeCurve, MAX_POINTS, MAX_TICK, PluginKind, STEP, Target, Tick, sampler,
+};
 use serde_json::{Value, json};
 
-use crate::arrange::{clip_at, clip_list, clips_for_edit, cut, piece, playhead};
+use crate::arrange::{Sound, clip_at, clip_list, clips_for_edit, cut, pieces, playhead};
 use crate::commands::{Command, cmd, fits_track, flag, missing, num, tick};
 use crate::{Error, Result, Session};
 
@@ -87,6 +89,100 @@ impl Session {
         let per_tick = f64::from(buf.sample_rate.max(1)) * ticks_to_secs(&self.project, 1) * clip.audio.speed();
         Some(ClipAudio { buf, span: (f64::from(lo) * frames, f64::from(hi) * frames), per_tick: per_tick.max(1e-9) })
     }
+
+    /// What a reversed audio clip plays of its sample, as it is played: from where its length
+    /// reaches (or the sample ends) back to its offset, then silence ([`pieces`] needs it to cut
+    /// such a clip). Its channel's pitch speeds it up as the sampler does, and a sampler that
+    /// follows the song's tempo plays a copy of it made that much longer.
+    pub(crate) fn sound(&self, clip: &Clip) -> Sound {
+        if !clip.audio.reversed {
+            return Sound::whole(clip);
+        }
+        let Some(audio) = self.clip_audio(clip) else { return Sound::whole(clip) };
+        let (rate, time) = self.sampler_pace(clip);
+        let (offset, len) = (f64::from(clip.offset), f64::from(clip.len));
+        // (A random start moves all of it on by as much, the end of the region apart.)
+        let region = audio.ticks() * time;
+        let ahead = self.start_drawn(clip) * region;
+        let top = offset + (region - ahead - offset).min(len * rate);
+        Sound {
+            heard: ((top - offset) / rate).round().clamp(0.0, len) as Tick,
+            top,
+            rate,
+            loops: self.loops_reversed(clip, region, offset + ahead, top + ahead, rate),
+        }
+    }
+
+    /// How far into its region (as a part of it) the sampler of an audio clip's channel starts it.
+    fn start_drawn(&self, clip: &Clip) -> f64 {
+        let ClipSource::Audio { channel } = clip.source else { return 0.0 };
+        let plugin = self.project.channels.iter().map(|c| (c.id, &c.plugin)).find(|(id, p)| *id == channel && p.kind == PluginKind::Sampler);
+        plugin.map_or(0.0, |(_, p)| start_drawn(p))
+    }
+
+    /// Whether a reversed clip goes round its sampler's loop: played back from `top` (offset
+    /// ticks, of the `ticks` its sampler's region lasts) at `rate` offset ticks a tick, it comes
+    /// to the loop's start before its end, and not past its own offset first (there it falls
+    /// silent). A sampler that plays its region backwards itself counts its offsets from the end
+    /// of the region and turns the clip forwards: there it comes to the loop's end.
+    fn loops_reversed(&self, clip: &Clip, ticks: f64, offset: f64, top: f64, rate: f64) -> bool {
+        let ClipSource::Audio { channel } = clip.source else { return false };
+        let Some(plugin) = self.project.channels.iter().find(|c| c.id == channel).map(|c| &c.plugin) else { return false };
+        let ((lo, hi), (a, b)) = sampler::regions(plugin);
+        if plugin.get(sampler::LOOP) < 0.5 || b <= a || hi <= lo {
+            return false;
+        }
+        // The edge of the loop it comes to, as an offset into the region.
+        let edge = f64::from(if plugin.get(sampler::REVERSE) >= 0.5 { hi - b } else { a - lo } / (hi - lo)) * ticks;
+        edge >= offset - 1e-6 && edge < top && (top - edge) / rate < f64::from(clip.len)
+    }
+
+    /// How the sampler of an audio clip's channel plays its sample, over what [`Session::clip_audio`]
+    /// counts: how many times as fast (its channel's pitch, root key as a whole key, tune, what
+    /// detune draws, and its own pitch when it does not stretch), and how many times as long the stretched copy a sampler
+    /// that follows the song's tempo plays is. `(1, 1)` for any other clip.
+    pub fn sampler_pace(&self, clip: &Clip) -> (f64, f64) {
+        sampler_pace(&self.project, clip)
+    }
+}
+
+/// How far into its region (as a part of it) RANDOM START moves an audio clip of sampler `p`: the
+/// same each time it plays.
+pub fn start_drawn(p: &loopcraft_project::Plugin) -> f64 {
+    if p.kind == PluginKind::Sampler { loopcraft_audio::clip_scatter(p).1 } else { 0.0 }
+}
+
+/// How the sampler of an audio clip's channel in `project` plays its sample: [`Session::sampler_pace`].
+pub fn sampler_pace(project: &loopcraft_project::Project, clip: &Clip) -> (f64, f64) {
+    match clip.source {
+        ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == channel).map_or((1.0, 1.0), |c| {
+            let p = &c.plugin;
+            let root = p.get(sampler::ROOT);
+            // The sampler plays a clip at its root key, as a whole key, and puts its pitch in a stretched copy.
+            let stretching = p.get(sampler::STRETCH) >= 0.5;
+            let shift = if stretching { 0.0 } else { p.get(sampler::PITCH) };
+            let semis = f64::from(f32::from(root as u8) - root + c.pitch + p.get(sampler::TUNE) / 100.0 + shift);
+            // How far off its pitch DETUNE puts it is the same each time it plays.
+            let drawn = if p.kind == PluginKind::Sampler { loopcraft_audio::clip_scatter(p).0 } else { 1.0 };
+            // That copy is as long as the sample's beats at the song's tempo.
+            let (own, tempo) = (f64::from(p.get(sampler::TEMPO)), f64::from(project.tempo));
+            let time = if stretching && own > 0.0 && tempo > 0.0 { own / tempo } else { 1.0 };
+            let time = if time.is_finite() { time } else { 1.0 };
+            // A copy is made at most `MAX_RATIO` times as long (or short) before it is read at
+            // its pitch: one asked for more plays shorter (or longer) than its stretch says.
+            let pitch = if stretching { (f64::from(p.get(sampler::PITCH)) / 12.0).exp2() } else { 1.0 };
+            // (A resampled clip's stretch is the speed its copy is read at, not a part of the copy.)
+            let stretch = if clip.audio.resample { 1.0 } else { f64::from(clip.audio.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1)) };
+            let (asked, pitch) = match clip.audio.stretched() && p.kind == PluginKind::Sampler {
+                true => (time * stretch * pitch * clip.audio.pitch(), pitch * clip.audio.pitch()),
+                false => (time * pitch, pitch),
+            };
+            let made = asked.clamp(1.0 / MAX_RATIO, MAX_RATIO);
+            let time = if (stretching || clip.audio.stretched()) && asked.is_finite() && pitch.is_finite() && asked > 0.0 { time * made / asked } else { time };
+            (if semis.is_finite() { (semis / 12.0).exp2() * drawn } else { 1.0 }, time)
+        }),
+        _ => (1.0, 1.0),
+    }
 }
 
 /// The audio clip the command names, with what it plays: forwards, as the cutting commands need it.
@@ -145,7 +241,7 @@ fn crossfade(s: &mut Session, p: &Value) -> Result<Value> {
     for &(i, j, later, earlier, overlap) in &pairs {
         if let Some(a) = clips.get_mut(i) {
             a.len = a.len.saturating_add(later).min(MAX_TICK);
-            (a.audio.fade_out, a.audio.curve_out) = (overlap, shape);
+            (a.audio.fade_out, a.audio.fade_out_past, a.audio.curve_out) = (overlap, 0, shape);
         }
         if let Some(b) = clips.get_mut(j) {
             (b.start, b.offset, b.len) = (b.start - earlier, b.offset - earlier, b.len.saturating_add(earlier).min(MAX_TICK));
@@ -162,7 +258,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if !list.iter().any(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())) {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));
     }
-    let clips = cut(s.edit(), &list, &[at]);
+    let clips = cut(s, &list, &[at])?;
     Ok(json!({"tick": at, "clips": clips}))
 }
 
@@ -173,7 +269,7 @@ fn parts(s: &mut Session, i: usize, mut cuts: Vec<Tick>) -> Result<Value> {
     if cuts.len() >= MAX_PARTS {
         return Err(Error::BadParam(format!("that would cut the clip into {} parts: {MAX_PARTS} is the most", cuts.len() + 1)));
     }
-    Ok(json!({"clips": cut(s.edit(), &[i], &cuts)}))
+    Ok(json!({"clips": cut(s, &[i], &cuts)?}))
 }
 
 /// Cuts an audio clip at the transients of its sample: each part starts on a hit.
@@ -236,7 +332,7 @@ fn strip_silence(s: &mut Session, p: &Value) -> Result<Value> {
     if kept.len() > MAX_PARTS {
         return Err(Error::BadParam(format!("that would leave {} clips: {MAX_PARTS} is the most; ask for longer silences", kept.len())));
     }
-    let mut left = kept.iter().filter_map(|(start, end)| piece(&clip, *start, *end));
+    let mut left = kept.iter().flat_map(|(start, end)| pieces(&clip, Sound::whole(&clip), *start, *end));
     let clips = &mut s.edit().clips;
     if let (Some(first), Some(head)) = (clips.get_mut(i), left.next()) {
         *first = head;
@@ -441,6 +537,371 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 9600;
+
+    #[test]
+    fn a_reversed_clip_cut_in_two_plays_what_it_played() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        // Two seconds of sample, quiet then loud: played backwards, the loud second comes first.
+        let second = RATE as usize;
+        let sample = (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect();
+        let (mut s, i) = session(sample);
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        // How loud each second of the song is, away from its edges.
+        let seconds = |s: &Session| {
+            let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+            let level = |from: usize| {
+                let part = out.channels[0].get(from + second / 10..from + second * 9 / 10).unwrap_or_default();
+                (part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt()
+            };
+            (level(0), level(second))
+        };
+        let whole = seconds(&s);
+        assert!(whole.0 > 0.2 && whole.1 < 0.05, "loud, then quiet: {whole:?}");
+
+        // Sliced, each half still plays its own second.
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 96}));
+        let halves = seconds(&s);
+        assert!((halves.0 - whole.0).abs() < 0.01 && (halves.1 - whole.1).abs() < 0.01, "{whole:?} became {halves:?}");
+        assert_eq!(shapes(&s), [(0, 96, 96), (96, 96, 0)], "a reversed part keeps the end of what it plays");
+
+        // Deleting the first beat leaves the quiet second, now at the song's start.
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "playlist.deleteSpace", json!({"tick": 0, "len": 96}));
+        let left = seconds(&s);
+        assert!((left.0 - whole.1).abs() < 0.01, "the quiet second stays: {left:?}");
+    }
+
+    #[test]
+    fn a_reversed_clip_longer_than_its_sample_cut_in_two_plays_what_it_played() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        let second = RATE as usize;
+        let sample = (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect();
+        let (mut s, i) = session(sample);
+        // A second longer than its sample: played backwards, it is loud, then quiet, then silent.
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 288}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        // How loud each second of the song is, away from its edges.
+        // (A second the song no longer reaches is missing, not silent.)
+        let seconds = |s: &Session| -> Vec<Option<f32>> {
+            let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+            let level = |from: usize| {
+                let part = out.channels[0].get(from + second / 10..from + second * 9 / 10)?;
+                Some((part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt())
+            };
+            (0..3).map(|n| level(n * second)).collect()
+        };
+        let whole: Vec<f32> = seconds(&s).into_iter().flatten().collect();
+        assert!(whole.len() == 3 && whole[0] > 0.2 && whole[1] > 0.01 && whole[1] < 0.05 && whole[2] < 0.001, "loud, quiet, then silent: {whole:?}");
+
+        // Sliced in the sound or in the silence after it, each part still plays what it played,
+        // and the parts still reach the clip's end.
+        for at in [48, 96, 240] {
+            let sliced = run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+            // It answers with the part that starts at the cut, and lists every new part.
+            let starts = |key: &str| sliced[key].as_u64().and_then(|c| s.project.clips.get(c as usize)).map(|c| c.start);
+            assert_eq!(starts("clip"), Some(at), "sliced at {at}: {sliced} {:?}", shapes(&s));
+            assert_eq!(sliced["clips"].as_array().map(Vec::len), Some(s.project.clips.len() - 1), "sliced at {at}: {sliced}");
+            let parts = seconds(&s);
+            assert!(parts.iter().zip(&whole).all(|(a, b)| a.is_some_and(|a| (a - b).abs() < 0.01)), "sliced at {at}: {whole:?} became {parts:?}");
+            assert_eq!(s.project.clips.iter().map(Clip::end).max(), Some(288), "sliced at {at}: {:?}", shapes(&s));
+            run(&mut s, "edit.undo", json!({}));
+        }
+
+        // Deleting the first beat leaves the quiet second, then the silence.
+        run(&mut s, "playlist.deleteSpace", json!({"tick": 0, "len": 96}));
+        let left = seconds(&s);
+        assert!(left[0].is_some_and(|l| (l - whole[1]).abs() < 0.01) && left[1].is_some_and(|l| l < 0.001), "the quiet second stays: {left:?}");
+    }
+
+    #[test]
+    fn a_reversed_clip_round_its_samplers_loop_is_left_whole() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        let second = RATE as usize;
+        let sample = (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect();
+        let (mut s, i) = session(sample);
+        // The sampler loops the quiet first half of the sample.
+        let plugin = &mut s.edit().channels[i].plugin;
+        assert!(plugin.set(sampler::LOOP, 1.0) && plugin.set(sampler::LOOP_START, 0.0) && plugin.set(sampler::LOOP_END, 0.5));
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 288}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        let seconds = |s: &Session| -> Vec<f32> {
+            let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+            let level = |from: usize| {
+                let part = out.channels[0].get(from + second / 10..from + second * 9 / 10).unwrap_or_default();
+                (part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt()
+            };
+            (0..3).map(|n| level(n * second)).collect()
+        };
+        // Loud, quiet, then round the quiet loop again: the third second sounds.
+        let whole = seconds(&s);
+        assert!(whole[0] > 0.2 && whole[1] > 0.01 && whole[1] < 0.05 && whole[2] > 0.01, "loud, quiet, quiet again: {whole:?}");
+        // Cut in its first second, in its sound, or by a time edit through it: no part could play
+        // what it plays from there, so it stays whole and sounds as it did.
+        let before = s.project.clips.clone();
+        for (id, p) in [
+            ("playlist.sliceClip", json!({"clip": 0, "tick": 48})),
+            ("playlist.sliceClip", json!({"clip": 0, "tick": 240})),
+            ("playlist.deleteSpace", json!({"tick": 0, "len": 48})),
+            ("playlist.insertSpace", json!({"tick": 48, "len": 48})),
+            ("playlist.cutTime", json!({"start": 0, "end": 48})),
+            ("playlist.copyTime", json!({"start": 48, "end": 96})),
+        ] {
+            let err = s.execute(id, &p).expect_err(id);
+            assert!(format!("{err:?}").contains("loop"), "{id}: {err:?}");
+            assert_eq!(s.project.clips, before, "{id} {p}");
+        }
+        assert_eq!(seconds(&s), whole);
+        // A time edit that leaves it whole still goes ahead.
+        run(&mut s, "playlist.insertSpace", json!({"tick": 0, "len": 96}));
+        assert_eq!(s.project.clips.iter().map(|c| (c.start, c.len)).collect::<Vec<_>>(), [(96, 288)]);
+        run(&mut s, "edit.undo", json!({}));
+        // With the loop off, it falls silent after its first pass and is cut as any other.
+        assert!(s.edit().channels[i].plugin.set(sampler::LOOP, 0.0));
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 48}));
+        assert!(s.project.clips.len() > 1);
+    }
+
+    #[test]
+    fn a_reversed_clip_on_a_pitched_channel_cut_in_two_plays_what_it_played() {
+        use loopcraft_audio::{PlayMode, render_offline};
+        let second = RATE as usize;
+        let sample = (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect();
+        let (mut s, i) = session(sample);
+        // An octave up the sample takes a second: backwards, loud then quiet, then a silent second.
+        s.edit().channels[i].pitch = 12.0;
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        let halves = |s: &Session| -> Vec<Option<f32>> {
+            let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+            let half = second / 2;
+            let level = |from: usize| {
+                let part = out.channels[0].get(from + half / 10..from + half * 9 / 10)?;
+                Some((part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt())
+            };
+            (0..4).map(|n| level(n * half)).collect()
+        };
+        let whole: Vec<f32> = halves(&s).into_iter().flatten().collect();
+        assert!(whole.len() == 4 && whole[0] > 0.2 && whole[1] > 0.01 && whole[1] < 0.05 && whole[2] < 0.001 && whole[3] < 0.001, "{whole:?}");
+        for at in [48, 96, 144] {
+            run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+            let parts = halves(&s);
+            assert!(parts.iter().zip(&whole).all(|(a, b)| a.is_some_and(|a| (a - b).abs() < 0.01)), "sliced at {at}: {whole:?} became {parts:?}");
+            run(&mut s, "edit.undo", json!({}));
+        }
+    }
+
+    /// Two seconds, quiet then loud (a second of each).
+    fn quiet_then_loud() -> Vec<f32> {
+        let second = RATE as usize;
+        (0..2 * second).map(|i| (i as f32 * 0.3).sin() * if i < second { 0.05 } else { 0.5 }).collect()
+    }
+
+    /// How loud each of `n` stretches of `width` frames of the song is, away from its edges; a
+    /// stretch the song does not reach is missing.
+    fn levels(s: &Session, n: usize, width: usize) -> Vec<Option<f32>> {
+        use loopcraft_audio::{PlayMode, render_offline};
+        let out = render_offline(s.project.clone(), s.bank(), RATE, PlayMode::Song, 0.0);
+        let level = |from: usize| {
+            let part = out.channels[0].get(from + width / 10..from + width * 9 / 10)?;
+            Some((part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt())
+        };
+        (0..n).map(|k| level(k * width)).collect()
+    }
+
+    /// Slices clip 0 at each of `ticks` in turn (undoing each) and checks that every stretch of
+    /// the song keeps its level.
+    fn slices_keep_levels(s: &mut Session, ticks: &[u32], n: usize, width: usize) {
+        let whole = levels(s, n, width);
+        assert!(whole.iter().all(Option::is_some), "{whole:?}");
+        for at in ticks {
+            run(s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+            let parts = levels(s, n, width);
+            // (Near enough, and as near for a quiet stretch as for a loud one.)
+            let same = parts.iter().zip(&whole).all(|(a, b)| a.zip(*b).is_some_and(|(a, b)| (a - b).abs() < 0.01_f32.min(b * 0.1 + 0.001)));
+            assert!(same, "sliced at {at}: {whole:?} became {parts:?} {:?}", shapes(s));
+            run(s, "edit.undo", json!({}));
+        }
+    }
+
+    #[test]
+    fn a_reversed_clip_of_a_stretching_sampler_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Made for 120 BPM, at 60 the sample takes four seconds: backwards, two loud, two quiet.
+        let plugin = &mut s.edit().channels[i].plugin;
+        assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 120.0));
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 384}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        let whole: Vec<f32> = levels(&s, 4, second).into_iter().flatten().collect();
+        assert!(whole.len() == 4 && whole[1] > 0.2 && whole[2] < 0.05, "loud, then quiet: {whole:?}");
+        slices_keep_levels(&mut s, &[96, 192, 288], 4, second);
+    }
+
+    #[test]
+    fn a_reversed_clip_stretched_past_what_a_copy_can_be_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Made for 120 BPM, then four times as long again and two octaves up: 32 times its length
+        // at 4 times its pitch, where a copy is made at most 16 times as long. So it plays for
+        // 768 ticks (eight seconds at 60 BPM), not 1,536: backwards, four loud, four quiet, then silence.
+        let plugin = &mut s.edit().channels[i].plugin;
+        assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 120.0));
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 1536}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "stretch": 4.0, "transpose": 24}));
+        let whole: Vec<f32> = levels(&s, 16, second).into_iter().flatten().collect();
+        assert!(whole.len() == 16 && whole[1] > 0.2 && whole[5] > 0.01 && whole[5] < 0.05 && whole[9] < 0.001, "loud, quiet, silent: {whole:?}");
+        assert_eq!(s.sound(&s.project.clips[0]).heard, 768);
+        slices_keep_levels(&mut s, &[384, 768, 1152], 16, second);
+    }
+
+    #[test]
+    fn a_reversed_clip_of_a_reversing_sampler_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Reversed twice, the sample plays forwards: quiet, then loud.
+        assert!(s.edit().channels[i].plugin.set(sampler::REVERSE, 1.0));
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        let whole: Vec<f32> = levels(&s, 2, second).into_iter().flatten().collect();
+        assert!(whole.len() == 2 && whole[0] < 0.05 && whole[1] > 0.2, "quiet, then loud: {whole:?}");
+        slices_keep_levels(&mut s, &[48, 96, 144], 2, second);
+    }
+
+    #[test]
+    fn a_reversed_clip_of_a_reversing_sampler_is_left_whole_only_where_it_reaches_the_loop() {
+        // Played forwards again, it comes to the loop's end (at tick 168 of the sample's 192).
+        for (offset, len, reaches) in [(48, 48, false), (0, 96, true), (12, 24, true), (24, 24, false)] {
+            let (mut s, i) = session((0..2 * RATE as usize).map(|i| (i as f32 * 0.02).sin() * 0.5).collect());
+            let plugin = &mut s.edit().channels[i].plugin;
+            assert!(
+                [(sampler::REVERSE, 1.0), (sampler::LOOP, 1.0), (sampler::LOOP_START, 0.25), (sampler::LOOP_END, 0.875)]
+                    .iter()
+                    .all(|(p, v)| plugin.set(*p, *v))
+            );
+            run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": len}));
+            run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+            s.edit().clips[0].offset = offset;
+            let whole = wave(&s);
+            let cut = s.execute("playlist.sliceClip", &json!({"clip": 0, "tick": len / 2}));
+            assert_eq!(cut.is_err(), reaches, "offset {offset}, {len} ticks: {cut:?}");
+            let off = apart(&whole, &s);
+            assert!(off < 0.02, "offset {offset}, {len} ticks: {off} off");
+        }
+    }
+
+    /// What the song plays, on the left.
+    fn wave(s: &Session) -> Vec<f32> {
+        loopcraft_audio::render_offline(s.project.clone(), s.bank(), RATE, loopcraft_audio::PlayMode::Song, 0.0).channels[0].clone()
+    }
+
+    /// The most the song as it is now is from what it played (`whole`), away from the edges of its
+    /// clips, where each fades and may stop a tick of its sample sooner or later.
+    fn apart(whole: &[f32], s: &Session) -> f32 {
+        let edges: Vec<usize> = s.project.clips.iter().flat_map(|c| [c.start, c.end()]).map(|tick| tick as usize * RATE as usize / 96).collect();
+        let pairs = whole.iter().zip(wave(s)).enumerate().filter(|(i, _)| edges.iter().all(|edge| i.abs_diff(*edge) > 200));
+        pairs.map(|(_, (a, b))| (a - b).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_reversed_clip_of_a_detuned_or_randomly_started_sampler_cut_in_two_plays_what_it_played() {
+        let tone: Vec<f32> = (0..8 * RATE as usize).map(|i| (i as f32 * 0.002).sin() * 0.5).collect();
+        for (param, amount) in [(sampler::DETUNE, 50.0), (sampler::RANDOM_START, 0.5)] {
+            // Within the sample, and past where it ends.
+            for len in [384, 1152] {
+                let (mut s, i) = session(tone.clone());
+                assert!(s.edit().channels[i].plugin.set(param, amount));
+                run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": len}));
+                run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+                let whole = wave(&s);
+                assert!(whole.iter().any(|x| x.abs() > 0.1));
+                for at in [96, 288] {
+                    run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": at}));
+                    // (A part starts on a whole tick of the sample, up to 50 frames off, each worth 0.001.)
+                    let off = apart(&whole, &s);
+                    assert!(off < 0.055, "parameter {param}, {len} ticks sliced at {at}: {off} off");
+                    run(&mut s, "edit.undo", json!({}));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_resampled_reversed_clip_of_a_stretching_sampler_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Made for 120 BPM and two octaves up, the copy is eight times as long and played at a
+        // quarter of the speed: 16 seconds, backwards, eight loud and eight quiet.
+        let plugin = &mut s.edit().channels[i].plugin;
+        assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 120.0) && plugin.set(sampler::PITCH, 24.0));
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 1536}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "stretch": 4.0, "resample": true}));
+        assert_eq!(s.sound(&s.project.clips[0]).heard, 1536);
+        slices_keep_levels(&mut s, &[384, 768, 1152], 16, second);
+    }
+
+    #[test]
+    fn a_repitched_reversed_clip_cut_in_two_plays_what_it_played() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Its own octave up (at its length's pitch, not kept), the sample takes a second:
+        // backwards, loud then quiet, then a silent second.
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "transpose": 12}));
+        let whole: Vec<f32> = levels(&s, 4, second / 2).into_iter().flatten().collect();
+        assert!(whole.len() == 4 && whole[0] > 0.2 && whole[1] < 0.05 && whole[2] < 0.001 && whole[3] < 0.001, "{whole:?}");
+        slices_keep_levels(&mut s, &[48, 96, 144], 4, second / 2);
+        // A short one plays its own window backwards, the mirror of what it plays forwards.
+        s.edit().clips[0].len = 48;
+        let short: Vec<f32> = levels(&s, 2, second / 4).into_iter().flatten().collect();
+        assert!(short.len() == 2 && short.iter().all(|l| *l > 0.01 && *l < 0.05), "the quiet second, all through its half second: {short:?}");
+    }
+
+    #[test]
+    fn a_reversed_clip_cut_off_its_silence_keeps_the_fade_it_was_in() {
+        let second = RATE as usize;
+        let (mut s, i) = session(quiet_then_loud());
+        // Loud, quiet, then silent, fading out over its last two seconds.
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 0, "len": 288}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true, "fade_out": 192, "curve_out": "linear"}));
+        // Cut before the fade begins, the sounding part fades as the clip did; cut where the sound
+        // ends or in the silence after it, the part before the cut keeps the fade where it was.
+        slices_keep_levels(&mut s, &[48, 192, 240], 12, second / 4);
+        run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 48}));
+        assert_eq!(s.project.clips.iter().map(Clip::end).max(), Some(288), "{:?}", shapes(&s));
+        // Its fade, asked for again, ends at its own end.
+        let sounding = s.project.clips.iter().position(|c| c.start == 48 && c.end() < 288).unwrap();
+        assert!(s.project.clips[sounding].audio.fade_out_past > 0);
+        run(&mut s, "playlist.clipProps", json!({"clip": sounding, "fade_out": 48}));
+        assert_eq!(s.project.clips[sounding].audio.fade_out_past, 0);
+    }
+
+    #[test]
+    fn a_reversed_clip_a_time_edit_only_moves_keeps_its_offset() {
+        // An octave up, 20,925 frames at 9,600 Hz play for 99.6 ticks backwards: a 100-tick clip
+        // whose sound rounds to its whole length.
+        let (mut s, i) = session(vec![0.1; 20_925]);
+        s.edit().channels[i].pitch = 12.0;
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 384, "len": 100}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "offset": 10}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        let before = s.project.clips[0].clone();
+        run(&mut s, "playlist.insertSpace", json!({"tick": 0, "len": 96}));
+        let after = &s.project.clips[0];
+        assert_eq!((after.start, after.len, after.offset, after.audio), (before.start + 96, before.len, before.offset, before.audio));
+    }
+
+    #[test]
+    fn time_edits_before_a_reversed_clip_leave_it_whole() {
+        let (mut s, i) = session(quiet_then_loud());
+        run(&mut s, "playlist.addClip", json!({"audio": i, "track": 0, "start": 384, "len": 192}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "reversed": true}));
+        run(&mut s, "playlist.insertSpace", json!({"tick": 96, "len": 96}));
+        assert_eq!(shapes(&s), [(480, 192, 0)], "it moves on, uncut");
+        run(&mut s, "playlist.copyTime", json!({"start": 0, "end": 96}));
+        let pasted = run(&mut s, "playlist.pasteTime", json!({"at": 0}));
+        assert_eq!((pasted["clips"].clone(), shapes(&s)), (json!([]), vec![(576, 192, 0)]), "nothing of it lies in the range copied");
+    }
 
     /// A session at 60 BPM (a tick is 100 frames) with a sampler channel playing `sample`.
     fn session(sample: Vec<f32>) -> (Session, usize) {

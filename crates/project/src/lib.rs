@@ -274,6 +274,10 @@ pub struct AudioProps {
     /// The fades at the clip's two ends, in ticks.
     pub fade_in: Tick,
     pub fade_out: Tick,
+    /// How many ticks past the clip's end its fade out reaches silence (0 = at its end): the
+    /// sounding part of a reversed clip cut off the silence after it keeps the fade it was in.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fade_out_past: Tick,
     /// Plays the sample backwards.
     pub reversed: bool,
     /// The shape of each fade.
@@ -312,6 +316,7 @@ impl Default for AudioProps {
             gain: 0.0,
             fade_in: 0,
             fade_out: 0,
+            fade_out_past: 0,
             reversed: false,
             curve_in,
             curve_out,

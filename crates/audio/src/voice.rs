@@ -194,6 +194,20 @@ fn cubic(buf: &AudioBuffer, pos: f64) -> (f32, f32) {
     }
 }
 
+/// How many times as fast a note drawn from `seed` plays when it may be `cents` off its pitch.
+fn detune(cents: f32, seed: u32) -> f64 {
+    f64::from(key_ratio(cents / 100.0 * (drawn(seed ^ 0x5bd1_e995) * 2.0 - 1.0)))
+}
+
+/// What an audio clip draws from the sampler `p` it plays, each time it plays ([`Playhead::scatter`],
+/// from its root key): how many times as fast DETUNE makes it, and how far into its region (as a
+/// part of it) RANDOM START moves it.
+pub fn clip_scatter(p: &Plugin) -> (f64, f64) {
+    let seed = u32::from(p.get(sampler::ROOT) as u8);
+    let (wobble, roam) = (p.get(sampler::DETUNE), p.get(sampler::RANDOM_START));
+    (if wobble == 0.0 { 1.0 } else { detune(wobble, seed) }, f64::from(roam) * f64::from(drawn(seed)))
+}
+
 impl Playhead {
     /// The sampler's finer points, for a note at `vel` (0..1, and as struck): how it reads
     /// between frames, the crossfade of its loop, where in the region it starts, and how much of
@@ -225,7 +239,7 @@ impl Playhead {
             self.pos = self.home + self.roam * f64::from(drawn(seed));
         }
         if self.wobble != 0.0 {
-            self.step = self.pace * f64::from(key_ratio(self.wobble / 100.0 * (drawn(seed ^ 0x5bd1_e995) * 2.0 - 1.0)));
+            self.step = self.pace * detune(self.wobble, seed);
         }
     }
 
@@ -534,6 +548,8 @@ struct ClipShape {
     fade_in: f64,
     left: f64,
     fade_out: f64,
+    /// How far past the clip's end the fade out reaches silence.
+    past: f64,
     /// The shape of the fade in and of the fade out.
     curves: (FadeCurve, FadeCurve),
 }
@@ -542,7 +558,7 @@ impl ClipShape {
     fn next(&mut self) -> f32 {
         // (A straight fade is the ramp itself, to the bit.)
         let ramp = |at: f64, fade: f64, curve: FadeCurve| curve.level(if fade > 0.0 { (at / fade).clamp(0.0, 1.0) } else { 1.0 });
-        let level = ramp(self.age, self.fade_in, self.curves.0).min(ramp(self.left, self.fade_out, self.curves.1));
+        let level = ramp(self.age, self.fade_in, self.curves.0).min(ramp(self.left + self.past, self.fade_out, self.curves.1));
         self.age += 1.0;
         self.left -= 1.0;
         self.gain * level as f32
@@ -996,14 +1012,14 @@ impl Voice {
     }
 
     /// Plays as the audio clip asks: at `gain` (linear), with fades of `fades` (in, out) frames,
-    /// shaped as `curves` say, at the ends of a clip that is `age` frames in and has `left` to go,
-    /// and `reversed` what it would have played of the sample, backwards: the mirror image of the
-    /// clip played forwards.
-    pub fn shape(&mut self, gain: f32, fades: (f64, f64), curves: (FadeCurve, FadeCurve), age: f64, left: f64, reversed: bool) {
+    /// the fade out reaching silence `fades.2` frames past the clip's end, shaped as `curves` say,
+    /// at the ends of a clip that is `age` frames in and has `left` to go, and `reversed` what it
+    /// would have played of the sample, backwards: the mirror image of the clip played forwards.
+    pub fn shape(&mut self, gain: f32, fades: (f64, f64, f64), curves: (FadeCurve, FadeCurve), age: f64, left: f64, reversed: bool) {
         if reversed && let Source::Sample(head) = &mut self.src {
             head.flip(age, left, f64::from(self.ratio));
         }
-        self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1, curves });
+        self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1, past: fades.2, curves });
     }
 
     /// The audio of a frozen track is the sound itself, to the frame: it starts at full level,
@@ -1026,7 +1042,7 @@ impl Voice {
     pub fn stretch(&mut self, by: f64) {
         self.gate *= by;
         if let Some(c) = &mut self.clip {
-            for frames in [&mut c.age, &mut c.fade_in, &mut c.left, &mut c.fade_out] {
+            for frames in [&mut c.age, &mut c.fade_in, &mut c.left, &mut c.fade_out, &mut c.past] {
                 *frames *= by;
             }
         }

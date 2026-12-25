@@ -356,8 +356,11 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
     let automation = matches!(clip.source, ClipSource::Automation { .. });
-    let made = cut(s.edit(), &[i], &[at]);
-    let mut result = json!({"clip": made.last()});
+    let made = cut(s, &[i], &[at])?;
+    // The part that starts at the cut (a reversed clip cut in its sound can leave a silent one after it).
+    let from_cut = made.iter().copied().find(|j| *j != i && s.project.clips.get(*j).is_some_and(|c| c.start == at));
+    // It lists every new part too (a reversed clip cut in its sound can make two).
+    let mut result = json!({"clip": from_cut.or(made.last().copied()), "clips": made.iter().filter(|j| **j != i).collect::<Vec<_>>()});
     if automation {
         result["splitAfter"] = json!([i]);
     }
@@ -366,21 +369,26 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Cut the selection at sorted song ticks and return its new indexes. Both halves
 /// of an automation clip keep its playback priority. Other tails go at the end.
-pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<usize> {
+pub(crate) fn cut(s: &mut Session, list: &[usize], cuts: &[Tick]) -> Result<Vec<usize>> {
+    uncut(s, list.iter().copied(), cuts)?;
+    // What each reversed clip plays of its sample, as the parts need it.
+    let sounds: Vec<Option<Sound>> = list.iter().map(|i| s.project.clips.get(*i).map(|c| s.sound(c))).collect();
+    let project = s.edit();
     let mut selected = Vec::new();
     let mut appended = Vec::new();
     let mut clips = Vec::with_capacity(project.clips.len() + list.len());
     for (i, clip) in project.clips.drain(..).enumerate() {
-        if list.binary_search(&i).is_err() {
+        let Ok(k) = list.binary_search(&i) else {
             clips.push(clip);
             continue;
-        }
+        };
+        let sound = sounds.get(k).copied().flatten().unwrap_or_else(|| Sound::whole(&clip));
         let start = clips.len();
         let mut from = clip.start;
         let inside = cuts.iter().copied().filter(|at| clip.start < *at && *at < clip.end());
         for to in inside.chain([clip.end()]) {
-            if let Some(part) = piece(&clip, from, to) {
-                if from == clip.start || matches!(clip.source, ClipSource::Automation { .. }) {
+            for part in pieces(&clip, sound, from, to) {
+                if part.start == clip.start || matches!(clip.source, ClipSource::Automation { .. }) {
                     clips.push(part);
                 } else {
                     appended.push(part);
@@ -393,26 +401,115 @@ pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<u
     selected.extend(clips.len()..clips.len() + appended.len());
     clips.extend(appended);
     project.clips = clips;
-    selected
+    Ok(selected)
 }
 
-/// The part of a clip that lies in the song from `from` to `to`, if any. What is cut away is cut
-/// from the source as well (the rest plays what it played), and takes the fade at its end with it.
+/// What a reversed audio clip plays of its sample ([`Session::sound`]), as [`pieces`] needs it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sound {
+    /// How many ticks from its start the clip plays the sample: it is silent after.
+    pub heard: Tick,
+    /// Where in the sample (as an offset, in ticks) the clip starts to play it backwards from.
+    pub top: f64,
+    /// How many ticks of offset the clip plays in a tick of song.
+    pub rate: f64,
+    /// It reaches its sampler's loop and goes round it: no part of it could start where it is
+    /// then (a part plays back from the top of its own length), so it is not cut ([`uncut`]).
+    pub loops: bool,
+}
+
+impl Sound {
+    /// A clip that plays all through, from the end of its length back to its offset.
+    pub(crate) fn whole(clip: &Clip) -> Self {
+        Sound { heard: clip.len, top: f64::from(clip.offset) + f64::from(clip.len), rate: 1.0, loops: false }
+    }
+}
+
+/// Refuses to cut a reversed clip that goes round its sampler's loop ([`Sound::loops`]) at any
+/// of the song ticks `cuts` inside it: its parts could not play what it plays.
+fn uncut(s: &Session, clips: impl IntoIterator<Item = usize>, cuts: &[Tick]) -> Result<()> {
+    for i in clips {
+        let Some(clip) = s.project.clips.get(i) else { continue };
+        if cuts.iter().any(|at| clip.start < *at && *at < clip.end()) && s.sound(clip).loops {
+            return Err(Error::BadParam(format!(
+                "clip {i} plays backwards round its sampler's loop: cut there, its parts could not play what it plays (turn the loop off, or play it forwards, first)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The parts of a clip that lie in the song from `from` to `to`: one, none, or for a reversed clip
+/// two ([`Sound`]). What is cut away is cut from the source as well (the rest plays what it
+/// played), and takes the fade at its end with it.
 /// A cut inside a fade leaves each side its share: the part that keeps the clip's end keeps the
 /// whole fade (too short to finish it, it stops at the level the fade had reached there), and the
 /// other part gets what is left of the fade, which so ends when it did.
 /// shortcut: that other part fades from (or to) silence, not from the level the fade had reached,
 /// so the level steps at the cut; give `AudioProps` a level to fade from if that is heard.
-pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
+/// A reversed clip plays its sample from `sound.top` back to its offset and can then be silent. A
+/// part of it that starts inside that sound and runs on into the silence is two parts, one that
+/// plays the rest of the sound and a silent one, so the clip keeps its length: a clip can start
+/// its sample backwards from a point or end in silence, not both. The sounding one keeps the
+/// clip's fade out, which reaches silence past its end (`AudioProps::fade_out_past`) where the
+/// clip's did, so no level changes where the sound ends.
+pub(crate) fn pieces(clip: &Clip, sound: Sound, from: Tick, to: Tick) -> Vec<Clip> {
+    let heard = clip.start.saturating_add(sound.heard.min(clip.len));
     let (start, end) = (clip.start.max(from), clip.end().min(to));
+    if clip.audio.reversed && clip.start < start && start < heard && heard < end {
+        let past = clip.audio.fade_out_past.saturating_add(clip.end() - heard);
+        let fades = |c: Clip| Clip { audio: AudioProps { fade_out: clip.audio.fade_out, fade_out_past: past, ..c.audio }, ..c };
+        let sounding = piece(clip, sound, heard, start, heard).map(fades);
+        return sounding.into_iter().chain(piece(clip, sound, heard, heard, end)).collect();
+    }
+    piece(clip, sound, heard, start, end).into_iter().collect()
+}
+
+/// The part of `clip` from `start` to `end` (inside it). Reversed, it starts at the clip's start,
+/// ends inside the sound (which ends at the song tick `heard`), or lies in the silence after it.
+fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Option<Clip> {
+    if end <= start {
+        return None;
+    }
+    // All of it is the clip as it is: nothing it plays is worked out again (a rounded `heard`
+    // would move a reversed clip's offset).
+    if (start, end) == (clip.start, clip.end()) {
+        return Some(clip.clone());
+    }
+    // What a reversed part leaves off at its end is silence: its fade goes on past its end, to
+    // reach silence where the clip's did (none, if all of it lay in that silence).
+    let silent_after = clip.audio.reversed && end >= heard && end < clip.end();
+    let past = clip.audio.fade_out_past.saturating_add(clip.end().saturating_sub(end));
+    let (fade_out, fade_out_past) = if silent_after {
+        if past < clip.audio.fade_out { (clip.audio.fade_out, past) } else { (0, 0) }
+    } else {
+        // (A fade that reached silence past the clip's end, cut short, ends at the part's end.)
+        let fade_out = match clip.end().saturating_sub(end) {
+            0 => clip.audio.fade_out,
+            cut => clip.audio.fade_out.saturating_sub(cut.saturating_add(clip.audio.fade_out_past)),
+        };
+        (fade_out, if end < clip.end() { 0 } else { clip.audio.fade_out_past })
+    };
     let sliced = matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end());
     let audio = AudioProps {
         automation_trimmed: if sliced { Some(true) } else { clip.audio.automation_trimmed },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
-        fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
+        fade_out,
+        fade_out_past,
         ..clip.audio
     };
-    (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(start - clip.start).min(MAX_TICK), audio, ..clip.clone() })
+    let skipped = start - clip.start;
+    let offset = if clip.audio.reversed && end <= heard {
+        // It plays back from where the clip was in its sample at the part's end.
+        (sound.top - f64::from(end - clip.start) * sound.rate).round().clamp(0.0, f64::from(MAX_TICK)) as Tick
+    } else if !clip.audio.reversed || skipped == 0 {
+        // (A reversed part from the clip's start into the silence plays as the clip did.)
+        clip.offset.saturating_add(skipped)
+    } else {
+        // In the silence: past the end of what the clip plays (as far past as it was), it stays silent.
+        clip.offset.saturating_add(skipped).max(sound.top.ceil().clamp(0.0, f64::from(MAX_TICK)) as Tick)
+    };
+    Some(Clip { start, len: end - start, offset: offset.min(MAX_TICK), audio, ..clip.clone() })
 }
 
 /// Replaces the song from `from` to `to` with `gap` ticks of silence: what lies in the range goes,
@@ -420,28 +517,37 @@ pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
 /// in length. With `from` equal to `to` nothing goes: the song opens up at that point. `whole`
 /// leaves every clip that starts before `from` as it is, uncut (only for opening up).
 /// Returns the original indexes after which a new automation half was inserted.
-fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick, whole: bool) -> Vec<usize> {
+fn ripple(s: &mut Session, from: Tick, to: Tick, gap: Tick, whole: bool) -> Result<Vec<usize>> {
+    let across = s.project.clips.iter().enumerate().filter(|(_, c)| !(whole && c.start < from)).map(|(i, _)| i).collect::<Vec<_>>();
+    uncut(s, across, &[from, to])?;
+    let sounds: Vec<Sound> = s.project.clips.iter().map(|clip| s.sound(clip)).collect();
+    let project = s.edit();
     // (What is pushed past the end of time stops there.)
     let land = |at: Tick| at.saturating_sub(to).saturating_add(from).saturating_add(gap).min(MAX_TICK);
     let mut tails = Vec::new();
     let mut split = Vec::new();
-    for (i, clip) in std::mem::take(&mut project.clips).into_iter().enumerate() {
+    for (i, (clip, sound)) in std::mem::take(&mut project.clips).into_iter().zip(sounds).enumerate() {
         if whole && clip.start < from {
             project.clips.push(clip);
             continue;
         }
-        let tail = piece(&clip, to, Tick::MAX).map(|tail| Clip { start: land(tail.start), ..tail });
-        if let Some(head) = piece(&clip, 0, from) {
-            project.clips.push(head);
+        // (A reversed clip can leave a sounding and a silent part on either side: [`pieces`].)
+        let mut tail = pieces(&clip, sound, to, Tick::MAX).into_iter().map(|tail| Clip { start: land(tail.start), ..tail }).peekable();
+        let mut head = pieces(&clip, sound, 0, from).into_iter();
+        if let Some(first) = head.next() {
+            project.clips.push(first);
             // As in cut, keep both halves of a curve in playback order.
-            if matches!(clip.source, ClipSource::Automation { .. }) && tail.is_some() {
+            if matches!(clip.source, ClipSource::Automation { .. }) && tail.peek().is_some() {
                 split.push(i);
+                project.clips.extend(head);
                 project.clips.extend(tail);
             } else {
+                tails.extend(head);
                 tails.extend(tail);
             }
         } else {
-            project.clips.extend(tail);
+            project.clips.extend(tail.next());
+            tails.extend(tail);
         }
     }
     project.clips.extend(tails);
@@ -451,7 +557,7 @@ fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick, whole: bool) -
     project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to >= from).for_each(|m| m.to = if m.to >= to { land(m.to) } else { from });
     // A change of time signature that the move took off its bar line goes on to the next.
     project.settle_signatures();
-    split
+    Ok(split)
 }
 
 /// `start` and `end` when the parameters name a range: both or neither, the end after the start.
@@ -505,11 +611,12 @@ fn select_span(s: &mut Session, p: &Value) -> Result<Value> {
 fn take_time(s: &mut Session, p: &Value, copy: bool, remove: bool) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     if copy {
-        let clips = s.project.clips.iter().filter_map(|c| piece(c, from, to)).map(|c| Clip { start: c.start - from, ..c }).collect();
+        uncut(s, 0..s.project.clips.len(), &[from, to])?;
+        let clips = s.project.clips.iter().flat_map(|c| pieces(c, s.sound(c), from, to)).map(|c| Clip { start: c.start - from, ..c }).collect();
         s.clips = Clipboard { clips, len: to - from, from: Some(s.project.clone()) };
     }
     if remove {
-        ripple(s.edit(), from, to, 0, false);
+        ripple(s, from, to, 0, false)?;
         s.view.arrange.time = None;
     }
     Ok(json!({"start": from, "end": to}))
@@ -564,7 +671,7 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
     for clip in &s.clips.clips {
         in_sight_of(s, visible, clip.track.min(last))?;
     }
-    ripple(s.edit(), at, at, len, false);
+    ripple(s, at, at, len, false)?;
     let clips = place(s, at, None, visible)?;
     let end = at.saturating_add(len).min(MAX_TICK);
     s.view.arrange.time = Some((at, end));
@@ -574,7 +681,7 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
 /// Opens a gap as long as the range at its start; `whole` keeps the clips across it uncut.
 fn insert_silence(s: &mut Session, p: &Value, whole: bool) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
-    let split = ripple(s.edit(), from, from, to - from, whole);
+    let split = ripple(s, from, from, to - from, whole)?;
     let mut result = json!({"start": from, "end": to});
     if !split.is_empty() {
         result["splitAfter"] = json!(split);
@@ -1067,7 +1174,7 @@ fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
     let from = tick(p, "tick").ok_or_else(|| Error::BadParam("'tick' is required".into()))?;
     let len = tick(p, "len").filter(|l| *l > 0).ok_or_else(|| Error::BadParam("'len' (ticks, more than 0) is required".into()))?;
     let (to, gap) = if insert { (from, len) } else { (from.saturating_add(len), 0) };
-    ripple(s.edit(), from, to, gap, false);
+    ripple(s, from, to, gap, false)?;
     Ok(Value::Null)
 }
 
