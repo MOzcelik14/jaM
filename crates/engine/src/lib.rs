@@ -771,6 +771,28 @@ impl Session {
         Arc::make_mut(&mut self.bank).fonts.insert(name.to_string(), Arc::new(font));
     }
 
+    /// Drops what the bank holds of each file in `paths`, so the next load reads it again, and the
+    /// audio editor's edits of any of them: a file written where one was read before (a package
+    /// unpacked into a folder that was removed and freed its name) must not play, or be edited
+    /// from, what was read then.
+    pub(crate) fn forget_files(&mut self, paths: &[String]) {
+        audioedit::forget_files(self, paths);
+        let held = |bank: &SampleBank, path: &String| bank.contains_key(path) || bank.fonts.contains_key(path);
+        if !paths.iter().any(|path| held(&self.bank, path)) {
+            return;
+        }
+        let bank = Arc::make_mut(&mut self.bank);
+        for path in paths {
+            let (audio, font) = (bank.remove(path), bank.fonts.remove(path));
+            bank.onsets.remove(path);
+            bank.markers.remove(path);
+            if audio.is_some() || font.is_some() {
+                // A picture of the old audio is redrawn even if the new file does not load.
+                *self.sample_revisions.entry(path.clone()).or_default() += 1;
+            }
+        }
+    }
+
     pub fn soundfont(&self, name: &str) -> Option<&Arc<SoundFont>> {
         self.bank.fonts.get(name)
     }

@@ -548,7 +548,7 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
     drop(json);
     let stem = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("package");
     let mut unpack: Option<Unpack> = None;
-    let mut unpacked = 0;
+    let mut unpacked = Vec::new();
     let names: Vec<String> = archive.names().iter().filter(|name| name.starts_with(SAMPLES)).cloned().collect();
     let packaged: Vec<String> = samplers(&mut project).map(|sample| sample.clone()).collect();
     let written = names.iter().try_for_each(|name| -> Result<()> {
@@ -561,9 +561,9 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
             Some(into) => into,
             None => unpack.insert(Unpack::new(Path::new(path), stem).map_err(|e| io(&format_args!("cannot make a folder to unpack into: {e}")))?),
         };
-        let target = into.write(name, &data).map_err(|e| io(&format_args!("cannot unpack {name}: {e}")))?;
-        point(samplers(&mut project), &packaged, name, &target.to_string_lossy());
-        unpacked += 1;
+        let target = into.write(name, &data).map_err(|e| io(&format_args!("cannot unpack {name}: {e}")))?.to_string_lossy().into_owned();
+        point(samplers(&mut project), &packaged, name, &target);
+        unpacked.push(target);
         Ok(())
     });
     let written = written.and_then(|()| unpack.as_ref().map_or(Ok(()), |into| into.check().map_err(|e| io(&e))));
@@ -579,9 +579,12 @@ pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> 
     let folder = unpack.as_ref().map(|into| into.folder().to_string_lossy().into_owned());
     drop(archive);
     drop(bytes);
+    // A path read before in this session may hold other bytes now: the folder it was in can have
+    // been removed, and this open made a new one by the same name.
+    s.forget_files(&unpacked);
     // Save asks for a place: the package itself is not a project file to overwrite.
     let warnings = s.replace_project(project, None);
-    Ok(json!({"folder": folder, "samples": unpacked, "warnings": warnings}))
+    Ok(json!({"folder": folder, "samples": unpacked.len(), "warnings": warnings}))
 }
 
 #[cfg(test)]
@@ -871,6 +874,42 @@ mod tests {
         point(samples.iter_mut(), &packaged, "samples/a.wav", "samples/song_unpacked/samples/a.wav");
         point(samples.iter_mut(), &packaged, "samples/song_unpacked/samples/a.wav", "samples/song_unpacked/samples/song_unpacked/samples/a.wav");
         assert_eq!(samples, ["samples/song_unpacked/samples/a.wav", "samples/song_unpacked/samples/song_unpacked/samples/a.wav"]);
+    }
+
+    #[test]
+    fn a_path_unpacked_again_after_its_folder_was_removed_plays_the_new_bytes() {
+        let dir = temp("unpack-again");
+        let path = dir.join("song.zip");
+        let mut s = Session::default();
+        let mut open = |hz: f32| {
+            let wav = encode_wav(&tone(hz), WavFormat::Pcm16);
+            package_of(&path, &[("samples/a.wav", wav.as_slice())]);
+            let opened = run(&mut s, "file.openZip", json!({"path": path}));
+            assert_eq!(opened["folder"], dir.join("song_unpacked").to_str().unwrap(), "{opened}");
+            let i = s.project.channels.iter().position(|ch| ch.plugin.sample.ends_with("a.wav")).unwrap();
+            let sample = s.project.channels[i].plugin.sample.clone();
+            let heard = s.sample(&sample).unwrap().channels.clone();
+            assert_eq!(heard, loopcraft_audiofile::decode(wav, Some("wav")).unwrap().channels);
+            // What the audio editor holds of the sample (edits, a gain envelope, marks, a selection)
+            // was made on the old bytes, so the open drops it.
+            let editor = &s.view.audio_editor;
+            let fresh = editor.edits.is_empty() && editor.envelope.is_empty() && editor.markers.is_empty() && editor.selection.is_none();
+            assert!(s.editing.work.is_none() && fresh, "nothing made on the old bytes is left");
+            run(&mut s, "audio.edit", json!({"channel": i}));
+            run(&mut s, "audio.op", json!({"op": "reverse"}));
+            run(&mut s, "audio.envelope", json!({"points": [[0, -60]]}));
+            run(&mut s, "audio.marker", json!({"at": 300}));
+            run(&mut s, "audio.select", json!({"from": 100, "to": 200}));
+            assert!(!s.view.audio_editor.markers.is_empty() && s.view.audio_editor.selection.is_some());
+            std::fs::remove_dir_all(dir.join("song_unpacked")).unwrap();
+            let revision = s.sample_revision(&sample);
+            (sample, revision)
+        };
+        let (first, before) = open(220.0);
+        let (again, after) = open(330.0);
+        assert_eq!(first, again, "the second open reuses the freed path");
+        assert!(after > before, "a picture of the sample is redrawn");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
