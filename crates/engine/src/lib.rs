@@ -310,6 +310,21 @@ impl Held {
     }
 }
 
+/// A command's answer with `warnings` added to those it gave (an answer of nothing becomes one of them).
+fn with_warnings(value: Value, warnings: Vec<String>) -> Value {
+    if warnings.is_empty() {
+        return value;
+    }
+    let mut value = if value.is_null() { json!({}) } else { value };
+    if let Some(answer) = value.as_object_mut() {
+        let listed = answer.entry("warnings").or_insert_with(|| json!([]));
+        if let Some(list) = listed.as_array_mut() {
+            list.extend(warnings.into_iter().map(Value::from));
+        }
+    }
+    value
+}
+
 /// Drops the note lists that hold nothing: a channel without notes in a pattern is one the
 /// pattern does not list. Kept true of every project a session holds, so that a command which
 /// only looked at a channel's notes, or took the last of them away, leaves the project as one
@@ -825,6 +840,8 @@ impl Session {
         self.dirty = true;
         midiio::forget_places(self);
         self.live.follow_patterns(&|_| None);
+        // What a control was last written at may be what the step takes back: nothing holds it on.
+        self.live.automation.end();
         true
     }
 
@@ -899,6 +916,12 @@ impl Session {
         result
     }
 
+    /// The pitch wheel of the selected channel is held at `amount` as a key is about to end the wait
+    /// for input: the key starts at the pitch the take it opens will hold, if the wheel is recorded.
+    pub fn expect_wheel(&mut self, amount: f32) {
+        autoedit::expect_wheel(self, amount);
+    }
+
     /// The project as the gesture in progress found it, the start of its undo step, when command `id` with `params`
     /// carries that gesture on.
     pub(crate) fn gesture_base(&self, id: &str, params: &Value) -> Option<&Arc<Project>> {
@@ -920,6 +943,7 @@ impl Session {
         {
             self.project = began;
         }
+        autoedit::leaving(self, id, params);
         let result = (cmd.run)(self, params);
         if result.is_err() {
             // The selection and the armed track go back with the project: they may name what the
@@ -929,7 +953,7 @@ impl Session {
             return result;
         }
         // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.
-        let pass = autoedit::follow(self, id, params, &before);
+        let (pass, failed) = autoedit::follow(self, id, params, &before);
         if !Arc::ptr_eq(&before, &self.project) {
             prune(&mut self.project);
             midiio::follow_channel(self);
@@ -959,6 +983,9 @@ impl Session {
             if cmd.history || pass.is_some() {
                 let drag = pass.or(drag);
                 if drag.is_none() || drag != self.last_drag {
+                    if drag.is_some() && drag.as_deref() == self.live.take_key() {
+                        self.live.take_began(&before);
+                    }
                     self.undo.push((before, cmd.label, self.track_edits != track_edits, pattern_ids));
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
@@ -975,7 +1002,7 @@ impl Session {
             }
         }
         self.sync();
-        result
+        result.map(|value| with_warnings(value, failed))
     }
 
     /// The engine half of the control protocol (`engine.execute`, `engine.executeWithin`,

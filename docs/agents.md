@@ -475,7 +475,9 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
   velocity curve (`linear`, `soft`, `hard`, `fixed` or `custom`; kept as `midi_velocity` in `options.get`).
   `points` (`[[struck, played], …]`, MIDI velocities 0–127) are what `custom` runs through, and
   given alone they make the curve custom: `{"port": "Keys", "points": [[32, 48], [96, 88]]}`;
-  `channel.bend {channel?, amount}` moves the pitch wheel (-1 to 1 of the channel's `bend_range`);
+  `channel.bend {channel?, amount}` moves the pitch wheel (-1 to 1 of the channel's `bend_range`;
+  while automation is recorded it writes the channel's pitch curve, as a linked `controller.input` writes its target's,
+  except on a hosted instrument, which is handed the wheel itself and gets no curve);
   `channel.pressure {channel?, key?, amount}` presses a held key, or every one (for a plugin instrument).
 - `record.import {path, tick?, track?, muted?, group?, insert?}` places a file as a take, as a host
   does once a take is written. Left out, `insert` is the one the track is linked to

@@ -19,6 +19,9 @@ use crate::{SampleBank, cutoff_hz, key_ratio};
 
 /// The furthest a glide bends a voice from its own key, in semitones.
 const MAX_BEND: f32 = 48.0;
+/// The furthest the channel's pitch moves a held note from the pitch it started at: from one end
+/// of the channel's range (48 semitones either way) to the other.
+const MAX_HELD_MOVE: f32 = 96.0;
 /// The furthest a portamento note starts from its own key ([`Voice::glide_in`]): from one end
 /// of the keyboard to the other, with the fine pitch of both notes. Its pitch stays on the keyboard.
 const MAX_GLIDE_IN: f32 = 130.0;
@@ -611,6 +614,34 @@ pub(crate) struct Voice {
     recorded: bool,
     /// What the note adds to its instrument's filter cutoff and resonance, as fractions of the knobs' travel.
     filter_shift: (f32, f32),
+    /// The channel's pitch as the note started, and the speed that takes the note from there to
+    /// the channel's pitch now, for an instrument that [`HeldPitch::Speeds`] up a held note.
+    started_pitch: f32,
+    retune: f32,
+}
+
+/// How a built-in instrument's held note takes a change of its channel's pitch (a pitch curve
+/// playing, or a pitch wheel being written into one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldPitch {
+    /// The note reads its pitch from the channel again ([`Voice::follow`]).
+    Reads,
+    /// The note is sped up or slowed down by the change.
+    Speeds,
+    /// The note keeps the pitch it started at: the sample players and the drums.
+    Keeps,
+}
+
+impl HeldPitch {
+    pub fn of(kind: PluginKind) -> HeldPitch {
+        match kind {
+            PluginKind::TripleOsc | PluginKind::BassLine | PluginKind::Fm | PluginKind::SuperSaw => HeldPitch::Reads,
+            PluginKind::Wavetable | PluginKind::Additive | PluginKind::Piano | PluginKind::Pluck | PluginKind::Strings | PluginKind::ToneGen => {
+                HeldPitch::Speeds
+            }
+            _ => HeldPitch::Keeps,
+        }
+    }
 }
 
 impl Voice {
@@ -861,6 +892,8 @@ impl Voice {
             sculpt,
             recorded,
             filter_shift: (0.0, 0.0),
+            started_pitch: ch.pitch,
+            retune: 1.0,
         };
         voice.follow(ch);
         Some(voice)
@@ -871,9 +904,14 @@ impl Voice {
     /// Oscillators and filters keep their state: the tone moves, nothing restarts.
     /// shortcut: the tone moves in steps of a block and only for the Triple Osc, Bass Line, FM,
     /// SuperSaw, the Wavetable's position, LFO and filter and the String Ensemble's vibrato depth (every other instrument still reads
-    /// its parameters as a note starts); ramp inside the block if a sweep is heard to step.
+    /// its parameters as a note starts); ramp inside the block if a sweep is heard to step. The
+    /// channel's pitch moves a held note of every built-in synth ([`HeldPitch`]).
     pub fn follow(&mut self, ch: &Channel) {
         const SPREAD: [f32; 7] = [-0.11, -0.063, -0.02, 0.0, 0.02, 0.063, 0.11];
+        if HeldPitch::of(ch.plugin.kind) == HeldPitch::Speeds {
+            let moved = ch.pitch - self.started_pitch;
+            self.retune = if moved.is_finite() { key_ratio(moved.clamp(-MAX_HELD_MOVE, MAX_HELD_MOVE)) } else { 1.0 };
+        }
         let heard = Heard::of(ch);
         if heard.is_some() && heard == self.heard {
             return;
@@ -1229,7 +1267,7 @@ impl Voice {
                 return None;
             }
         }
-        let mut ratio = if self.recorded { self.ratio } else { self.ratio * master };
+        let mut ratio = if self.recorded { self.ratio } else { self.ratio * master * self.retune };
         if let Some(sculpt) = &mut self.sculpt {
             if !held {
                 sculpt.release();

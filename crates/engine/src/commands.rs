@@ -644,7 +644,7 @@ fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
         // The playhead, and the start it remembers, mean something else in the other mode.
         s.live.start = 0.0;
         s.with_renderer(|r| r.seek(0.0));
-        s.live.automation.end();
+        // (The pass of automation ends in autoedit::follow, once what is held in it is written.)
     }
     Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
 }
@@ -1000,7 +1000,7 @@ pub(crate) fn free_track(project: &Project) -> usize {
     heard().find(empty).or_else(|| heard().next()).or_else(|| open().find(empty)).or_else(|| open().next()).unwrap_or(0)
 }
 
-fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let track = index(p, "track", 0)?;
     if track >= s.project.tracks.len() {
         return Err(missing("track", track));
