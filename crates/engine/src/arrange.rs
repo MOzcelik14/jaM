@@ -373,6 +373,13 @@ pub(crate) fn cut(s: &mut Session, list: &[usize], cuts: &[Tick]) -> Result<Vec<
     uncut(s, list.iter().copied(), cuts)?;
     // What each reversed clip plays of its sample, as the parts need it.
     let sounds: Vec<Option<Sound>> = list.iter().map(|i| s.project.clips.get(*i).map(|c| s.sound(c))).collect();
+    // A marker part plays on into its pieces from as far as its sampler has read.
+    let session: &Session = s;
+    let read: Vec<_> = list
+        .iter()
+        .filter_map(|&i| Some((i, session.project.clips.get(i)?)))
+        .flat_map(|(i, clip)| cuts.iter().filter_map(move |&at| Some((i, at, session.continued_offset(clip, at)?))))
+        .collect();
     let project = s.edit();
     let mut selected = Vec::new();
     let mut appended = Vec::new();
@@ -387,7 +394,10 @@ pub(crate) fn cut(s: &mut Session, list: &[usize], cuts: &[Tick]) -> Result<Vec<
         let mut from = clip.start;
         let inside = cuts.iter().copied().filter(|at| clip.start < *at && *at < clip.end());
         for to in inside.chain([clip.end()]) {
-            for part in pieces(&clip, sound, from, to) {
+            for mut part in pieces(&clip, sound, from, to) {
+                if let Some(&(.., offset)) = read.iter().find(|(j, at, _)| *j == i && *at == part.start) {
+                    resume(&mut part, offset);
+                }
                 if part.start == clip.start || matches!(clip.source, ClipSource::Automation { .. }) {
                     clips.push(part);
                 } else {
@@ -402,6 +412,16 @@ pub(crate) fn cut(s: &mut Session, list: &[usize], cuts: &[Tick]) -> Result<Vec<
     clips.extend(appended);
     project.clips = clips;
     Ok(selected)
+}
+
+/// Has `part` play from `offset`, still on the source it was cut on if it had not been slipped off it.
+fn resume(part: &mut Clip, offset: Tick) {
+    if let Some(slice) = &mut part.audio.marker_slice
+        && slice.cut_offset == Some(part.offset)
+    {
+        slice.cut_offset = Some(offset);
+    }
+    part.offset = offset;
 }
 
 /// What a reversed audio clip plays of its sample ([`Session::sound`]), as [`pieces`] needs it.
@@ -491,11 +511,15 @@ fn piece(clip: &Clip, sound: Sound, heard: Tick, start: Tick, end: Tick) -> Opti
         (fade_out, if end < clip.end() { 0 } else { clip.audio.fade_out_past })
     };
     let sliced = matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end());
+    let trims = (start - clip.start, clip.end().saturating_sub(end));
+    let fades = (clip.audio.fade_in.saturating_sub(trims.0), fade_out);
     let audio = AudioProps {
         automation_trimmed: if sliced { Some(true) } else { clip.audio.automation_trimmed },
-        fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
+        fade_in: fades.0,
         fade_out,
         fade_out_past,
+        // A part a marker cut made keeps its warp and fades.
+        marker_slice: clip.audio.marker_slice.map(|slice| slice.trimmed(&clip.audio, trims, fades, false)),
         ..clip.audio
     };
     let skipped = start - clip.start;
