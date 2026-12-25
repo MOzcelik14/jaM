@@ -643,6 +643,9 @@ pub struct Renderer {
     /// once, as an export does: it passes over pause and record markers, and each jump marker
     /// jumps once.
     pub markers: bool,
+    /// Where song playback has reached each playlist marker, in frames rendered (fractional), when
+    /// kept ([`Offline::keep_cues`]): a marker passed over has none, one reached twice two.
+    cues: Option<Vec<f64>>,
     /// The jump markers that have jumped in a playback that does not loop, a bit each by place.
     /// shortcut: a jump marker past the 128th does not jump there; a wider set if songs need it.
     jumped: u128,
@@ -929,6 +932,7 @@ impl Renderer {
             carried: Vec::with_capacity(MAX_LATER),
             loop_range: None,
             markers: true,
+            cues: None,
             jumped: 0,
             jump: None,
             record: false,
@@ -2475,6 +2479,15 @@ impl Renderer {
                     break;
                 }
                 at = to;
+            }
+            if self.mode == PlayMode::Song
+                && let Some(cues) = self.cues.as_mut()
+            {
+                // The stretch plays [pos, until); a marker that acts at its end is reached there too.
+                let acts = stop.map(|(at, _)| at).filter(|at| t1 >= *at);
+                let (from, base) = (self.pos, self.clock + frame as f64);
+                let reached = self.project.markers.iter().map(|m| f64::from(m.tick)).filter(|t| *t >= from && (*t < until || Some(*t) == acts));
+                cues.extend(reached.map(|t| base + (t - from) / tps));
             }
             self.parts(frame, frame + n, tps);
             self.pos = t1;

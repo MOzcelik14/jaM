@@ -105,7 +105,8 @@ wrap) and `tail` seconds, `normalize` (peak in dBFS), `channels` (of a WAV file:
 `path` is a folder for split exports), `master_fx` and `insert_fx` (false
 leaves out the master's or every other insert's effects). Mixer tracks contain each audible insert's own output, including
 returns fed by sends. Set `include_master` to false to omit the full mix. A MIDI file takes `expand` (true writes
-what is heard) and `one_track` (true writes one track for all channels). In the app, File ▸ Export opens a dialog over the same options
+what is heard) and `one_track` (true writes one track for all channels). A WAV file of the song or loop region takes `markers`
+(true writes the playlist markers in the range as cue points). In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
 
 ### Templates

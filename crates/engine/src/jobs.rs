@@ -208,6 +208,9 @@ pub struct RenderJob {
     parts: VecDeque<Part>,
     /// The folder the parts of a split export go into.
     folder: Option<String>,
+    /// The frames of the part rendered last at which song playback reached a playlist marker: the
+    /// cue points of its WAV file ([`RenderOptions::markers`]).
+    cues: Vec<usize>,
     made_folder: bool,
     /// Mixer recordings stage every file, retaining audio only for requested placement.
     recording_options: Option<RecordingOptions>,
@@ -282,6 +285,7 @@ impl RenderJob {
             write,
             parts: parts.into(),
             folder,
+            cues: Vec::new(),
             made_folder: false,
             recording_options: None,
             rendering: None,
@@ -322,11 +326,15 @@ impl RenderJob {
             master.effects.clear();
         }
         let (project, bank) = (Arc::new(project), bank.clone());
-        match (*span, part.insert) {
+        let mut render = match (*span, part.insert) {
             (Some(span), Some(insert)) => Offline::span_output(project, bank, *sample_rate, *mode, span, *tail, insert),
             (Some(span), None) => Offline::span(project, bank, *sample_rate, *mode, span, *tail),
             (None, _) => Offline::whole(project, bank, *sample_rate, *mode, *tail),
+        };
+        if *mode == PlayMode::Song && self.write.is_some_and(|o| o.markers && o.format == Format::Wav) {
+            render.keep_cues();
         }
+        render
     }
 
     /// The folder of a split export is there from the first file on, and when nothing sounded too.
@@ -350,7 +358,7 @@ impl RenderJob {
                 }
                 bytes
             } else {
-                o.encode(audio)?
+                o.encode(audio, &self.cues)?
             };
             let (mut staged, temp) = staging_file(&file).map_err(io(&file))?;
             self.temps.push((temp, file.clone()));
@@ -382,6 +390,7 @@ impl RenderJob {
         }
         let Some((render, file)) = self.rendering.take() else { return Ok(None) };
         self.count.1 += 1;
+        let cues = render.cues();
         for (place, why) in render.unloaded() {
             if !self.unloaded.iter().any(|(was, _)| *was == place) {
                 self.unloaded.push((place, why.to_string()));
@@ -395,6 +404,8 @@ impl RenderJob {
         // A stem is heard when its stereo render is: the one side a file keeps may be silent.
         let heard = audio.peak();
         let audio = o.shape(audio, body);
+        // A marker where the file has ended (the end of a range cut there) has no place in it.
+        self.cues = cues.into_iter().filter(|frame| *frame < audio.frames()).collect();
         let (frames, peak) = (audio.frames(), audio.peak());
         let quiet = |peak: f32| peak == 0.0 || (o.split != Split::Lanes && peak < 1e-5);
         if self.recording_options.is_some() && quiet(peak) {
