@@ -1,115 +1,120 @@
-# jaM.
+<div align="center">
 
-**jaM.** is a lightweight, native Linux DAW (Digital Audio Workstation) inspired by FL Studio's workflow, written in pure Rust (`eframe` / `egui` with the `glow` OpenGL backend + `cpal` ALSA/PipeWire audio). No Electron, Tauri, or web wrappers.
+<img src="assets/jam-icon.svg" alt="jaM. icon" width="96" />
 
-- **Binary / Cargo package:** `jam`
-- **Window title:** `jaM.`
-- **Project file extension:** `.jam` (JSON with relative sample paths)
-- **UI Languages:** Turkish (`TR`, default) & English (`EN`) with instant toolbar toggle and native Linux system font loading (`Noto Sans` / `Ubuntu` / `DejaVu Sans`) for full Turkish glyph support (`ğ Ğ ı İ ö Ö ş Ş ü Ü ç Ç`) and vector-drawn icons.
-- **Split View:** Dock Mixer or Piano Roll beneath Channel Rack / Playlist for a multi-panel studio layout.
+<h1>jaM.</h1>
 
----
+<p><strong>A fast, lightweight, native DAW inspired by FL Studio — built in pure Rust.</strong><br/>No Electron, no browser wrappers, no telemetry. Just open it and make music.</p>
 
-## Features (Phases 1–6)
+<p>
+  <a href="README.md"><strong>English</strong></a> ·
+  <a href="README.tr.md">Türkçe</a>
+</p>
 
-1. **Audio Engine, Transport & Channel Rack**
-   - Low-latency `cpal` output adapting dynamically to host sample rate (e.g., 44.1 kHz / 48 kHz / 96 kHz), channel count (mono / stereo / multichannel), and sample format (`f32` / `i16` / `u16`).
-   - Transport bar with Play/Stop (`Space`), Pattern/Song toggle, BPM (`40–240`, default `128`), Swing, Master volume & stereo peak meter, Beat:Step LCD counter, CPU load indicator, and audio reconnect recovery.
-   - 16/32-step Channel Rack grouped visually in 4s with per-channel Mute, Solo, Volume, Pan, Mixer routing (`M`, `1..=16`), and inline parameter inspector.
-   - Built-in procedural synths (works out of the box with no external samples): **Kick** (pitch-swept sine + drive), **Snare** (triangle body + HP noise), **Hi-Hat** (metallic HP noise), and **PolySynth** (PolyBLEP Saw/Square, Sine, Triangle + ADSR + TPT SVF low-pass filter).
-2. **Sample Engine & File Browser**
-   - Background-threaded `.wav` decoder (`hound`, supporting 8/16/24/32-bit PCM & 32-bit float, mono/stereo/multichannel).
-   - Collapsible left-sidebar cached directory browser with search filter, single-click instant preview, `+` add button, and drag-and-drop into the Channel Rack.
-   - Sampler inspector with pitch shift (`-24..+24` st), start/end trim, reverse toggle, and live waveform preview.
-3. **Full Piano Roll & Pattern System**
-   - Pattern Manager in the toolbar (switch, `+ New`, `Clone`, inline rename, delete).
-   - Multi-octave Piano Roll (`C2–C6`) with clickable preview keys, snap-to-grid (`1/4`, `1/8`, `1/16`, `None`), left-click note placement, right-click delete, body drag move, right-edge drag resize, horizontal/vertical zoom, moving playhead, and bottom velocity lane.
-4. **Playlist (Arrangement View) & Song Mode**
-   - Multi-track horizontal arrangement timeline with Pattern & Audio sample clip picker palette, plus direct **Browser → Playlist** drag-and-drop.
-   - FL-style tools with vector icons: **Draw (`P`)**, **Paint (`B`)**, **Slice (`C`)**, **Select (`E`)**, **Mute (`T`)**, **Slip (`S`)**, plus **Undo/Redo (`Ctrl+Z` / `Ctrl+Y`)**, **Duplicate (`Ctrl+B`)**, **Delete (`Del`)**, left/right edge trimming, and `Alt` temporary snap bypass.
-   - Interactive Track Headers: **Mute (`M`)**, **Solo (`S`)**, double-click rename, clickable track color cycling, and optional **Mixer Insert** routing override.
-   - **Pro Audio Clip Editing (Phase P2):** Per-clip equal-power **Fade-In / Fade-Out** draggable handles & curve overlays, **Auto Crossfade** toggle for overlapping clips on the same track, per-clip **Gain (`-inf..+12 dB`)** handle with smoothed live playback and waveform scaling/clip warnings, live **Pitch (`-24..+24 st`)** & **Reverse** controls, and a top-left **Clip Menu** (`Shift+Right-Click` too) with **Make Unique** (independent pattern clone / unique audio label), Mixer routing, Gain, Pitch, Reverse, Mute, Duplicate, and Delete.
-   - **Markers, Navigation & Organization (Phase P3):** Time Markers lane (`Alt+T`, click to seek, drag to move, double-click / `Alt+Click` to loop section, right-click menu to rename/recolor/delete), cursor-centered **`Ctrl+Wheel`** horizontal zoom, **`Alt+Wheel`** vertical track-height zoom, **Middle-Mouse pan** / **`Shift+Wheel`** horizontal scroll, **Clip Grouping** (`Shift+G` / `Alt+G`, duplicate remaps groups), **Insert / Delete Space** (`Ctrl+Ins` / `Ctrl+Shift+Del`), collapsible **Track Groups** (parent chevron + `(+N)` badge), and **`Shift+Click` Track Mute Lock** (protects track from Solo and parent Mute).
-   - **Automation Clips (Phase P4):** Right-click any Mixer fader/pan knob, FX parameter slider (EQ, Filter, Delay, Reverb), or Channel Rack volume/pan knob and select **Create Automation Clip** (or use `+ New Automation` in the Playlist picker). Edit curves directly on the timeline: right-click to add/remove breakpoints, drag points with live value readout, drag midpoint tension handles to bend segments, double-click to reset, and use the clip menu to flatten or invert curves. Evaluated smoothly and lock-free in real time (zero allocations on the audio callback) and in offline WAV export.
-   - **Consolidate / Freeze & Time-Stretch (Phase P5):** Press **`Ctrl+Alt+C`** or click **Consolidate** in the Playlist toolbar to render the selected clips, loop region, or track range in the background via the exact same `AudioEngineState` graph & FX chain into a new Audio Clip (automatically muting overlapping non-automation source clips and pushing Undo). Audio Clips also feature a zero-allocation dual-head Hann-windowed pitch-preserving granular **Time-Stretch (`0.25x..=4.0x`)** slider with `1x` reset, quick bar-fit buttons (`1B`, `2B`, `4B`, `8B`), scaled waveform preview, and header rate badge.
-   - Snap options (`Bar`, `1/2 Bar`, `Beat`, `1/2 Beat`, `Step 1/16`, `None`), ruler scrubbing (`SeekTick`), Loop Region selection (right-drag / Shift-drag on ruler), mini waveforms inside Audio Clips, and live real-time Song Mode playback/editing.
-5. **Mixer & Real-Time DSP Effects**
-   - Pinned **Master** track + **16 Insert tracks**, each with vertical volume fader, rotary pan knob, Mute/Solo, stereo peak meter (dB readout), and **4 FX slots**.
-   - Pure-Rust, real-time safe DSP processors: **3-Band EQ** (Low Shelf, Mid Bell, High Shelf), **Biquad Filter** (LP/HP with smoothed cutoff & safe Q), **Stereo Delay** (BPM-synced, optional ping-pong, damped feedback), and **Algorithmic Reverb** (Freeverb/Schroeder-style 4 comb + 2 allpass per channel).
-6. **Project Persistence & Offline WAV Export**
-   - Save / Load `.jam` projects with relative sample path resolution via native Linux `rfd` (`xdg-portal`) dialogs on background threads.
-   - Faster-than-realtime offline WAV export (`16-bit` or `24-bit` PCM, `44.1 kHz` stereo, Active Pattern or Full Song, configurable FX tail) using the exact same `AudioEngineState` DSP graph as live playback.
+<p>
+  <a href="https://github.com/MOzcelik14/jaM/releases"><img src="https://img.shields.io/github/v/release/MOzcelik14/jaM?style=flat-square&color=FF8C2A&label=release" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2DD4BF?style=flat-square" alt="License: GPL-3.0" /></a>
+  <img src="https://img.shields.io/badge/built%20with-Rust-2f3542?style=flat-square" alt="Built with Rust" />
+  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2f3542?style=flat-square" alt="Platforms" />
+</p>
+
+</div>
 
 ---
 
-## Architecture & Real-Time Audio Safety
+## Why jaM.?
 
-- **Strict UI / Audio separation:** UI owns `ProjectState`; the audio thread owns `AudioEngineState` (`src/audio/engine.rs`).
-- **Lock-free communication:** Discrete `AudioCommand` messages flow UI → Audio via `ringbuf` SPSC queue; meters, playhead, and CPU load flow Audio → UI via `std::sync::atomic`.
-- **Zero alloc & zero dealloc on the audio callback:** Voice pool (`64`), sample slots (`256`), stereo mixer buses (`17 × 4096`), and DSP buffers are pre-allocated off the audio thread. Replaced heap objects (`AudioPatternData`, `AudioPlaylistData`, `Arc<SampleData>`, `Box<FxProcessor>`) are pushed onto a GC retirement ring buffer and dropped exclusively on the UI thread.
-- **DSP stability:** Every DSP stage flushes `NaN`/`Inf`/denormals to zero (`dsp::sanitize`), applies one-pole parameter smoothing on volume/pan/cutoff/mix, and finishes the master bus with a `tanh` soft clipper / safety limiter (`[-1.0, 1.0]`).
+Modern DAWs are heavy, expensive, or trapped inside web runtimes. **jaM.** takes the workflow you love — **Channel Rack, Piano Roll, Playlist, Mixer, Automation Clips** — and runs it natively on your GPU and audio interface with a tiny memory footprint and hard real-time safety.
+
+- **Zero web wrappers:** Native `eframe` / `egui` (`glow`) + `cpal` audio engine.
+- **Hard real-time audio:** No heap allocations, no mutex locks, and no blocking I/O inside the audio callback.
+- **Ready out of the box:** Ships with **5 full-length procedural demo songs** (including an 80-bar *Synthwave / Retro* track!) — zero external samples required to hit Play.
+- **Bilingual UI:** Switch cleanly between **English** and **Türkçe** anytime.
 
 ---
 
-## Project Structure
+## What's Inside
 
-```text
-src/
-  main.rs            # App entry point, eframe/glow window setup ("jaM.")
-  app.rs             # JamApp state, shortcuts, async loaders/dialogs/export modal
-  model/             # Project, Channel, Pattern, Playlist, Mixer structs (.jam serde)
-  audio/             # cpal engine, lock-free commands, synths, sampler, offline WAV export
-  dsp/               # Sanitizer, smoothers, TPT SVF, 3-Band EQ, Biquad Filter, Delay, Reverb
-  ui/                # Theme, Transport, Browser, Channel Rack, Piano Roll, Playlist, Mixer
+- **Channel Rack & Synths**
+  - 16/32-step sequencer with 4-step grouping, Mute/Solo, Cut/Cut By choke groups, and mixer routing.
+  - Built-in procedural **Kick**, **Snare**, **Hi-Hat**, and **PolySynth** with **3x Supersaw Unison**, detune, sub-oscillator, filter/pitch **LFO**, and 8 instant presets.
+  - **Sampler** with `.wav`, `.mp3`, `.flac`, and `.ogg` support, pitch shift, reverse, and interactive **draggable Start/End trim handles**.
+- **Piano Roll**
+  - Multi-octave grid with Scale Highlighting, Chord Stamp, **Slide/Portamento** notes, **Arpeggiator** (`Up` / `Down` / `Up-Down`), Humanize, Strum, and **Velocity Ramp**.
+  - Quick transpose (`↑ / ↓` semitone, `Ctrl+↑ / Ctrl+↓` octave) + pure-Rust `.mid` import/export.
+- **Playlist (Arrangement)**
+  - Pinned track headers on the left, auto-expanding timeline (up to 1024 bars), live **waveforms & pattern note previews**, and time markers.
+  - Draw (`P`), Paint (`B`), Slice (`C`), Select (`E` or **`Ctrl+Drag`** from any tool!), Mute (`T`), Slip (`S`), plus **pick-up brush** (click any clip to paint with it).
+  - Real-time **Automation Clips** with tension curves, live mic/line-in recording straight onto the timeline, and edge **Time-Stretch** (pitch-preserving WSOLA & Resample).
+- **16-Track Mixer & Effects**
+  - Vertical faders, pan, mute/solo, sidechain compression, dual Send buses, custom track **names & neon colors**, live **16-band spectrum analyzer**, **oscilloscope**, **LUFS meter**, and **Safety Limiter**.
+  - 4 reorderable FX slots per track: **5-Band Interactive Parametric EQ** (drag nodes!), **Biquad Filter** (live curve), **BPM-Synced Stereo Delay**, **Reverb** (decay preview), **Compressor** (live GR bar), **Tape Saturation**, **Bitcrusher**, **Chorus**, and **Stereo Widener**.
+  - **Right-click almost any Mixer knob or FX slider** → *Create Automation Clip*.
+- **Export, Recording & Portability**
+  - Multi-format bounce: **WAV** (16/24-bit, pure Rust), **FLAC**, **MP3**, **OPUS** (48 kHz), and **M4A** (via optional `ffmpeg`).
+  - One-click **Stems Export** (one file per active Mixer Insert) + live duration & size estimator.
+  - **Collect All Samples** folder bundle & **Export as `.zip`** archive.
+  - **Global Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), **Metronome + Count-In** (`0/1/2` bars), and Linux raw-MIDI keyboard input (`/dev/snd/midiC*D*`).
+  - Drag and drop `.jam`, `.wav`, `.mp3`, `.flac`, or `.ogg` straight onto the window.
+
+---
+
+## Shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `Space` | Play / Stop |
+| `F5` / `F6` / `F7` / `F9` | Playlist / Channel Rack / Piano Roll / Mixer |
+| `Ctrl+Z` / `Ctrl+Y` | Global Undo / Redo |
+| `Ctrl+S` / `Ctrl+O` / `Ctrl+N` | Save / Open / New `.jam` project |
+| `Ctrl+Drag` (Playlist) | Box-select clips from any tool |
+| `↑ / ↓` & `Ctrl+↑ / ↓` (Piano Roll) | Semitone / Octave transpose |
+| `Z..M` / `Q..I` | Typing keyboard piano (when `KB` is active) |
+
+---
+
+## Downloads
+
+Grab the latest native build from [Releases](https://github.com/MOzcelik14/jaM/releases):
+
+- **Linux:** `.deb` (Debian/Ubuntu/Mint), `.rpm` (Fedora/openSUSE), `.AppImage` (any distro — *no Flatpak*)
+- **Windows:** `jaM-windows-x86_64.zip`
+- **macOS:** `jaM-macos.dmg` (contains `jaM.app`)
+
+---
+
+## Build from Source
+
+On Ubuntu/Debian, install the audio & GUI dev libraries first:
+
+```bash
+sudo apt install libasound2-dev pkg-config libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libgtk-3-dev
 ```
 
----
+*(Optional, for MP3/FLAC/Opus/M4A export: `sudo apt install ffmpeg`.)*
 
-## Linux System Dependencies
-
-Install the development headers required for ALSA, OpenGL (`glow`), X11/Wayland (`winit`), and native file dialogs (`xdg-desktop-portal`):
-
-### Ubuntu / Debian / Linux Mint
-```bash
-sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev xdg-desktop-portal
-```
-
-### Fedora
-```bash
-sudo dnf install gcc pkg-config alsa-lib-devel libxkbcommon-devel mesa-libGL-devel wayland-devel libX11-devel xdg-desktop-portal
-```
-
-### Arch Linux
-```bash
-sudo pacman -S base-devel pkgconf alsa-lib libxkbcommon mesa wayland libx11 xdg-desktop-portal
-```
-
----
-
-## Build, Run & Test
+Then build and run:
 
 ```bash
-# Run unit tests (DSP, synths, sampler, piano roll, song mode, .jam persistence, WAV export)
-cargo test
-
-# Build and run jaM. (release profile recommended for lowest audio latency)
+git clone https://github.com/MOzcelik14/jaM.git
+cd jaM
 cargo run --release
 ```
 
-The compiled release binary is located at `target/release/jam`.
+---
+
+## License
+
+Released under the **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)**.
 
 ---
 
-## Keyboard Shortcuts
+<div align="center">
 
-| Shortcut | Action |
-| --- | --- |
-| `Space` | Play / Stop |
-| `F5` | Open Playlist (Arrangement View) |
-| `F6` | Open Channel Rack |
-| `F7` | Open Piano Roll |
-| `F9` | Open Mixer |
-| `Ctrl+N` | New Project |
-| `Ctrl+O` | Open `.jam` Project |
-| `Ctrl+S` | Save Project |
-| `Ctrl+Shift+S` | Save Project As… |
+### Part of **prisM. Suite**
+
+**jaM.** is part of **[prisM. Suite](https://github.com/MOzcelik14/prism-suite)** — an open-source, local-first creative app ecosystem built in Rust:
+
+**triM.** (video) · **steM.** (audio editing) · **beaM.** (RAW photo) · **draM.** (screenwriting) · **jaM.** (music studio)
+
+</div>
