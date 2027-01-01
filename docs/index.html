@@ -20,6 +20,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Ana gezinme">
+        <a href="#screenshots" data-tr="Görseller" data-en="Screenshots">Görseller</a>
         <a href="#features" data-tr="Özellikler" data-en="Features">Özellikler</a>
         <a href="#download" data-tr="İndir" data-en="Download">İndir</a>
         <a href="#shortcuts" data-tr="Kısayollar" data-en="Shortcuts">Kısayollar</a>
@@ -119,6 +120,73 @@
         </div>
       </div>
     </section>
+
+    <!-- ── Screenshots Gallery ── -->
+    <section class="section" id="screenshots">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-tr="UYGULAMA İÇİNDEN" data-en="INSIDE THE APP">UYGULAMA İÇİNDEN</span>
+          <h2 data-tr="Gerçek ekran görüntüleri." data-en="Real screenshots from jaM.">Gerçek ekran görüntüleri.</h2>
+          <p data-tr="Her panel saf Rust + egui üzerinde anlık 60+ FPS çalışır. Büyütmek için görsele tıkla."
+             data-en="Every panel runs natively on pure Rust + egui at 60+ FPS. Click any image to inspect full screen.">
+            Her panel saf Rust + egui üzerinde anlık 60+ FPS çalışır. Büyütmek için görsele tıkla.
+          </p>
+        </div>
+
+        <div class="gallery-tabs" role="tablist" aria-label="Ekran görüntüsü sekmeleri" id="gallery-tabs">
+          <button type="button" class="gallery-tab" role="tab" data-shot="0" aria-selected="true" data-tr="Playlist" data-en="Playlist">Playlist</button>
+          <button type="button" class="gallery-tab" role="tab" data-shot="1" aria-selected="false" data-tr="Mikser & FX" data-en="Mixer & FX">Mikser &amp; FX</button>
+          <button type="button" class="gallery-tab" role="tab" data-shot="2" aria-selected="false" data-tr="Piano Roll" data-en="Piano Roll">Piano Roll</button>
+          <button type="button" class="gallery-tab" role="tab" data-shot="3" aria-selected="false" data-tr="Kanal Rafı" data-en="Channel Rack">Kanal Rafı</button>
+          <button type="button" class="gallery-tab" role="tab" data-shot="4" aria-selected="false" data-tr="Karşılama Ekranı" data-en="Welcome Screen">Karşılama Ekranı</button>
+        </div>
+
+        <div class="gallery-stage">
+          <button type="button" class="gallery-stage-btn" id="gallery-open-lightbox" aria-label="Tam ekran büyüt">
+            <img id="gallery-main-img" src="assets/screenshots/playlist.png" alt="jaM. Playlist görünümü" width="1280" height="760">
+          </button>
+          <div class="gallery-caption-bar">
+            <span class="gallery-caption-text" id="gallery-caption"></span>
+            <span class="gallery-zoom-hint" data-tr="Tam ekran için tıkla ↗" data-en="Click to zoom ↗">Tam ekran için tıkla ↗</span>
+          </div>
+        </div>
+
+        <div class="gallery-thumbs" id="gallery-thumbs">
+          <button type="button" class="thumb-btn" data-shot="0" aria-current="true">
+            <img src="assets/screenshots/playlist.png" alt="Playlist" loading="lazy" width="1280" height="760">
+            <span class="thumb-label" data-tr="Playlist" data-en="Playlist">Playlist</span>
+          </button>
+          <button type="button" class="thumb-btn" data-shot="1" aria-current="false">
+            <img src="assets/screenshots/mixer.png" alt="Mikser" loading="lazy" width="1280" height="760">
+            <span class="thumb-label" data-tr="Mikser & FX" data-en="Mixer & FX">Mikser &amp; FX</span>
+          </button>
+          <button type="button" class="thumb-btn" data-shot="2" aria-current="false">
+            <img src="assets/screenshots/piano_roll.png" alt="Piano Roll" loading="lazy" width="1280" height="760">
+            <span class="thumb-label" data-tr="Piano Roll" data-en="Piano Roll">Piano Roll</span>
+          </button>
+          <button type="button" class="thumb-btn" data-shot="3" aria-current="false">
+            <img src="assets/screenshots/channel_rack.png" alt="Kanal Rafı" loading="lazy" width="1280" height="760">
+            <span class="thumb-label" data-tr="Kanal Rafı" data-en="Channel Rack">Kanal Rafı</span>
+          </button>
+          <button type="button" class="thumb-btn" data-shot="4" aria-current="false">
+            <img src="assets/screenshots/welcome.png" alt="Karşılama Ekranı" loading="lazy" width="1280" height="760">
+            <span class="thumb-label" data-tr="Karşılama Ekranı" data-en="Welcome Screen">Karşılama Ekranı</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <dialog class="lightbox" id="shot-lightbox" aria-label="Ekran görüntüsü önizleme">
+      <div class="lightbox-bar">
+        <strong id="lightbox-title">jaM.</strong>
+        <div class="lightbox-controls">
+          <button type="button" class="btn btn-secondary btn-sm" id="lightbox-prev" aria-label="Önceki">←</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="lightbox-next" aria-label="Sonraki">→</button>
+          <button type="button" class="btn btn-primary btn-sm" id="lightbox-close" data-tr="Kapat" data-en="Close">Kapat</button>
+        </div>
+      </div>
+      <img class="lightbox-img" id="lightbox-img" src="assets/screenshots/playlist.png" alt="">
+    </dialog>
 
     <!-- ── Features ── -->
     <section class="section" id="features">
@@ -393,6 +461,7 @@
         });
 
         updatePlayLabel();
+        if (typeof updateGalleryCaption === "function") updateGalleryCaption();
       }
 
       document.querySelectorAll(".lang-btn").forEach((btn) => {
@@ -608,6 +677,101 @@
         });
       }
 
+      // ── Screenshots Gallery & Native <dialog> Lightbox ──
+      const shots = [
+        {
+          src: "assets/screenshots/playlist.png",
+          titleTr: "Playlist — Neon Horizon (80 Ölçü Synthwave Demo)",
+          titleEn: "Playlist — Neon Horizon (80-Bar Synthwave Demo)",
+          capTr: "Sabitlenmiş kanal başlıkları, desen/dalga formu önizlemeleri, otomasyon klipleri ve 1024 ölçüye kadar genişleyen zaman çizelgesi.",
+          capEn: "Pinned track headers, pattern & waveform previews, automation clips, and an auto-expanding timeline up to 1024 bars."
+        },
+        {
+          src: "assets/screenshots/mixer.png",
+          titleTr: "Mikser & Gerçek Zamanlı DSP Efekt Rafı",
+          titleEn: "Mixer & Real-Time DSP FX Rack",
+          capTr: "Master + 16 Insert kanalı, LUFS ölçer, Master Limiter, Tape Saturation, 5-Bant EQ, Kompresör, Delay, Reverb ve Chorus.",
+          capEn: "Master + 16 Insert tracks, LUFS meter, Master Limiter, Tape Saturation, 5-Band EQ, Compressor, Delay, Reverb, and Chorus."
+        },
+        {
+          src: "assets/screenshots/piano_roll.png",
+          titleTr: "Piano Roll — Slide Notaları & Hız Şeridi",
+          titleEn: "Piano Roll — Slide Notes & Velocity Lane",
+          capTr: "Slide/Portamento notaları, Hayalet Notalar (Ghost Notes), Arpeggiator, Velocity Ramp, MIDI içe/dışa aktarım ve hızlı transpoze.",
+          capEn: "Slide/Portamento notes, Ghost Notes, Arpeggiator, Velocity Ramp, MIDI import/export, and instant transposition."
+        },
+        {
+          src: "assets/screenshots/channel_rack.png",
+          titleTr: "Kanal Rafı & Dahili Synth Kontrolleri",
+          titleEn: "Channel Rack & Built-in Synth Controls",
+          capTr: "16/32 adımlık hızlı beat sequencer, prosedürel davul/synth kanalları, kanal başı mikser yönlendirme ve anında test notası.",
+          capEn: "16/32-step beat sequencer, procedural drum & synth channels, per-channel mixer routing, and instant auditioning."
+        },
+        {
+          src: "assets/screenshots/welcome.png",
+          titleTr: "Karşılama Ekranı & 5 Hazır Stüdyo Demoları",
+          titleEn: "Welcome Screen & 5 Built-in Studio Demos",
+          capTr: "Son projeler, otomatik yedekten devam etme (autosave) ve harici sample gerektirmeyen 5 eksiksiz demo parça.",
+          capEn: "Recent projects, resume from autosave, and 5 full ready-to-play demo songs with zero external sample dependencies."
+        }
+      ];
+
+      let activeShot = 0;
+      const mainImg = document.getElementById("gallery-main-img");
+      const capEl = document.getElementById("gallery-caption");
+      const tabBtns = Array.from(document.querySelectorAll("#gallery-tabs .gallery-tab"));
+      const thumbBtns = Array.from(document.querySelectorAll("#gallery-thumbs .thumb-btn"));
+      const lightbox = document.getElementById("shot-lightbox");
+      const lightboxImg = document.getElementById("lightbox-img");
+      const lightboxTitle = document.getElementById("lightbox-title");
+
+      function updateGalleryCaption() {
+        const s = shots[activeShot];
+        if (!s) return;
+        if (capEl) capEl.textContent = currentLang === "tr" ? s.capTr : s.capEn;
+        if (lightboxTitle) lightboxTitle.textContent = currentLang === "tr" ? s.titleTr : s.titleEn;
+        if (mainImg) mainImg.alt = currentLang === "tr" ? s.titleTr : s.titleEn;
+      }
+
+      function selectShot(idx) {
+        activeShot = (idx + shots.length) % shots.length;
+        const s = shots[activeShot];
+        if (mainImg) mainImg.src = s.src;
+        if (lightboxImg) lightboxImg.src = s.src;
+        tabBtns.forEach((b, i) => b.setAttribute("aria-selected", String(i === activeShot)));
+        thumbBtns.forEach((b, i) => b.setAttribute("aria-current", String(i === activeShot)));
+        updateGalleryCaption();
+      }
+
+      tabBtns.forEach((btn) => btn.addEventListener("click", () => selectShot(Number(btn.dataset.shot))));
+      thumbBtns.forEach((btn) => btn.addEventListener("click", () => selectShot(Number(btn.dataset.shot))));
+
+      const openLb = document.getElementById("gallery-open-lightbox");
+      const closeLb = document.getElementById("lightbox-close");
+      const prevLb = document.getElementById("lightbox-prev");
+      const nextLb = document.getElementById("lightbox-next");
+
+      if (openLb && lightbox) {
+        openLb.addEventListener("click", () => {
+          selectShot(activeShot);
+          lightbox.showModal();
+        });
+      }
+      if (closeLb && lightbox) closeLb.addEventListener("click", () => lightbox.close());
+      if (prevLb) prevLb.addEventListener("click", () => selectShot(activeShot - 1));
+      if (nextLb) nextLb.addEventListener("click", () => selectShot(activeShot + 1));
+
+      if (lightbox) {
+        lightbox.addEventListener("click", (e) => {
+          if (e.target === lightbox) lightbox.close();
+        });
+        lightbox.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowLeft") selectShot(activeShot - 1);
+          if (e.key === "ArrowRight") selectShot(activeShot + 1);
+        });
+      }
+
+      selectShot(0);
       applyLang(currentLang);
     })();
   </script>
