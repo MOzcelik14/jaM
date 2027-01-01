@@ -52,7 +52,11 @@ jobs:
 
       - name: Collect Linux artifacts
         run: |
-          mkdir -p dist
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p dist tar_stage
+          cp target/release/jam tar_stage/jam
+          chmod +x tar_stage/jam
+          tar -C tar_stage -czf "dist/jam-${VER}-linux-x86_64.tar.gz" jam
           cp target/debian/*.deb dist/
           cp target/generate-rpm/*.rpm dist/
           cp jaM-x86_64.AppImage dist/
@@ -75,15 +79,16 @@ jobs:
       - name: Package Windows archive
         shell: pwsh
         run: |
+          $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/jam.exe dist/jaM.exe
+          Copy-Item target/release/jam.exe dist/jam.exe
           Copy-Item assets/jam-icon.svg dist/
-          Compress-Archive -Path dist/* -DestinationPath jaM-windows-x86_64.zip -Force
+          Compress-Archive -Path dist/* -DestinationPath "jam-${ver}-windows-x86_64.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
           name: jam-windows
-          path: jaM-windows-x86_64.zip
+          path: "jam-*-windows-x86_64.zip"
 
   macos:
     name: macOS (.dmg with jaM.app)
@@ -120,11 +125,18 @@ jobs:
           cp -R jaM.app dmg_stage/
           ln -s /Applications dmg_stage/Applications
           hdiutil create -volname "jaM." -srcfolder dmg_stage -ov -format UDZO -fs HFS+ "jaM-macos.dmg"
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p mac_tar_stage
+          cp target/release/jam mac_tar_stage/jam
+          chmod +x mac_tar_stage/jam
+          tar -C mac_tar_stage -czf "jam-${VER}-macos-arm64.tar.gz" jam
 
       - uses: actions/upload-artifact@v4
         with:
           name: jam-macos
-          path: jaM-macos.dmg
+          path: |
+            jaM-macos.dmg
+            jam-*-macos-arm64.tar.gz
 
   release:
     name: Publish GitHub Release
@@ -136,6 +148,11 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
         with:
