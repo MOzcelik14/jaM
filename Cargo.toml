@@ -1,0 +1,44 @@
+[package]
+name = "jam"
+version = "2027.1.0"
+edition = "2021"
+authors = ["MOzcelik14"]
+license = "GPL-3.0-only"
+description = "jaM. — Lightweight native DAW inspired by FL Studio"
+
+[dependencies]
+eframe = { version = "=0.31.1", features = ["glow"] }
+egui = "=0.31.1"
+cpal = "=0.15.3"
+ringbuf = "=0.4.8"
+crossbeam-channel = "=0.5.15"
+hound = "=3.5.1"
+symphonia = { version = "=0.5.4", default-features = false, features = ["mp3", "flac", "ogg", "vorbis"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.31.1", features = ["glow", "wayland", "x11"] }
+rfd = { version = "=0.15.3", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "=0.15.3" }
+
+[package.metadata.deb]
+maintainer = "MOzcelik14"
+copyright = "2026-2027, MOzcelik14"
+section = "sound"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/jam", "usr/bin/jam", "755"],
+    ["assets/jam-icon.svg", "usr/share/icons/hicolor/scalable/apps/jam.svg", "644"],
+    ["assets/jam.desktop", "usr/share/applications/jam.desktop", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/jam", dest = "/usr/bin/jam", mode = "755" },
+    { source = "assets/jam-icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/jam.svg", mode = "644" },
+    { source = "assets/jam.desktop", dest = "/usr/share/applications/jam.desktop", mode = "644" },
+]

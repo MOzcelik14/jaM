@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 312 80" width="312" height="80" role="img" aria-label="jaM. logo">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#222731"/>
+      <stop offset="100%" stop-color="#11141A"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF8C2A"/>
+      <stop offset="52%" stop-color="#FFB13B"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="mTextGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF8C2A"/>
+      <stop offset="100%" stop-color="#FFB13B"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF8C2A" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.85"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left Icon Mark -->
+  <g transform="translate(8,8) scale(0.5)">
+    <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="4"/>
+    <g stroke="#2C3340" stroke-width="1.6" opacity="0.55">
+      <line x1="22" y1="64" x2="106" y2="64"/>
+      <line x1="64" y1="26" x2="64" y2="102"/>
+    </g>
+    <path
+      d="M 27 88 L 27 48 C 27 38 38 34 45 42 L 64 66 L 83 42 C 90 34 101 38 101 48 L 101 88"
+      fill="none"
+      stroke="url(#waveGrad)"
+      stroke-width="12.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <line x1="64" y1="84" x2="64" y2="96" stroke="#2DD4BF" stroke-width="6" stroke-linecap="round"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text
+    x="86"
+    y="56"
+    font-family="Noto Sans, Inter, Ubuntu, Liberation Sans, sans-serif"
+    font-size="50"
+    font-weight="800"
+    letter-spacing="-1.5"
+  >
+    <tspan fill="#EEF2F8">ja</tspan><tspan fill="url(#mTextGrad)">M</tspan>
+  </text>
+  <!-- Signature glowing period -->
+  <circle cx="195" cy="52" r="5.5" fill="#2DD4BF"/>
+</svg>

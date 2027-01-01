@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="jaM. icon">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#222731"/>
+      <stop offset="100%" stop-color="#11141A"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF8C2A"/>
+      <stop offset="52%" stop-color="#FFB13B"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF8C2A" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#3A4354" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.85"/>
+    </linearGradient>
+    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="3.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer dark slate squircle -->
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="3"/>
+
+  <!-- Subtle inner grid lines (sequencer vibe) -->
+  <g stroke="#2C3340" stroke-width="1.2" opacity="0.55">
+    <line x1="22" y1="64" x2="106" y2="64"/>
+    <line x1="43" y1="26" x2="43" y2="102"/>
+    <line x1="64" y1="26" x2="64" y2="102"/>
+    <line x1="85" y1="26" x2="85" y2="102"/>
+  </g>
+
+  <!-- Stylized waveform 'M' emblem -->
+  <path
+    d="M 27 88 L 27 48 C 27 38 38 34 45 42 L 64 66 L 83 42 C 90 34 101 38 101 48 L 101 88"
+    fill="none"
+    stroke="url(#waveGrad)"
+    stroke-width="11.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    filter="url(#softGlow)"
+  />
+
+  <!-- Center playhead peak bar -->
+  <line x1="64" y1="84" x2="64" y2="96" stroke="#2DD4BF" stroke-width="5.5" stroke-linecap="round" opacity="0.88"/>
+
+  <!-- Signature '.' dot -->
+  <circle cx="101" cy="95" r="5.5" fill="#2DD4BF" filter="url(#softGlow)"/>
+</svg>

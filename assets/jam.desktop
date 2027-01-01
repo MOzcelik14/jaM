@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=jaM.
+GenericName=Digital Audio Workstation
+Comment=Lightweight native Linux DAW inspired by FL Studio
+Exec=jam %f
+Icon=jam
+Terminal=false
+Categories=AudioVideo;Audio;Music;Sequencer;
+MimeType=audio/x-wav;audio/mpeg;audio/flac;audio/ogg;
+StartupWMClass=jam
