@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#13161C">
+  <title>jaM. — Native Rust DAW</title>
+  <meta name="description" content="jaM., FL Studio iş akışından ilham alan, saf Rust ile yazılmış hafif, yerel ve açık kaynaklı (GPL-3.0) bir DAW'dır. prisM. Suite parçası.">
+  <link rel="icon" type="image/svg+xml" href="assets/jam-icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand" href="#top" aria-label="jaM. Ana Sayfa">
+        <img src="assets/jam-icon.svg" alt="" width="34" height="34">
+        <span>jaM<span class="brand-dot">.</span></span>
+        <span class="version-pill" id="version-badge">v2027.1.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Ana gezinme">
+        <a href="#features" data-tr="Özellikler" data-en="Features">Özellikler</a>
+        <a href="#download" data-tr="İndir" data-en="Download">İndir</a>
+        <a href="#shortcuts" data-tr="Kısayollar" data-en="Shortcuts">Kısayollar</a>
+        <a href="#prism" data-tr="prisM. Suite" data-en="prisM. Suite">prisM. Suite</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Dil seçimi">
+          <button type="button" class="lang-btn" data-lang="tr" aria-pressed="true">TR</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/MOzcelik14/jaM" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.11.79-.25.79-.56v-2c-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ── Hero ── -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span data-tr="Saf Rust • Açık Kaynak • GPL-3.0" data-en="Pure Rust • Open Source • GPL-3.0">Saf Rust • Açık Kaynak • GPL-3.0</span>
+          </span>
+
+          <h1>
+            <span data-tr="Sıfır şişkinlik," data-en="Zero bloat,">Sıfır şişkinlik,</span>
+            <span class="gradient-text" data-tr="anında ritim." data-en="instant groove.">anında ritim.</span>
+          </h1>
+
+          <p class="hero-lead"
+             data-tr="FL Studio'nun akıcı iş akışından ilham alan, Electron veya web sarmalayıcı olmadan doğrudan Rust + egui + cpal ile yazılmış yerel müzik prodüksiyon stüdyosu. Linux, Windows ve macOS için."
+             data-en="A native digital audio workstation inspired by FL Studio's rapid workflow—built in pure Rust with egui and cpal, with zero Electron or web wrappers. Available for Linux, Windows, and macOS.">
+            FL Studio'nun akıcı iş akışından ilham alan, Electron veya web sarmalayıcı olmadan doğrudan Rust + egui + cpal ile yazılmış yerel müzik prodüksiyon stüdyosu. Linux, Windows ve macOS için.
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#download" data-tr="Ücretsiz İndir" data-en="Download Free">Ücretsiz İndir</a>
+            <a class="btn btn-secondary" href="https://github.com/MOzcelik14/jaM" target="_blank" rel="noopener noreferrer"
+               data-tr="Kaynak Kodunu Gör" data-en="View Source Code">Kaynak Kodunu Gör</a>
+          </div>
+
+          <div class="hero-stats">
+            <div class="stat">
+              <span class="stat-value">Lock-Free</span>
+              <span class="stat-label" data-tr="Gerçek zamanlı ses motoru" data-en="Real-time audio engine">Gerçek zamanlı ses motoru</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value">5 Demo</span>
+              <span class="stat-label" data-tr="Kutudan çıktığı gibi çal" data-en="Ready-to-play studio tracks">Kutudan çıktığı gibi çal</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value">TR / EN</span>
+              <span class="stat-label" data-tr="Yerel çift dil arayüz" data-en="Native bilingual UI">Yerel çift dil arayüz</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Mini-DAW Preview -->
+        <div class="daw-window" aria-label="jaM. etkileşimli ritim önizlemesi">
+          <div class="daw-titlebar">
+            <div class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <span class="daw-title">jaM. — Neon Horizon.jam</span>
+            <span class="daw-title">48 kHz</span>
+          </div>
+
+          <div class="daw-transport">
+            <div class="daw-transport-left">
+              <button type="button" class="play-btn" id="demo-play" aria-pressed="false">
+                <span id="demo-play-icon">▶</span>
+                <span id="demo-play-label" data-tr="ÇAL" data-en="PLAY">ÇAL</span>
+              </button>
+              <span class="bpm-chip">112 BPM</span>
+              <span class="bpm-chip" id="demo-step-readout">01:1</span>
+            </div>
+            <div class="meter-bars" id="demo-meters" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+
+          <div class="daw-body" id="demo-sequencer">
+            <!-- Populated by script -->
+          </div>
+
+          <div class="daw-footer-hint">
+            <span data-tr="Kutucuklara tıklayıp ritmi düzenle ve ÇAL'a bas!" data-en="Click pads to edit the beat and hit PLAY!">Kutucuklara tıklayıp ritmi düzenle ve ÇAL'a bas!</span>
+            <span>Web Audio Preview</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Features ── -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-tr="STÜDYO ARAÇLARI" data-en="STUDIO TOOLKIT">STÜDYO ARAÇLARI</span>
+          <h2 data-tr="Fikirden bitmiş şarkıya kadar her şey tek pencerede."
+              data-en="Everything from a quick loop to a finished track in one window.">
+            Fikirden bitmiş şarkıya kadar her şey tek pencerede.
+          </h2>
+          <p data-tr="Harici eklenti veya devasa kurulum dosyaları olmadan, açtığın saniye müzik yapmaya başlayabileceğin eksiksiz bir prodüksiyon ortamı."
+             data-en="A complete production environment ready the second you launch—no massive installers or mandatory third-party plugins.">
+            Harici eklenti veya devasa kurulum dosyaları olmadan, açtığın saniye müzik yapmaya başlayabileceğin eksiksiz bir prodüksiyon ortamı.
+          </p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3l2-7 4 14 3-9 2 4h6"/></svg>
+            </div>
+            <h3 data-tr="Lock-Free Ses Motoru" data-en="Lock-Free Audio Engine">Lock-Free Ses Motoru</h3>
+            <p data-tr="cpal tabanlı düşük gecikmeli motor; ses callback'inde sıfır heap allocation, sıfır mutex kilidi, dinamik örnek hızı ve master yumuşak limiter."
+               data-en="Low-latency cpal engine with zero heap allocations or mutex locks on the audio thread, dynamic sample rate adaptation, and a master soft limiter.">
+              cpal tabanlı düşük gecikmeli motor; ses callback'inde sıfır heap allocation, sıfır mutex kilidi, dinamik örnek hızı ve master yumuşak limiter.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon teal" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8v8M11 8v8M15 8v8M19 8v8"/></svg>
+            </div>
+            <h3 data-tr="Kanal Rafı & Synthler" data-en="Channel Rack & Synths">Kanal Rafı &amp; Synthler</h3>
+            <p data-tr="16/32 adımlık sequencer, prosedürel Kick/Snare/Hi-Hat, Supersaw Unison + Sub-Osc + LFO destekli PolySynth (8 hazır preset) ve trim destekli Sampler."
+               data-en="16/32-step sequencer, procedural Kick/Snare/Hi-Hat, Supersaw Unison + Sub-Osc + LFO PolySynth with 8 presets, and a trim-capable Sampler.">
+              16/32 adımlık sequencer, prosedürel Kick/Snare/Hi-Hat, Supersaw Unison + Sub-Osc + LFO destekli PolySynth (8 hazır preset) ve trim destekli Sampler.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 4v9M10 4v9M14 4v9M18 4v9"/></svg>
+            </div>
+            <h3 data-tr="Gelişmiş Piano Roll" data-en="Full Piano Roll">Gelişmiş Piano Roll</h3>
+            <p data-tr="Çok oktavlı ızgara, Slide/Portamento notaları, Arpeggiator (Up/Down/Up-Down), Velocity Ramp, hızlı transpoze ve notadan ses önizleme."
+               data-en="Multi-octave note grid with Slide/Portamento notes, Arpeggiator (Up/Down/Up-Down), Velocity Ramp, quick transpose, and live note auditioning.">
+              Çok oktavlı ızgara, Slide/Portamento notaları, Arpeggiator (Up/Down/Up-Down), Velocity Ramp, hızlı transpoze ve notadan ses önizleme.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon teal" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h12M3 18h16"/><circle cx="19" cy="12" r="2"/></svg>
+            </div>
+            <h3 data-tr="Playlist & Otomasyon" data-en="Playlist & Automation">Playlist &amp; Otomasyon</h3>
+            <p data-tr="1024 ölçüye kadar otomatik genişleyen zaman çizelgesi, dalga formu önizleme, ses esnetme (Time-Stretch), Ctrl+Sürükle kutu seçimi ve sağ tıkla otomasyon."
+               data-en="Auto-expanding timeline up to 1024 bars with waveform previews, Time-Stretch, Ctrl+Drag marquee selection, and right-click automation clips.">
+              1024 ölçüye kadar otomatik genişleyen zaman çizelgesi, dalga formu önizleme, ses esnetme (Time-Stretch), Ctrl+Sürükle kutu seçimi ve sağ tıkla otomasyon.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/></svg>
+            </div>
+            <h3 data-tr="16 Kanallı Mikser & DSP" data-en="16-Track Mixer & DSP">16 Kanallı Mikser &amp; DSP</h3>
+            <p data-tr="Master + 16 Insert kanalı, 5-Bant sürüklenebilir EQ, Kompresör/Limiter + LUFS ölçer, Stereo Delay, Reverb, Chorus, Tape Saturation ve canlı efekt eğrileri."
+               data-en="Master + 16 Insert tracks with interactive 5-Band EQ, Compressor/Limiter + LUFS meter, Stereo Delay, Reverb, Chorus, Tape Saturation, and live FX curves.">
+              Master + 16 Insert kanalı, 5-Bant sürüklenebilir EQ, Kompresör/Limiter + LUFS ölçer, Stereo Delay, Reverb, Chorus, Tape Saturation ve canlı efekt eğrileri.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon teal" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </div>
+            <h3 data-tr="Çoklu Format & Stems" data-en="Multi-Format & Stems">Çoklu Format &amp; Stems</h3>
+            <p data-tr="Çevrimdışı yüksek hızlı render ile WAV, FLAC, MP3, OPUS ve M4A dışa aktarım. Tek tıkla kanal kanal Stems çıktısı ve tüm sample'ları toplayan .zip proje paketi."
+               data-en="Faster-than-realtime offline bounce to WAV, FLAC, MP3, OPUS, and M4A—plus one-click multi-track Stems export and self-contained .zip project bundles.">
+              Çevrimdışı yüksek hızlı render ile WAV, FLAC, MP3, OPUS ve M4A dışa aktarım. Tek tıkla kanal kanal Stems çıktısı ve tüm sample'ları toplayan .zip proje paketi.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Downloads ── -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-tr="İNDİRME MERKEZİ" data-en="DOWNLOADS">İNDİRME MERKEZİ</span>
+          <h2 data-tr="Platformunu seç, hemen kur." data-en="Pick your platform and start creating.">Platformunu seç, hemen kur.</h2>
+          <p data-tr="Her sürüm GitHub Actions üzerinden otomatik derlenir. Linux için yerel paketler (.deb, .rpm, .AppImage), Windows için taşınabilir .zip ve macOS için .dmg sunulur."
+             data-en="Every release is built automatically via GitHub Actions. Native packages for Linux (.deb, .rpm, .AppImage), portable .zip for Windows, and .dmg for macOS.">
+            Her sürüm GitHub Actions üzerinden otomatik derlenir. Linux için yerel paketler (.deb, .rpm, .AppImage), Windows için taşınabilir .zip ve macOS için .dmg sunulur.
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <article class="download-card featured">
+            <div class="os-head">
+              <div class="os-title">
+                <span>Linux</span>
+              </div>
+              <span class="os-badge" data-tr="Önerilen" data-en="Primary">Önerilen</span>
+            </div>
+            <p class="download-desc"
+               data-tr="Wayland & X11 uyumlu, PipeWire ve ALSA destekli yerel paketler. Sıfır sandbox engeli."
+               data-en="Native packages for Wayland & X11 with PipeWire and ALSA support. Zero sandbox friction.">
+              Wayland &amp; X11 uyumlu, PipeWire ve ALSA destekli yerel paketler. Sıfır sandbox engeli.
+            </p>
+            <div class="pkg-list">
+              <span class="pkg-chip">.deb</span>
+              <span class="pkg-chip">.rpm</span>
+              <span class="pkg-chip">.AppImage</span>
+            </div>
+            <a class="btn btn-primary release-link" href="https://github.com/MOzcelik14/jaM/releases/latest" target="_blank" rel="noopener noreferrer"
+               data-tr="Linux Paketlerini İndir" data-en="Download for Linux">Linux Paketlerini İndir</a>
+          </article>
+
+          <article class="download-card">
+            <div class="os-head">
+              <div class="os-title">
+                <span>Windows</span>
+              </div>
+              <span class="os-badge">x64</span>
+            </div>
+            <p class="download-desc"
+               data-tr="Kurulum gerektirmeyen taşınabilir paket. Aç ve doğrudan WASAPI ses motoruyla çalmaya başla."
+               data-en="Portable archive with no installer needed. Unzip and launch straight into the WASAPI audio engine.">
+              Kurulum gerektirmeyen taşınabilir paket. Aç ve doğrudan WASAPI ses motoruyla çalmaya başla.
+            </p>
+            <div class="pkg-list">
+              <span class="pkg-chip">.zip (Portable)</span>
+              <span class="pkg-chip">WASAPI</span>
+            </div>
+            <a class="btn btn-secondary release-link" href="https://github.com/MOzcelik14/jaM/releases/latest" target="_blank" rel="noopener noreferrer"
+               data-tr="Windows (.zip) İndir" data-en="Download for Windows">Windows (.zip) İndir</a>
+          </article>
+
+          <article class="download-card">
+            <div class="os-head">
+              <div class="os-title">
+                <span>macOS</span>
+              </div>
+              <span class="os-badge">Apple Silicon / Intel</span>
+            </div>
+            <p class="download-desc"
+               data-tr="Uygulamalar klasörüne sürükle-bırak kuruluma hazır, CoreAudio destekli yerel jaM.app imajı."
+               data-en="Ready to drag into Applications—native jaM.app bundle powered by CoreAudio.">
+              Uygulamalar klasörüne sürükle-bırak kuruluma hazır, CoreAudio destekli yerel jaM.app imajı.
+            </p>
+            <div class="pkg-list">
+              <span class="pkg-chip">.dmg</span>
+              <span class="pkg-chip">jaM.app</span>
+            </div>
+            <a class="btn btn-secondary release-link" href="https://github.com/MOzcelik14/jaM/releases/latest" target="_blank" rel="noopener noreferrer"
+               data-tr="macOS (.dmg) İndir" data-en="Download for macOS">macOS (.dmg) İndir</a>
+          </article>
+        </div>
+
+        <div class="build-box">
+          <div>
+            <strong data-tr="Kaynaktan kendin mi derlemek istiyorsun?" data-en="Prefer building from source?">Kaynaktan kendin mi derlemek istiyorsun?</strong>
+            <div style="color: var(--text-secondary); font-size: 0.88rem;"
+                 data-tr="Rust toolchain kuruluysa tek komutla derleyip çalıştırabilirsin:"
+                 data-en="With the Rust toolchain installed, build and run in one command:">
+              Rust toolchain kuruluysa tek komutla derleyip çalıştırabilirsin:
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; max-inline-size: 100%;">
+            <code class="build-code" id="build-cmd">git clone https://github.com/MOzcelik14/jaM.git && cd jaM && cargo run --release</code>
+            <button type="button" class="btn btn-secondary btn-sm" id="copy-cmd" data-tr="Kopyala" data-en="Copy">Kopyala</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Shortcuts & Technical Specs ── -->
+    <section class="section" id="shortcuts">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-tr="HIZLI İŞ AKIŞI" data-en="FAST WORKFLOW">HIZLI İŞ AKIŞI</span>
+          <h2 data-tr="Elinin altındaki kısayollar ve mimari." data-en="Keyboard-first shortcuts & architecture.">Elinin altındaki kısayollar ve mimari.</h2>
+        </div>
+
+        <div class="split-grid">
+          <div class="panel-box">
+            <h3 data-tr="Temel Kısayollar" data-en="Essential Shortcuts">Temel Kısayollar</h3>
+            <ul class="shortcut-list">
+              <li><span data-tr="Çal / Durdur" data-en="Play / Stop">Çal / Durdur</span><kbd>Space</kbd></li>
+              <li><span data-tr="Playlist / Kanal Rafı / Piano Roll / Mikser" data-en="Playlist / Channel Rack / Piano Roll / Mixer">Playlist / Kanal Rafı / Piano Roll / Mikser</span><kbd>F5 / F6 / F7 / F9</kbd></li>
+              <li><span data-tr="Geri Al / Yinele" data-en="Undo / Redo">Geri Al / Yinele</span><kbd>Ctrl+Z / Ctrl+Y</kbd></li>
+              <li><span data-tr="Playlist Kutu Seçimi" data-en="Playlist Marquee Select">Playlist Kutu Seçimi</span><kbd>Ctrl + Drag</kbd></li>
+              <li><span data-tr="Nota Transpoze (±1 yarım ton / ±1 oktav)" data-en="Transpose Notes (±1 semitone / ±1 octave)">Nota Transpoze (±1 yarım ton / ±1 oktav)</span><kbd>↑↓ / Ctrl+↑↓</kbd></li>
+              <li><span data-tr="Projeyi Kaydet / Ses Dışa Aktar" data-en="Save Project / Export Audio">Projeyi Kaydet / Ses Dışa Aktar</span><kbd>Ctrl+S / Ctrl+E</kbd></li>
+            </ul>
+          </div>
+
+          <div class="panel-box">
+            <h3 data-tr="Teknik Özellikler" data-en="Technical Stack">Teknik Özellikler</h3>
+            <ul class="shortcut-list">
+              <li><span data-tr="Dil & Grafik Arayüz" data-en="Language & GUI">Dil &amp; Grafik Arayüz</span><kbd>Rust 2021 · egui (glow)</kbd></li>
+              <li><span data-tr="Ses Motoru" data-en="Audio Backend">Ses Motoru</span><kbd>cpal (PipeWire / ALSA / WASAPI / CoreAudio)</kbd></li>
+              <li><span data-tr="İletişim Modeli" data-en="Concurrency">İletişim Modeli</span><kbd>ringbuf Lock-Free + Atomics</kbd></li>
+              <li><span data-tr="Proje & Dışa Aktarım" data-en="Project & Export">Proje &amp; Dışa Aktarım</span><kbd>.jam · .zip · WAV/FLAC/MP3/OPUS/M4A</kbd></li>
+              <li><span data-tr="Sürümleme" data-en="Versioning">Sürümleme</span><kbd>CalVer (YYYY.M.PATCH)</kbd></li>
+              <li><span data-tr="Lisans" data-en="License">Lisans</span><kbd>GPL-3.0-only</kbd></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── prisM. Suite ── -->
+    <section class="section" id="prism">
+      <div class="container">
+        <div class="suite-banner">
+          <div class="suite-banner-copy">
+            <span class="section-kicker" style="color: var(--accent-teal);">ECOSYSTEM</span>
+            <h2>
+              <span data-tr="prisM. Suite'in bir parçası." data-en="Part of prisM. Suite.">prisM. Suite'in bir parçası.</span>
+            </h2>
+            <p data-tr="jaM., yaratıcı araçları tek bir hızlı ve tutarlı çatı altında toplayan açık kaynaklı prisM. Suite ekosisteminin müzik prodüksiyon uygulamasıdır."
+               data-en="jaM. is the music production studio inside prisM. Suite—an open-source ecosystem bringing fast, native creative tools under one roof.">
+              jaM., yaratıcı araçları tek bir hızlı ve tutarlı çatı altında toplayan açık kaynaklı prisM. Suite ekosisteminin müzik prodüksiyon uygulamasıdır.
+            </p>
+          </div>
+          <a class="btn btn-primary" href="https://github.com/MOzcelik14/prism-suite" target="_blank" rel="noopener noreferrer"
+             data-tr="prisM. Suite'i Keşfet" data-en="Explore prisM. Suite">prisM. Suite'i Keşfet</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>jaM<span class="brand-dot">.</span></strong>
+        <span data-tr=" — MOzcelik14 tarafından sevgiyle geliştirildi • GPL-3.0-only"
+              data-en=" — Built with love by MOzcelik14 • GPL-3.0-only">
+          — MOzcelik14 tarafından sevgiyle geliştirildi • GPL-3.0-only
+        </span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/MOzcelik14/jaM" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/MOzcelik14/jaM/releases" target="_blank" rel="noopener noreferrer" data-tr="Sürümler" data-en="Releases">Sürümler</a>
+        <a href="https://github.com/MOzcelik14/jaM/issues" target="_blank" rel="noopener noreferrer" data-tr="Sorun Bildir" data-en="Issues">Sorun Bildir</a>
+        <a href="https://github.com/MOzcelik14/prism-suite" target="_blank" rel="noopener noreferrer">prisM. Suite</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      // ── Bilingual TR / EN Switcher ──
+      const savedLang = localStorage.getItem("jam-site-lang");
+      const browserTr = (navigator.language || "tr").toLowerCase().startsWith("tr");
+      let currentLang = savedLang || (browserTr ? "tr" : "en");
+
+      function applyLang(lang) {
+        currentLang = lang;
+        document.documentElement.lang = lang;
+        localStorage.setItem("jam-site-lang", lang);
+
+        document.querySelectorAll("[data-tr][data-en]").forEach((el) => {
+          el.textContent = el.getAttribute(lang === "tr" ? "data-tr" : "data-en");
+        });
+
+        document.querySelectorAll(".lang-btn").forEach((btn) => {
+          btn.setAttribute("aria-pressed", String(btn.dataset.lang === lang));
+        });
+
+        updatePlayLabel();
+      }
+
+      document.querySelectorAll(".lang-btn").forEach((btn) => {
+        btn.addEventListener("click", () => applyLang(btn.dataset.lang));
+      });
+
+      // ── Live Latest Release Version Fetch (with fallback) ──
+      fetch("https://api.github.com/repos/MOzcelik14/jaM/releases/latest")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && data.tag_name) {
+            const badge = document.getElementById("version-badge");
+            if (badge) badge.textContent = data.tag_name;
+          }
+        })
+        .catch(() => {});
+
+      // ── Copy Build Command ──
+      const copyBtn = document.getElementById("copy-cmd");
+      const buildCmd = document.getElementById("build-cmd");
+      if (copyBtn && buildCmd) {
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(buildCmd.textContent.trim());
+            copyBtn.textContent = currentLang === "tr" ? "Kopyalandı!" : "Copied!";
+            setTimeout(() => applyLang(currentLang), 1600);
+          } catch {}
+        });
+      }
+
+      // ── Interactive Mini-DAW Web Audio Sequencer ──
+      const tracks = [
+        { name: "Kick", color: "orange", hex: "#FF8C2A", steps: [1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0] },
+        { name: "Snare", color: "rose", hex: "#F43F5E", steps: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0] },
+        { name: "Hi-Hat", color: "teal", hex: "#2DD4BF", steps: [0,0,1,0, 0,0,1,0, 0,0,1,0, 0,0,1,1] },
+        { name: "Synth", color: "violet", hex: "#A78BFA", steps: [1,0,0,1, 0,0,1,0, 1,0,0,1, 0,1,0,0] }
+      ];
+
+      const synthNotes = [110, 110, 130.81, 146.83, 110, 164.81, 146.83, 130.81, 110, 110, 130.81, 164.81, 196.0, 164.81, 146.83, 130.81];
+      const seqRoot = document.getElementById("demo-sequencer");
+      const playBtn = document.getElementById("demo-play");
+      const playIcon = document.getElementById("demo-play-icon");
+      const playLabel = document.getElementById("demo-play-label");
+      const stepReadout = document.getElementById("demo-step-readout");
+      const meters = Array.from(document.querySelectorAll("#demo-meters span"));
+
+      const stepEls = tracks.map(() => []);
+
+      tracks.forEach((track, tIdx) => {
+        const row = document.createElement("div");
+        row.className = "seq-row";
+
+        const label = document.createElement("div");
+        label.className = "seq-label";
+        label.innerHTML = `<span class="seq-badge" style="background:${track.hex}"></span><span>${track.name}</span>`;
+
+        const stepsWrap = document.createElement("div");
+        stepsWrap.className = "seq-steps";
+
+        track.steps.forEach((on, sIdx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "step-btn" + (on ? " active" : "");
+          btn.dataset.color = track.color;
+          btn.setAttribute("aria-label", `${track.name} ${sIdx + 1}`);
+          btn.setAttribute("aria-pressed", String(Boolean(on)));
+          btn.addEventListener("click", () => {
+            track.steps[sIdx] = track.steps[sIdx] ? 0 : 1;
+            btn.classList.toggle("active", Boolean(track.steps[sIdx]));
+            btn.setAttribute("aria-pressed", String(Boolean(track.steps[sIdx])));
+          });
+          stepsWrap.appendChild(btn);
+          stepEls[tIdx].push(btn);
+        });
+
+        row.appendChild(label);
+        row.appendChild(stepsWrap);
+        seqRoot.appendChild(row);
+      });
+
+      let audioCtx = null;
+      let timerId = null;
+      let isPlaying = false;
+      let currentStep = 0;
+
+      function updatePlayLabel() {
+        if (!playLabel || !playIcon) return;
+        playIcon.textContent = isPlaying ? "■" : "▶";
+        playLabel.textContent = isPlaying
+          ? (currentLang === "tr" ? "DURDUR" : "STOP")
+          : (currentLang === "tr" ? "ÇAL" : "PLAY");
+      }
+
+      function ensureAudio() {
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) audioCtx = new Ctx();
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+      }
+
+      function triggerKick(now) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(150, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+        gain.gain.setValueAtTime(0.65, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.25);
+      }
+
+      function triggerSnare(now) {
+        const bufferSize = audioCtx.sampleRate * 0.14;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = "highpass";
+        filter.frequency.value = 1100;
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0.28, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        noise.connect(filter).connect(gain).connect(audioCtx.destination);
+        noise.start(now);
+      }
+
+      function triggerHat(now) {
+        const bufferSize = audioCtx.sampleRate * 0.05;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = "highpass";
+        filter.frequency.value = 6500;
+        const gain = audioCtx.createGain();
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+        noise.connect(filter).connect(gain).connect(audioCtx.destination);
+        noise.start(now);
+      }
+
+      function triggerSynth(now, freq) {
+        const osc = audioCtx.createOscillator();
+        const filter = audioCtx.createBiquadFilter();
+        const gain = audioCtx.createGain();
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(freq, now);
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(1600, now);
+        filter.frequency.exponentialRampToValueAtTime(380, now + 0.18);
+        gain.gain.setValueAtTime(0.16, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+        osc.connect(filter).connect(gain).connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      }
+
+      function tick() {
+        const step = currentStep;
+        stepEls.forEach((row) => row.forEach((el, idx) => el.classList.toggle("playing", idx === step)));
+
+        const beat = Math.floor(step / 4) + 1;
+        const sub = (step % 4) + 1;
+        if (stepReadout) stepReadout.textContent = `0${beat}:${sub}`;
+
+        let energy = 0.15;
+        if (audioCtx) {
+          const now = audioCtx.currentTime;
+          if (tracks[0].steps[step]) { triggerKick(now); energy += 0.45; }
+          if (tracks[1].steps[step]) { triggerSnare(now); energy += 0.30; }
+          if (tracks[2].steps[step]) { triggerHat(now); energy += 0.15; }
+          if (tracks[3].steps[step]) { triggerSynth(now, synthNotes[step]); energy += 0.25; }
+        }
+
+        meters.forEach((bar, i) => {
+          const h = Math.min(100, Math.max(18, Math.round((energy * 75 + Math.random() * 25) * (1 - i * 0.04))));
+          bar.style.blockSize = `${h}%`;
+          bar.style.backgroundColor = h > 82 ? "#FF8C2A" : "#2DD4BF";
+        });
+
+        currentStep = (currentStep + 1) % 16;
+      }
+
+      if (playBtn) {
+        playBtn.addEventListener("click", () => {
+          if (isPlaying) {
+            isPlaying = false;
+            clearInterval(timerId);
+            timerId = null;
+            stepEls.forEach((row) => row.forEach((el) => el.classList.remove("playing")));
+            meters.forEach((bar) => { bar.style.blockSize = "25%"; bar.style.backgroundColor = "#2DD4BF"; });
+            playBtn.setAttribute("aria-pressed", "false");
+            updatePlayLabel();
+          } else {
+            ensureAudio();
+            isPlaying = true;
+            currentStep = 0;
+            playBtn.setAttribute("aria-pressed", "true");
+            updatePlayLabel();
+            tick();
+            const stepMs = (60 / 112 / 4) * 1000;
+            timerId = setInterval(tick, stepMs);
+          }
+        });
+      }
+
+      applyLang(currentLang);
+    })();
+  </script>
+</body>
+</html>
