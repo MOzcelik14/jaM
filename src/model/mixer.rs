@@ -13,10 +13,31 @@ pub enum FxType {
     Bitcrusher,
     Chorus,
     Widener,
+    NoiseGate,
+    TransientShaper,
+    GrossBeat,
+    Phaser,
+    Flanger,
+    AutoPan,
+    RingMod,
+    SoftClipper,
+    HardDistortion,
+    SubHarmonic,
+    Exciter,
+    AutoFilter,
+    FormantFilter,
+    StereoPan,
+    HaasDelay,
+    FreqShifter,
+    LoFiVinyl,
+    DeEsser,
+    CombFilter,
+    Waveshaper,
+    TiltEq,
 }
 
 impl FxType {
-    pub const ALL: [FxType; 10] = [
+    pub const ALL: [FxType; 31] = [
         FxType::None,
         FxType::Eq3Band,
         FxType::BiquadFilter,
@@ -27,6 +48,27 @@ impl FxType {
         FxType::Bitcrusher,
         FxType::Chorus,
         FxType::Widener,
+        FxType::NoiseGate,
+        FxType::TransientShaper,
+        FxType::GrossBeat,
+        FxType::Phaser,
+        FxType::Flanger,
+        FxType::AutoPan,
+        FxType::RingMod,
+        FxType::SoftClipper,
+        FxType::HardDistortion,
+        FxType::SubHarmonic,
+        FxType::Exciter,
+        FxType::AutoFilter,
+        FxType::FormantFilter,
+        FxType::StereoPan,
+        FxType::HaasDelay,
+        FxType::FreqShifter,
+        FxType::LoFiVinyl,
+        FxType::DeEsser,
+        FxType::CombFilter,
+        FxType::Waveshaper,
+        FxType::TiltEq,
     ];
 }
 
@@ -268,6 +310,181 @@ impl Default for WidenerParams {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoiseGateParams {
+    pub threshold_db: f32,
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub release_ms: f32,
+}
+
+impl Default for NoiseGateParams {
+    fn default() -> Self {
+        Self {
+            threshold_db: -40.0,
+            attack_ms: 2.0,
+            hold_ms: 25.0,
+            release_ms: 120.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TransientShaperParams {
+    pub attack: f32,
+    pub sustain: f32,
+    pub output_gain: f32,
+}
+
+impl Default for TransientShaperParams {
+    fn default() -> Self {
+        Self {
+            attack: 0.0,
+            sustain: 0.0,
+            output_gain: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GrossBeatParams {
+    /// 0 = Half-Time (0.5x), 1 = Trance Gate (1/16), 2 = Beat Stutter (1/8)
+    pub mode: u8,
+    pub mix: f32,
+}
+
+impl Default for GrossBeatParams {
+    fn default() -> Self {
+        Self { mode: 0, mix: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhaserParams {
+    pub rate_hz: f32,
+    pub depth: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl Default for PhaserParams {
+    fn default() -> Self {
+        Self {
+            rate_hz: 0.5,
+            depth: 0.75,
+            feedback: 0.5,
+            mix: 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FlangerParams {
+    pub rate_hz: f32,
+    pub depth: f32,
+    pub feedback: f32,
+    pub mix: f32,
+}
+
+impl Default for FlangerParams {
+    fn default() -> Self {
+        Self {
+            rate_hz: 0.35,
+            depth: 0.7,
+            feedback: 0.45,
+            mix: 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutoPanParams {
+    pub rate_hz: f32,
+    pub depth: f32,
+    pub pan_mode: bool,
+}
+
+impl Default for AutoPanParams {
+    fn default() -> Self {
+        Self {
+            rate_hz: 2.0,
+            depth: 0.7,
+            pan_mode: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RingModParams {
+    pub freq_hz: f32,
+    pub mix: f32,
+}
+
+impl Default for RingModParams {
+    fn default() -> Self {
+        Self {
+            freq_hz: 180.0,
+            mix: 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoftClipperParams { pub drive: f32, pub ceiling: f32, pub mix: f32 }
+impl Default for SoftClipperParams { fn default() -> Self { Self { drive: 1.5, ceiling: 0.9, mix: 1.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HardDistortionParams { pub drive: f32, pub tone_hz: f32, pub mix: f32 }
+impl Default for HardDistortionParams { fn default() -> Self { Self { drive: 3.5, tone_hz: 3200.0, mix: 0.8 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubHarmonicParams { pub amount: f32, pub cutoff_hz: f32, pub mix: f32 }
+impl Default for SubHarmonicParams { fn default() -> Self { Self { amount: 0.6, cutoff_hz: 110.0, mix: 0.5 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExciterParams { pub freq_hz: f32, pub amount: f32, pub mix: f32 }
+impl Default for ExciterParams { fn default() -> Self { Self { freq_hz: 3800.0, amount: 0.6, mix: 0.5 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutoFilterParams { pub sensitivity: f32, pub freq_hz: f32, pub res: f32, pub mix: f32 }
+impl Default for AutoFilterParams { fn default() -> Self { Self { sensitivity: 0.8, freq_hz: 350.0, res: 2.2, mix: 0.85 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FormantFilterParams { pub vowel: f32, pub mix: f32 }
+impl Default for FormantFilterParams { fn default() -> Self { Self { vowel: 0.0, mix: 0.75 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StereoPanParams { pub pan: f32, pub mono_bass_hz: f32 }
+impl Default for StereoPanParams { fn default() -> Self { Self { pan: 0.0, mono_bass_hz: 120.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HaasDelayParams { pub delay_ms: f32, pub mix: f32 }
+impl Default for HaasDelayParams { fn default() -> Self { Self { delay_ms: 14.0, mix: 0.8 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FreqShifterParams { pub shift_hz: f32, pub mix: f32 }
+impl Default for FreqShifterParams { fn default() -> Self { Self { shift_hz: 18.0, mix: 0.5 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LoFiVinylParams { pub wobble: f32, pub crackle: f32, pub tone_hz: f32, pub mix: f32 }
+impl Default for LoFiVinylParams { fn default() -> Self { Self { wobble: 0.35, crackle: 0.25, tone_hz: 4200.0, mix: 0.8 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeEsserParams { pub freq_hz: f32, pub threshold_db: f32, pub ratio: f32 }
+impl Default for DeEsserParams { fn default() -> Self { Self { freq_hz: 5800.0, threshold_db: -18.0, ratio: 4.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CombFilterParams { pub freq_hz: f32, pub feedback: f32, pub mix: f32 }
+impl Default for CombFilterParams { fn default() -> Self { Self { freq_hz: 220.0, feedback: 0.65, mix: 0.5 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaveshaperParams { pub drive: f32, pub mode: u8, pub mix: f32 }
+impl Default for WaveshaperParams { fn default() -> Self { Self { drive: 2.5, mode: 0, mix: 0.7 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TiltEqParams { pub tilt_db: f32, pub pivot_hz: f32 }
+impl Default for TiltEqParams { fn default() -> Self { Self { tilt_db: 0.0, pivot_hz: 900.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FxSlotConfig {
     pub enabled: bool,
     pub fx_type: FxType,
@@ -275,16 +492,32 @@ pub struct FxSlotConfig {
     pub filter: BiquadFilterParams,
     pub delay: StereoDelayParams,
     pub reverb: ReverbParams,
-    #[serde(default)]
-    pub compressor: CompressorParams,
-    #[serde(default)]
-    pub saturation: SaturationParams,
-    #[serde(default)]
-    pub bitcrusher: BitcrusherParams,
-    #[serde(default)]
-    pub chorus: ChorusParams,
-    #[serde(default)]
-    pub widener: WidenerParams,
+    #[serde(default)] pub compressor: CompressorParams,
+    #[serde(default)] pub saturation: SaturationParams,
+    #[serde(default)] pub bitcrusher: BitcrusherParams,
+    #[serde(default)] pub chorus: ChorusParams,
+    #[serde(default)] pub widener: WidenerParams,
+    #[serde(default)] pub gate: NoiseGateParams,
+    #[serde(default)] pub transient: TransientShaperParams,
+    #[serde(default)] pub gross_beat: GrossBeatParams,
+    #[serde(default)] pub phaser: PhaserParams,
+    #[serde(default)] pub flanger: FlangerParams,
+    #[serde(default)] pub auto_pan: AutoPanParams,
+    #[serde(default)] pub ring_mod: RingModParams,
+    #[serde(default)] pub soft_clip: SoftClipperParams,
+    #[serde(default)] pub hard_dist: HardDistortionParams,
+    #[serde(default)] pub sub_harm: SubHarmonicParams,
+    #[serde(default)] pub exciter: ExciterParams,
+    #[serde(default)] pub auto_filter: AutoFilterParams,
+    #[serde(default)] pub formant: FormantFilterParams,
+    #[serde(default)] pub stereo_pan: StereoPanParams,
+    #[serde(default)] pub haas: HaasDelayParams,
+    #[serde(default)] pub freq_shift: FreqShifterParams,
+    #[serde(default)] pub vinyl: LoFiVinylParams,
+    #[serde(default)] pub de_esser: DeEsserParams,
+    #[serde(default)] pub comb: CombFilterParams,
+    #[serde(default)] pub waveshaper: WaveshaperParams,
+    #[serde(default)] pub tilt_eq: TiltEqParams,
 }
 
 impl Default for FxSlotConfig {
@@ -301,8 +534,41 @@ impl Default for FxSlotConfig {
             bitcrusher: BitcrusherParams::default(),
             chorus: ChorusParams::default(),
             widener: WidenerParams::default(),
+            gate: NoiseGateParams::default(),
+            transient: TransientShaperParams::default(),
+            gross_beat: GrossBeatParams::default(),
+            phaser: PhaserParams::default(),
+            flanger: FlangerParams::default(),
+            auto_pan: AutoPanParams::default(),
+            ring_mod: RingModParams::default(),
+            soft_clip: SoftClipperParams::default(),
+            hard_dist: HardDistortionParams::default(),
+            sub_harm: SubHarmonicParams::default(),
+            exciter: ExciterParams::default(),
+            auto_filter: AutoFilterParams::default(),
+            formant: FormantFilterParams::default(),
+            stereo_pan: StereoPanParams::default(),
+            haas: HaasDelayParams::default(),
+            freq_shift: FreqShifterParams::default(),
+            vinyl: LoFiVinylParams::default(),
+            de_esser: DeEsserParams::default(),
+            comb: CombFilterParams::default(),
+            waveshaper: WaveshaperParams::default(),
+            tilt_eq: TiltEqParams::default(),
         }
     }
+}
+
+fn deserialize_fx_slots<'de, D>(deserializer: D) -> Result<[FxSlotConfig; FX_SLOTS_PER_TRACK], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Vec<FxSlotConfig> = Vec::deserialize(deserializer)?;
+    let mut out = [FxSlotConfig::default(); FX_SLOTS_PER_TRACK];
+    for (dst, src) in out.iter_mut().zip(raw.into_iter()) {
+        *dst = src;
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -312,6 +578,7 @@ pub struct MixerTrackConfig {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    #[serde(deserialize_with = "deserialize_fx_slots")]
     pub fx_slots: [FxSlotConfig; FX_SLOTS_PER_TRACK],
     #[serde(default)]
     pub sidechain_source: Option<usize>,
@@ -383,5 +650,37 @@ impl MixerState {
                 .push(MixerTrackConfig::new(format!("Insert {}", idx), 1.0));
         }
         self.tracks.truncate(MAX_MIXER_TRACKS + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_legacy_four_fx_slot_track_into_eight_slots() {
+        let slot_json = serde_json::to_string(&FxSlotConfig::default()).unwrap();
+        let active_slot = FxSlotConfig {
+            enabled: true,
+            fx_type: FxType::Reverb,
+            ..FxSlotConfig::default()
+        };
+        let active_json = serde_json::to_string(&active_slot).unwrap();
+        let legacy_track_json = format!(
+            r#"{{
+                "name": "Legacy Lead",
+                "volume": 0.75,
+                "pan": -0.25,
+                "mute": false,
+                "solo": false,
+                "fx_slots": [{active_json}, {slot_json}, {slot_json}, {slot_json}]
+            }}"#
+        );
+        let parsed: MixerTrackConfig = serde_json::from_str(&legacy_track_json).unwrap();
+        assert_eq!(parsed.name, "Legacy Lead");
+        assert_eq!(parsed.fx_slots.len(), FX_SLOTS_PER_TRACK);
+        assert_eq!(parsed.fx_slots[0].fx_type, FxType::Reverb);
+        assert_eq!(parsed.fx_slots[4].fx_type, FxType::None);
+        assert_eq!(parsed.fx_slots[7].fx_type, FxType::None);
     }
 }

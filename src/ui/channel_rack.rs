@@ -172,6 +172,132 @@ pub fn show_channel_rack(
                                 audio.sync_pattern(active_pat_idx, project);
                                 ui.close_menu();
                             }
+                            if ui
+                                .button(lang.pick("808 Bass (Sub + Drive)", "808 Bass (Sub + Drive)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_bass808(&format!("808 {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("FM Synth (2-Op Faz Mod.)", "FM Synth (2-Op Phase Mod)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_fm_synth(&format!("FM {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("Clap (808/909 El Çırpma)", "Clap (808/909 Multi-Burst)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_clap(&format!("Clap {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("Pluck / Arp (Karplus-Strong)", "Pluck / Harp (Karplus-Strong)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_pluck(&format!("Pluck {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("Organ / E-Piano (Drawbar)", "Organ / E-Piano (Drawbar)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_organ(&format!("Organ {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(lang.pick("Cowbell (TR-808 Phonk Bell)", "Cowbell (TR-808 Phonk Bell)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_cowbell(&format!("Cowbell {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("Shaker / Maraca", "Shaker / Maraca"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_shaker(&format!("Shaker {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("Tom (Analog Davul)", "Tom (Analog Drum)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_tom(&format!("Tom {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(lang.pick("Brass / Pad (3-Saw Analog)", "Brass / Pad (3-Saw Analog)"))
+                                .clicked()
+                            {
+                                let ch = Channel::new_brass(&format!("Brass {next_num}"), track);
+                                let idx = project.add_channel(ch);
+                                *selected_channel = idx;
+                                audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                audio.sync_channel(idx, project);
+                                audio.sync_pattern(active_pat_idx, project);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            ui.menu_button(
+                                lang.pick("Diğer Enstrümanlar (+16)", "More Instruments (+16)"),
+                                |ui| {
+                                    for kind in crate::model::channel::ExtraInstrumentKind::ALL {
+                                        if ui.button(format!("[{}] {}", kind.short_tag(), kind.display_name())).clicked() {
+                                            let ch = Channel::new_extra(kind, track);
+                                            let idx = project.add_channel(ch);
+                                            *selected_channel = idx;
+                                            audio.send(AudioCommand::SetChannelCount(project.channels.len()));
+                                            audio.sync_channel(idx, project);
+                                            audio.sync_pattern(active_pat_idx, project);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                },
+                            );
                         },
                     );
                 }
@@ -1263,6 +1389,211 @@ fn show_channel_inspector(
                         );
                     });
                 }
+                InstrumentKind::Clap(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, lang.pick("Ton Hz", "Tone Hz"), &mut p.tone_hz, 400.0..=3200.0, 1150.0, false, ch_color, |v| format!("{v:.0}"));
+                        changed |= labeled_knob(ui, lang.pick("Yayılım", "Spread"), &mut p.spread_ms, 3.0..=28.0, 11.0, false, ACCENT_ORANGE, |v| format!("{v:.1}ms"));
+                        changed |= labeled_knob(ui, lang.pick("Sönüm", "Decay"), &mut p.decay, 0.06..=1.0, 0.22, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                        changed |= labeled_knob(ui, lang.pick("Keskinlik", "Snappy"), &mut p.snappy, 0.1..=1.0, 0.85, false, ACCENT_ORANGE, |v| format!("{:.0}%", v * 100.0));
+                    });
+                }
+                InstrumentKind::Pluck(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, lang.pick("Sönümleme", "Damping"), &mut p.damping, 0.05..=0.95, 0.45, false, ch_color, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, lang.pick("Parlaklık", "Bright"), &mut p.brightness, 0.1..=1.0, 0.75, false, ACCENT_ORANGE, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, lang.pick("Uzama", "Decay"), &mut p.decay, 0.92..=0.998, 0.992, false, ACCENT_TEAL, |v| format!("{v:.3}"));
+                    });
+                }
+                InstrumentKind::Organ(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, "8' Fund.", &mut p.drawbar_8, 0.0..=1.0, 0.85, false, ch_color, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, "4' Oct.", &mut p.drawbar_4, 0.0..=1.0, 0.55, false, ACCENT_ORANGE, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, "2' High", &mut p.drawbar_2, 0.0..=1.0, 0.28, false, ACCENT_ORANGE, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, lang.pick("Trem Hız", "Trem Hz"), &mut p.tremolo_rate, 0.5..=12.0, 4.5, false, ACCENT_TEAL, |v| format!("{v:.1}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Trem Der.", "Trem Dpt"), &mut p.tremolo_depth, 0.0..=0.8, 0.22, false, ACCENT_TEAL, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, lang.pick("Bırakma", "Release"), &mut p.release, 0.02..=2.5, 0.18, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                    });
+                }
+                InstrumentKind::Cowbell(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, "Freq A", &mut p.freq_a, 280.0..=900.0, 540.0, false, ch_color, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, "Freq B", &mut p.freq_b, 420.0..=1400.0, 800.0, false, ch_color, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Ton Hz", "Tone Hz"), &mut p.tone_hz, 500.0..=3200.0, 1100.0, false, ACCENT_ORANGE, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Sönüm", "Decay"), &mut p.decay, 0.05..=1.2, 0.28, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                    });
+                }
+                InstrumentKind::Shaker(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, lang.pick("Kesim Hz", "Cutoff"), &mut p.cutoff, 1800.0..=12000.0, 4500.0, false, ch_color, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Atak", "Attack"), &mut p.attack, 0.002..=0.09, 0.018, false, ACCENT_ORANGE, |v| format!("{:.0}ms", v * 1000.0));
+                        changed |= labeled_knob(ui, lang.pick("Sönüm", "Decay"), &mut p.decay, 0.02..=0.45, 0.085, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                    });
+                }
+                InstrumentKind::Tom(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, lang.pick("Taban Hz", "Base Hz"), &mut p.base_freq, 55.0..=260.0, 110.0, false, ch_color, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, "Sweep", &mut p.sweep_hz, 15.0..=260.0, 90.0, false, ACCENT_ORANGE, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Sönüm", "Decay"), &mut p.decay, 0.06..=1.2, 0.26, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                        changed |= labeled_knob(ui, "Drive", &mut p.drive, 0.8..=3.2, 1.15, false, ACCENT_ORANGE, |v| format!("{v:.2}x"));
+                    });
+                }
+                InstrumentKind::Brass(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, "Detune", &mut p.detune_cents, 1.0..=35.0, 14.0, false, ch_color, |v| format!("{v:.0}c"));
+                        changed |= labeled_knob(ui, lang.pick("Kesim Hz", "Cutoff"), &mut p.cutoff, 400.0..=8000.0, 2400.0, false, ACCENT_ORANGE, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Atak", "Atk"), &mut p.attack, 0.005..=1.5, 0.065, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                        changed |= labeled_knob(ui, lang.pick("Düşüş", "Dec"), &mut p.decay, 0.02..=2.0, 0.28, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                        changed |= labeled_knob(ui, lang.pick("Tutma", "Sus"), &mut p.sustain, 0.1..=1.0, 0.72, false, ACCENT_TEAL, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, lang.pick("Bırakma", "Rel"), &mut p.release, 0.02..=3.0, 0.35, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                    });
+                }
+                InstrumentKind::Extra(p) => {
+                    let def = crate::model::channel::ExtraSynthParams::default_for(p.kind);
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(ui, lang.pick("Ton Hz", "Tone Hz"), &mut p.tone_hz, 120.0..=9000.0, def.tone_hz, false, ch_color, |v| format!("{v:.0}Hz"));
+                        changed |= labeled_knob(ui, lang.pick("Sönüm", "Decay"), &mut p.decay, 0.04..=3.5, def.decay, false, ACCENT_TEAL, |v| format!("{:.0}ms", v * 1000.0));
+                        changed |= labeled_knob(ui, lang.pick("Karakter", "Shape"), &mut p.param, 0.0..=1.0, def.param, false, ACCENT_ORANGE, |v| format!("{:.0}%", v * 100.0));
+                        changed |= labeled_knob(ui, "Drive", &mut p.drive, 0.6..=4.5, def.drive, false, ACCENT_ORANGE, |v| format!("{v:.2}x"));
+                    });
+                }
+                InstrumentKind::Bass808(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Taban Hz", "Base Hz"),
+                            &mut p.base_freq,
+                            28.0..=90.0,
+                            41.2,
+                            false,
+                            ch_color,
+                            |v| format!("{v:.1}"),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Vuruş Hz", "Punch Hz"),
+                            &mut p.punch_freq,
+                            60.0..=320.0,
+                            145.0,
+                            false,
+                            ACCENT_ORANGE,
+                            |v| format!("{v:.0}"),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Pitch Sön.", "P.Decay"),
+                            &mut p.pitch_decay,
+                            0.01..=0.25,
+                            0.055,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Ses Sön.", "Decay"),
+                            &mut p.amp_decay,
+                            0.1..=3.5,
+                            0.95,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{v:.2}s"),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Drive", "Drive"),
+                            &mut p.drive,
+                            0.8..=4.5,
+                            1.8,
+                            false,
+                            ACCENT_ORANGE,
+                            |v| format!("{v:.2}x"),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Ton LP", "Tone LP"),
+                            &mut p.tone_cutoff,
+                            120.0..=4500.0,
+                            900.0,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{v:.0}Hz"),
+                        );
+                    });
+                }
+                InstrumentKind::FmSynth(p) => {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Mod Oran", "Ratio"),
+                            &mut p.mod_ratio,
+                            0.5..=8.0,
+                            2.0,
+                            false,
+                            ch_color,
+                            |v| format!("{v:.2}"),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Mod Derin", "Index"),
+                            &mut p.mod_index,
+                            0.0..=10.0,
+                            2.4,
+                            false,
+                            ACCENT_ORANGE,
+                            |v| format!("{v:.2}"),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Geri B.", "Feedback"),
+                            &mut p.feedback,
+                            0.0..=1.2,
+                            0.15,
+                            false,
+                            ACCENT_ORANGE,
+                            |v| format!("{:.0}%", v * 100.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Atak", "Atk"),
+                            &mut p.attack,
+                            0.001..=2.0,
+                            0.005,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Düşüş", "Dec"),
+                            &mut p.decay,
+                            0.01..=3.0,
+                            0.35,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Tutma", "Sus"),
+                            &mut p.sustain,
+                            0.0..=1.0,
+                            0.45,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}%", v * 100.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Bırakma", "Rel"),
+                            &mut p.release,
+                            0.01..=4.0,
+                            0.25,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                    });
+                }
                 InstrumentKind::Sampler(p) => {
                     ui.horizontal_wrapped(|ui| {
                         changed |= labeled_knob(
@@ -1367,7 +1698,78 @@ fn show_channel_inspector(
                             {
                                 changed = true;
                             }
+                            if ui
+                                .checkbox(&mut p.loop_enabled, lang.pick("Döngü (Loop)", "Sustain Loop"))
+                                .changed()
+                            {
+                                changed = true;
+                            }
                         });
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Atak", "Atk"),
+                            &mut p.attack,
+                            0.001..=2.0,
+                            0.002,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Düşüş", "Dec"),
+                            &mut p.decay,
+                            0.005..=2.0,
+                            0.05,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Tutma", "Sus"),
+                            &mut p.sustain,
+                            0.0..=1.0,
+                            1.0,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}%", v * 100.0),
+                        );
+                        changed |= labeled_knob(
+                            ui,
+                            lang.pick("Bırakma", "Rel"),
+                            &mut p.release,
+                            0.005..=3.0,
+                            0.02,
+                            false,
+                            ACCENT_TEAL,
+                            |v| format!("{:.0}ms", v * 1000.0),
+                        );
+                        if p.loop_enabled {
+                            changed |= labeled_knob(
+                                ui,
+                                lang.pick("Loop Baş", "Loop In"),
+                                &mut p.loop_start,
+                                0.0..=0.95,
+                                0.0,
+                                false,
+                                ACCENT_ORANGE,
+                                |v| format!("{:.0}%", v * 100.0),
+                            );
+                            changed |= labeled_knob(
+                                ui,
+                                lang.pick("Loop Bit", "Loop Out"),
+                                &mut p.loop_end,
+                                0.05..=1.0,
+                                1.0,
+                                false,
+                                ACCENT_ORANGE,
+                                |v| format!("{:.0}%", v * 100.0),
+                            );
+                            if p.loop_end < p.loop_start + 0.02 {
+                                p.loop_end = (p.loop_start + 0.02).min(1.0);
+                            }
+                        }
                         if let Some(sid) = p.sample_id {
                             if let Some(sample) = loaded_samples.get(&sid) {
                                 draw_waveform_preview(

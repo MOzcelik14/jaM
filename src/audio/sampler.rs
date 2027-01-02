@@ -241,6 +241,14 @@ pub struct SamplerVoice {
     grain_len: f64,
     head_a_pos: f64,
     head_b_pos: f64,
+    loop_enabled: bool,
+    loop_start_frame: f64,
+    loop_end_frame: f64,
+    env_stage: u8, // 0=attack, 1=decay, 2=sustain, 3=release
+    env_val: f32,
+    attack_step: f32,
+    decay_coeff: f32,
+    sustain_level: f32,
 }
 
 impl SamplerVoice {
@@ -345,7 +353,54 @@ impl SamplerVoice {
             grain_len: (sample.sample_rate.max(8000) as f64 * 0.065).clamp(1024.0, 4096.0),
             head_a_pos: position,
             head_b_pos: position,
+            loop_enabled: false,
+            loop_start_frame: start_frame,
+            loop_end_frame: end_frame,
+            env_stage: 2, // default sustain=1.0 for one-shot/clip compatibility
+            env_val: 1.0,
+            attack_step: 1.0,
+            decay_coeff: 0.99,
+            sustain_level: 1.0,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_adsr_loop(
+        &mut self,
+        sample_frames: usize,
+        attack: f32,
+        decay: f32,
+        sustain: f32,
+        release: f32,
+        loop_enabled: bool,
+        loop_start: f32,
+        loop_end: f32,
+        engine_sample_rate: f32,
+    ) {
+        let sr = engine_sample_rate.max(8000.0);
+        let a_sec = attack.clamp(0.001, 4.0);
+        let d_sec = decay.clamp(0.005, 4.0);
+        let r_sec = release.clamp(0.005, 5.0);
+        self.sustain_level = sustain.clamp(0.0, 1.0);
+        self.attack_step = 1.0 / (a_sec * sr).max(1.0);
+        self.decay_coeff = (-5.5 / (d_sec * sr)).exp();
+        self.release_coeff = (-5.5 / (r_sec * sr)).exp();
+        if attack > 0.003 || sustain < 0.999 {
+            self.env_stage = 0;
+            self.env_val = 0.0;
+        }
+        if loop_enabled && sample_frames >= 4 {
+            let max_f = (sample_frames - 1) as f64;
+            let ls = (loop_start.clamp(0.0, 0.98) as f64 * max_f)
+                .clamp(self.start_frame, self.end_frame);
+            let le = (loop_end.clamp(loop_start + 0.01, 1.0) as f64 * max_f)
+                .clamp(ls + 1.0, self.end_frame);
+            if le > ls + 1.0 {
+                self.loop_enabled = true;
+                self.loop_start_frame = ls;
+                self.loop_end_frame = le;
+            }
+        }
     }
 
     #[inline(always)]
@@ -532,13 +587,32 @@ impl SamplerVoice {
 
         let env = if self.releasing {
             self.release_env *= self.release_coeff;
-            if self.release_env < 1e-4 {
+            let out = self.env_val * self.release_env;
+            if out < 1e-4 {
                 self.active = false;
                 return (0.0, 0.0);
             }
-            self.release_env
+            out
         } else {
-            1.0
+            match self.env_stage {
+                0 => {
+                    self.env_val += self.attack_step;
+                    if self.env_val >= 1.0 {
+                        self.env_val = 1.0;
+                        self.env_stage = 1;
+                    }
+                }
+                1 => {
+                    self.env_val =
+                        self.sustain_level + (self.env_val - self.sustain_level) * self.decay_coeff;
+                    if (self.env_val - self.sustain_level).abs() < 1e-4 {
+                        self.env_val = self.sustain_level;
+                        self.env_stage = 2;
+                    }
+                }
+                _ => {}
+            }
+            self.env_val
         };
 
         let mut clip_env = 1.0_f32;
@@ -573,12 +647,22 @@ impl SamplerVoice {
         let adv = self.step_frames * self.stretch_rate as f64;
         if self.reverse {
             self.position -= adv;
-            if self.position < self.start_frame {
+            if self.loop_enabled && !self.releasing && self.position < self.loop_start_frame {
+                let loop_len = (self.loop_end_frame - self.loop_start_frame).max(1.0);
+                while self.position < self.loop_start_frame {
+                    self.position += loop_len;
+                }
+            } else if self.position < self.start_frame {
                 self.active = false;
             }
         } else {
             self.position += adv;
-            if self.position > self.end_frame {
+            if self.loop_enabled && !self.releasing && self.position > self.loop_end_frame {
+                let loop_len = (self.loop_end_frame - self.loop_start_frame).max(1.0);
+                while self.position > self.loop_end_frame {
+                    self.position -= loop_len;
+                }
+            } else if self.position > self.end_frame {
                 self.active = false;
             }
         }
@@ -587,9 +671,11 @@ impl SamplerVoice {
     }
 }
 
-/// Zero-allocation WSOLA micro-alignment: searches a small window around `target_pos`
-/// for the sample offset whose waveform phase best correlates with the currently audible
-/// `ref_pos` head. Runs only once per half-grain (~40 ms), eliminating choppy phase-cancellation.
+/// Zero-allocation coarse-to-fine WSOLA micro-alignment: searches a ±768-sample window
+/// (~16 ms at 48 kHz, covering down to ~62 Hz fundamentals) around `target_pos` using a
+/// fast coarse NCC pass (step 4) followed by a 1-sample fine refinement pass (±4 samples).
+/// Runs only once per half-grain (~35 ms), drastically reducing choppy phase-cancellation
+/// on vocals, bass, and melodic loops.
 #[inline]
 fn wsola_align_anchor(
     sample: &SampleData,
@@ -598,9 +684,9 @@ fn wsola_align_anchor(
     start_frame: f64,
     end_frame: f64,
 ) -> f64 {
-    const SEARCH_RADIUS: isize = 512;
-    const SEARCH_STEP: isize = 2;
-    const CORR_LEN: usize = 48;
+    const SEARCH_RADIUS: isize = 768;
+    const COARSE_STEP: isize = 4;
+    const CORR_LEN: usize = 64;
     const CORR_STEP: usize = 2;
 
     let frames = sample.frame_count();
@@ -633,12 +719,7 @@ fn wsola_align_anchor(
         return target_pos.clamp(start_frame, end_frame);
     }
 
-    let mut best_idx = tgt_i.clamp(lo, hi);
-    let mut best_score = f32::NEG_INFINITY;
-
-    let mut cand = lo;
-    while cand <= hi {
-        let ci = cand as usize;
+    let score_at = |ci: usize, cand: isize| -> f32 {
         let mut dot = 0.0_f32;
         let mut cand_energy = 0.0_f32;
         let mut k = 0usize;
@@ -650,14 +731,34 @@ fn wsola_align_anchor(
             k += CORR_STEP;
         }
         let ncc = dot / (ref_norm * cand_energy.sqrt() + 1e-5);
-        // Subtle proximity bias keeps anchors close to target_pos when multiple cycles match.
         let dist = (cand - tgt_i).unsigned_abs() as f32 / SEARCH_RADIUS as f32;
-        let score = ncc - dist * 0.08;
-        if score > best_score {
-            best_score = score;
+        ncc - dist * 0.06
+    };
+
+    // Pass 1: coarse search (step 4)
+    let mut best_idx = tgt_i.clamp(lo, hi);
+    let mut best_score = f32::NEG_INFINITY;
+    let mut cand = lo;
+    while cand <= hi {
+        let s = score_at(cand as usize, cand);
+        if s > best_score {
+            best_score = s;
             best_idx = cand;
         }
-        cand += SEARCH_STEP;
+        cand += COARSE_STEP;
+    }
+
+    // Pass 2: 1-sample fine refinement around best coarse match
+    let fine_lo = (best_idx - COARSE_STEP).max(lo);
+    let fine_hi = (best_idx + COARSE_STEP).min(hi);
+    let mut f_cand = fine_lo;
+    while f_cand <= fine_hi {
+        let s = score_at(f_cand as usize, f_cand);
+        if s > best_score {
+            best_score = s;
+            best_idx = f_cand;
+        }
+        f_cand += 1;
     }
 
     (best_idx as f64).clamp(start_frame, end_frame)
@@ -934,5 +1035,32 @@ mod tests {
                 "Expected ~220 Hz at stretch_rate={rate}, got {hz} Hz"
             );
         }
+    }
+
+    #[test]
+    fn sampler_voice_sustain_loop_wraps_and_releases() {
+        let sr = 48000.0_f32;
+        let frames = 1000usize;
+        let samples: Vec<f32> = (0..frames).map(|i| (i as f32 * 0.1).sin()).collect();
+        let data = SampleData {
+            name: "loop_test".to_string(),
+            samples_l: samples.clone(),
+            samples_r: samples,
+            sample_rate: sr as u32,
+        };
+        let mut v =
+            SamplerVoice::trigger(0, &data, 0.0, 60, 0.0, 1.0, false, 1.0, sr).unwrap();
+        v.configure_adsr_loop(frames, 0.002, 0.02, 0.8, 0.01, true, 0.2, 0.6, sr);
+        // Advance far beyond sample length while held
+        for _ in 0..3000 {
+            let (l, r) = v.render(&data);
+            assert!(l.is_finite() && r.is_finite());
+        }
+        assert!(v.active, "Looped sampler voice should remain active while held");
+        v.note_off();
+        for _ in 0..4000 {
+            v.render(&data);
+        }
+        assert!(!v.active, "Looped sampler voice should deactivate after release");
     }
 }

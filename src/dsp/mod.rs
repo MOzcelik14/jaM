@@ -4,19 +4,34 @@ pub mod compressor;
 pub mod delay;
 pub mod eq;
 pub mod filter;
+pub mod gate;
+pub mod gross_beat;
+pub mod modulation;
 pub mod reverb;
 pub mod saturation;
+pub mod studio_fx;
+pub mod transient;
 pub mod widener;
 
 use crate::model::{
-    AutomationTarget, BiquadFilterParams, BitcrusherParams, ChorusParams, CompressorParams,
-    Eq3BandParams, FxSlotConfig, FxType, ReverbParams, SaturationParams, StereoDelayParams,
-    WidenerParams,
+    AutoPanParams, AutomationTarget, BiquadFilterParams, BitcrusherParams, ChorusParams,
+    CompressorParams, Eq3BandParams, FlangerParams, FxSlotConfig, FxType, GrossBeatParams,
+    NoiseGateParams, PhaserParams, ReverbParams, RingModParams, SaturationParams,
+    StereoDelayParams, TransientShaperParams, WidenerParams,
 };
 use bitcrusher::Bitcrusher;
 use chorus::StereoChorus;
 use compressor::StereoCompressor;
+use gate::NoiseGate;
+use gross_beat::GrossBeat;
+use modulation::{AutoPanTremolo, RingModulator, StereoFlanger, StereoPhaser};
+use studio_fx::{
+    AutoFilterFx, CombFilterFx, DeEsserFx, ExciterFx, FormantFilterFx, FreqShifterFx, HaasDelayFx,
+    HardDistortionFx, LoFiVinylFx, SoftClipperFx, StereoPanFx, SubHarmonicFx, TiltEqFx,
+    WaveshaperFx,
+};
 use saturation::TapeSaturation;
+use transient::TransientShaper;
 use widener::StereoWidener;
 use delay::StereoDelay;
 use eq::ThreeBandEq;
@@ -226,6 +241,27 @@ pub enum FxProcessor {
     Bitcrusher(Bitcrusher),
     Chorus(StereoChorus),
     Widener(StereoWidener),
+    NoiseGate(NoiseGate),
+    TransientShaper(TransientShaper),
+    GrossBeat(GrossBeat),
+    Phaser(StereoPhaser),
+    Flanger(StereoFlanger),
+    AutoPan(AutoPanTremolo),
+    RingMod(RingModulator),
+    SoftClipper(SoftClipperFx),
+    HardDistortion(HardDistortionFx),
+    SubHarmonic(SubHarmonicFx),
+    Exciter(ExciterFx),
+    AutoFilter(AutoFilterFx),
+    FormantFilter(FormantFilterFx),
+    StereoPan(StereoPanFx),
+    HaasDelay(HaasDelayFx),
+    FreqShifter(FreqShifterFx),
+    LoFiVinyl(LoFiVinylFx),
+    DeEsser(DeEsserFx),
+    CombFilter(CombFilterFx),
+    Waveshaper(WaveshaperFx),
+    TiltEq(TiltEqFx),
 }
 
 impl FxProcessor {
@@ -247,6 +283,29 @@ impl FxProcessor {
             FxType::Bitcrusher => FxProcessor::Bitcrusher(Bitcrusher::new(&cfg.bitcrusher)),
             FxType::Chorus => FxProcessor::Chorus(StereoChorus::new(&cfg.chorus, sample_rate)),
             FxType::Widener => FxProcessor::Widener(StereoWidener::new(&cfg.widener)),
+            FxType::NoiseGate => FxProcessor::NoiseGate(NoiseGate::new(&cfg.gate, sample_rate)),
+            FxType::TransientShaper => {
+                FxProcessor::TransientShaper(TransientShaper::new(&cfg.transient, sample_rate))
+            }
+            FxType::GrossBeat => FxProcessor::GrossBeat(GrossBeat::new(&cfg.gross_beat, sample_rate)),
+            FxType::Phaser => FxProcessor::Phaser(StereoPhaser::new(&cfg.phaser, sample_rate)),
+            FxType::Flanger => FxProcessor::Flanger(StereoFlanger::new(&cfg.flanger, sample_rate)),
+            FxType::AutoPan => FxProcessor::AutoPan(AutoPanTremolo::new(&cfg.auto_pan, sample_rate)),
+            FxType::RingMod => FxProcessor::RingMod(RingModulator::new(&cfg.ring_mod, sample_rate)),
+            FxType::SoftClipper => FxProcessor::SoftClipper(SoftClipperFx::new(&cfg.soft_clip)),
+            FxType::HardDistortion => FxProcessor::HardDistortion(HardDistortionFx::new(&cfg.hard_dist, sample_rate)),
+            FxType::SubHarmonic => FxProcessor::SubHarmonic(SubHarmonicFx::new(&cfg.sub_harm, sample_rate)),
+            FxType::Exciter => FxProcessor::Exciter(ExciterFx::new(&cfg.exciter, sample_rate)),
+            FxType::AutoFilter => FxProcessor::AutoFilter(AutoFilterFx::new(&cfg.auto_filter, sample_rate)),
+            FxType::FormantFilter => FxProcessor::FormantFilter(FormantFilterFx::new(&cfg.formant, sample_rate)),
+            FxType::StereoPan => FxProcessor::StereoPan(StereoPanFx::new(&cfg.stereo_pan, sample_rate)),
+            FxType::HaasDelay => FxProcessor::HaasDelay(HaasDelayFx::new(&cfg.haas, sample_rate)),
+            FxType::FreqShifter => FxProcessor::FreqShifter(FreqShifterFx::new(&cfg.freq_shift, sample_rate)),
+            FxType::LoFiVinyl => FxProcessor::LoFiVinyl(LoFiVinylFx::new(&cfg.vinyl, sample_rate)),
+            FxType::DeEsser => FxProcessor::DeEsser(DeEsserFx::new(&cfg.de_esser, sample_rate)),
+            FxType::CombFilter => FxProcessor::CombFilter(CombFilterFx::new(&cfg.comb, sample_rate)),
+            FxType::Waveshaper => FxProcessor::Waveshaper(WaveshaperFx::new(&cfg.waveshaper)),
+            FxType::TiltEq => FxProcessor::TiltEq(TiltEqFx::new(&cfg.tilt_eq, sample_rate)),
         }
     }
 
@@ -301,6 +360,68 @@ impl FxProcessor {
     pub fn update_widener(&mut self, params: WidenerParams) {
         if let FxProcessor::Widener(fx) = self {
             fx.update_params(&params);
+        }
+    }
+
+    pub fn update_gate(&mut self, params: NoiseGateParams, sample_rate: f32) {
+        if let FxProcessor::NoiseGate(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_transient(&mut self, params: TransientShaperParams, sample_rate: f32) {
+        if let FxProcessor::TransientShaper(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_gross_beat(&mut self, params: GrossBeatParams, sample_rate: f32) {
+        if let FxProcessor::GrossBeat(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_phaser(&mut self, params: PhaserParams, sample_rate: f32) {
+        if let FxProcessor::Phaser(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_flanger(&mut self, params: FlangerParams, sample_rate: f32) {
+        if let FxProcessor::Flanger(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_auto_pan(&mut self, params: AutoPanParams, sample_rate: f32) {
+        if let FxProcessor::AutoPan(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_ring_mod(&mut self, params: RingModParams, sample_rate: f32) {
+        if let FxProcessor::RingMod(fx) = self {
+            fx.update_params(&params, sample_rate);
+        }
+    }
+
+    pub fn update_from_config(&mut self, cfg: &FxSlotConfig, sample_rate: f32) {
+        match self {
+            FxProcessor::SoftClipper(fx) => fx.update(&cfg.soft_clip),
+            FxProcessor::HardDistortion(fx) => fx.update(&cfg.hard_dist, sample_rate),
+            FxProcessor::SubHarmonic(fx) => fx.update(&cfg.sub_harm, sample_rate),
+            FxProcessor::Exciter(fx) => fx.update(&cfg.exciter, sample_rate),
+            FxProcessor::AutoFilter(fx) => fx.update(&cfg.auto_filter, sample_rate),
+            FxProcessor::FormantFilter(fx) => fx.update(&cfg.formant, sample_rate),
+            FxProcessor::StereoPan(fx) => fx.update(&cfg.stereo_pan, sample_rate),
+            FxProcessor::HaasDelay(fx) => fx.update(&cfg.haas, sample_rate),
+            FxProcessor::FreqShifter(fx) => fx.update(&cfg.freq_shift, sample_rate),
+            FxProcessor::LoFiVinyl(fx) => fx.update(&cfg.vinyl, sample_rate),
+            FxProcessor::DeEsser(fx) => fx.update(&cfg.de_esser, sample_rate),
+            FxProcessor::CombFilter(fx) => fx.update(&cfg.comb, sample_rate),
+            FxProcessor::Waveshaper(fx) => fx.update(&cfg.waveshaper),
+            FxProcessor::TiltEq(fx) => fx.update(&cfg.tilt_eq, sample_rate),
+            _ => {}
         }
     }
 
@@ -393,6 +514,39 @@ impl FxProcessor {
             FxProcessor::Bitcrusher(fx) => fx.process_block(left, right),
             FxProcessor::Chorus(fx) => fx.process_block(left, right),
             FxProcessor::Widener(fx) => fx.process_block(left, right),
+            FxProcessor::NoiseGate(fx) => {
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    let (nl, nr) = fx.process_sample(*l, *r);
+                    *l = nl;
+                    *r = nr;
+                }
+            }
+            FxProcessor::TransientShaper(fx) => {
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    let (nl, nr) = fx.process_sample(*l, *r);
+                    *l = nl;
+                    *r = nr;
+                }
+            }
+            FxProcessor::GrossBeat(fx) => fx.process_block(left, right, bpm),
+            FxProcessor::Phaser(fx) => fx.process_block(left, right),
+            FxProcessor::Flanger(fx) => fx.process_block(left, right),
+            FxProcessor::AutoPan(fx) => fx.process_block(left, right),
+            FxProcessor::RingMod(fx) => fx.process_block(left, right),
+            FxProcessor::SoftClipper(fx) => fx.process_block(left, right),
+            FxProcessor::HardDistortion(fx) => fx.process_block(left, right),
+            FxProcessor::SubHarmonic(fx) => fx.process_block(left, right),
+            FxProcessor::Exciter(fx) => fx.process_block(left, right),
+            FxProcessor::AutoFilter(fx) => fx.process_block(left, right),
+            FxProcessor::FormantFilter(fx) => fx.process_block(left, right),
+            FxProcessor::StereoPan(fx) => fx.process_block(left, right),
+            FxProcessor::HaasDelay(fx) => fx.process_block(left, right),
+            FxProcessor::FreqShifter(fx) => fx.process_block(left, right),
+            FxProcessor::LoFiVinyl(fx) => fx.process_block(left, right),
+            FxProcessor::DeEsser(fx) => fx.process_block(left, right),
+            FxProcessor::CombFilter(fx) => fx.process_block(left, right),
+            FxProcessor::Waveshaper(fx) => fx.process_block(left, right),
+            FxProcessor::TiltEq(fx) => fx.process_block(left, right),
         }
     }
 }

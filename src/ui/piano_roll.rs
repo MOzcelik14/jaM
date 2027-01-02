@@ -73,9 +73,14 @@ enum NoteDragMode {
     Move {
         note_idx: usize,
         grab_tick_offset: i64,
+        last_tick: u32,
+        last_pitch: u8,
     },
     Resize {
         note_idx: usize,
+    },
+    Marquee {
+        start: Pos2,
     },
 }
 
@@ -192,6 +197,7 @@ pub struct PianoRollState {
     pub slide_mode: bool,
     drag_mode: Option<NoteDragMode>,
     dragging_velocity_idx: Option<usize>,
+    pub selected_notes: Vec<usize>,
     scroll_x: f32,
 }
 
@@ -210,6 +216,7 @@ impl PianoRollState {
             slide_mode: false,
             drag_mode: None,
             dragging_velocity_idx: None,
+            selected_notes: Vec::new(),
             scroll_x: 0.0,
         }
     }
@@ -230,15 +237,62 @@ impl PianoRollState {
         let pat_idx = project.active_pattern;
         let mut dirty_pattern = false;
 
-        // Keyboard shortcuts for quick transpose / octave shift (when no text box has focus)
+        // Clamp stale selection indices if pattern/channel changed
+        let note_count = project.patterns[pat_idx].piano_roll[ch_idx].len();
+        self.selected_notes.retain(|&idx| idx < note_count);
+
+        // Keyboard shortcuts for selection, duplicate, delete, and transpose (when no text box has focus)
         if !ui.ctx().wants_keyboard_input() {
-            let (ctrl, up, down) = ui.input(|i| {
+            let (ctrl, up, down, del, esc, dup_d) = ui.input(|i| {
                 (
                     i.modifiers.ctrl || i.modifiers.command,
                     i.key_pressed(egui::Key::ArrowUp),
                     i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+                    i.key_pressed(egui::Key::Escape),
+                    (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::D),
                 )
             });
+            if esc {
+                self.selected_notes.clear();
+            }
+            if del && !self.selected_notes.is_empty() {
+                let mut to_rm = self.selected_notes.clone();
+                to_rm.sort_unstable();
+                to_rm.dedup();
+                let notes = &mut project.patterns[pat_idx].piano_roll[ch_idx];
+                for idx in to_rm.into_iter().rev() {
+                    if idx < notes.len() {
+                        notes.remove(idx);
+                    }
+                }
+                self.selected_notes.clear();
+                dirty_pattern = true;
+            } else if dup_d && !self.selected_notes.is_empty() {
+                let notes = &mut project.patterns[pat_idx].piano_roll[ch_idx];
+                let mut min_t = u32::MAX;
+                let mut max_t = 0_u32;
+                for &idx in &self.selected_notes {
+                    if let Some(n) = notes.get(idx) {
+                        min_t = min_t.min(n.start_tick);
+                        max_t = max_t.max(n.start_tick.saturating_add(n.duration_ticks));
+                    }
+                }
+                let span = max_t.saturating_sub(min_t).max(TICKS_PER_STEP * 4);
+                let mut new_sel = Vec::with_capacity(self.selected_notes.len());
+                for &idx in &self.selected_notes {
+                    if let Some(n) = notes.get(idx).copied() {
+                        let new_idx = notes.len();
+                        notes.push(Note {
+                            start_tick: n.start_tick.saturating_add(span),
+                            ..n
+                        });
+                        new_sel.push(new_idx);
+                    }
+                }
+                self.selected_notes = new_sel;
+                dirty_pattern = true;
+            }
             let shift_semi: i32 = if up {
                 if ctrl { 12 } else { 1 }
             } else if down {
@@ -248,8 +302,16 @@ impl PianoRollState {
             };
             if shift_semi != 0 {
                 let notes = &mut project.patterns[pat_idx].piano_roll[ch_idx];
-                for n in notes.iter_mut() {
-                    n.midi_note = (n.midi_note as i32 + shift_semi).clamp(24, 108) as u8;
+                if self.selected_notes.is_empty() {
+                    for n in notes.iter_mut() {
+                        n.midi_note = (n.midi_note as i32 + shift_semi).clamp(24, 108) as u8;
+                    }
+                } else {
+                    for &idx in &self.selected_notes {
+                        if let Some(n) = notes.get_mut(idx) {
+                            n.midi_note = (n.midi_note as i32 + shift_semi).clamp(24, 108) as u8;
+                        }
+                    }
                 }
                 dirty_pattern = true;
             }
@@ -442,6 +504,73 @@ impl PianoRollState {
                         strum_chords(notes, 8);
                         dirty_pattern = true;
                     }
+                    // Chord Progression Generator (CPT-style)
+                    ui.menu_button(
+                        RichText::new(lang.pick("Akor Üret", "Chords"))
+                            .size(10.5)
+                            .color(ACCENT_ORANGE),
+                        |ui| {
+                            let presets: [(&str, &str, [[u8; 4]; 4]); 6] = [
+                                (
+                                    "Pop / Synthwave (i–VI–III–VII)",
+                                    "Pop / Synthwave (i–VI–III–VII)",
+                                    [[0, 3, 7, 10], [8, 12, 15, 19], [3, 7, 10, 14], [10, 14, 17, 22]],
+                                ),
+                                (
+                                    "Lo-Fi Chill (ii7–V7–Imaj7–vi7)",
+                                    "Lo-Fi Chill (ii7–V7–Imaj7–vi7)",
+                                    [[2, 5, 9, 12], [7, 11, 14, 17], [0, 4, 7, 11], [9, 12, 16, 19]],
+                                ),
+                                (
+                                    "Dark Trap (i–VI–i–V)",
+                                    "Dark Trap (i–VI–i–V)",
+                                    [[0, 3, 7, 12], [8, 12, 15, 19], [0, 3, 7, 10], [7, 10, 14, 19]],
+                                ),
+                                (
+                                    "Deep House (i7–iv7–v7–i7)",
+                                    "Deep House (i7–iv7–v7–i7)",
+                                    [[0, 3, 7, 10], [5, 8, 12, 15], [7, 10, 14, 17], [0, 3, 7, 10]],
+                                ),
+                                (
+                                    "Epic Emotional (vi–IV–I–V)",
+                                    "Epic Emotional (vi–IV–I–V)",
+                                    [[9, 12, 16, 21], [5, 9, 12, 17], [0, 4, 7, 12], [7, 11, 14, 19]],
+                                ),
+                                (
+                                    "Neo-Soul / R&B (Imaj9–vi9–ii9–V13)",
+                                    "Neo-Soul / R&B (Imaj9–vi9–ii9–V13)",
+                                    [[0, 4, 7, 11], [9, 12, 16, 19], [2, 5, 9, 12], [7, 11, 14, 17]],
+                                ),
+                            ];
+                            let root_base = 48u8 + (self.scale_root % 12); // C3..B3
+                            for (tr_lbl, en_lbl, prog) in presets {
+                                if ui.button(lang.pick(tr_lbl, en_lbl)).clicked() {
+                                    let pat = &mut project.patterns[pat_idx];
+                                    let target_steps = 64usize; // 4 bars
+                                    if pat.step_count < target_steps {
+                                        pat.step_count = target_steps;
+                                    }
+                                    let notes = &mut pat.piano_roll[*selected_channel];
+                                    notes.clear();
+                                    for (bar_i, chord) in prog.iter().enumerate() {
+                                        let start = (bar_i as u32) * TICKS_PER_BAR;
+                                        for &iv in chord {
+                                            let m = root_base.saturating_add(iv).min(MAX_MIDI);
+                                            notes.push(Note {
+                                                midi_note: m,
+                                                start_tick: start,
+                                                duration_ticks: TICKS_PER_BAR - 12,
+                                                velocity: 0.78,
+                                                slide: false,
+                                            });
+                                        }
+                                    }
+                                    dirty_pattern = true;
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
                     // Arpeggiator menu (Up / Down / Up-Down)
                     ui.menu_button(
                         RichText::new("Arp").size(10.5).color(ACCENT_TEAL),
@@ -878,10 +1007,11 @@ impl PianoRollState {
                         let mut hover_resize = false;
                         let pointer_pos = ui.input(|i| i.pointer.hover_pos());
 
-                        for note in notes.iter() {
+                        for (note_idx, note) in notes.iter().enumerate() {
                             if note.midi_note < MIN_MIDI || note.midi_note > MAX_MIDI {
                                 continue;
                             }
+                            let is_sel = self.selected_notes.contains(&note_idx);
                             let rect = note_rect(note, grid_rect, px_per_tick, self.row_height);
                             let vel_alpha = (110.0 + note.velocity.clamp(0.05, 1.0) * 145.0) as u8;
                             let fill = Color32::from_rgba_unmultiplied(
@@ -894,7 +1024,11 @@ impl PianoRollState {
                             p.rect_stroke(
                                 rect,
                                 CornerRadius::same(2),
-                                Stroke::new(1.0_f32, BG_DEEP),
+                                if is_sel {
+                                    Stroke::new(1.8_f32, Color32::WHITE)
+                                } else {
+                                    Stroke::new(1.0_f32, BG_DEEP)
+                                },
                                 StrokeKind::Inside,
                             );
                             if rect.width() >= 26.0 && self.row_height >= 13.0 {
@@ -959,13 +1093,22 @@ impl PianoRollState {
                             if secondary_click && grid_rect.contains(pos) {
                                 if let Some(idx) = find_note_at(notes, pos, grid_rect, px_per_tick, self.row_height) {
                                     notes.remove(idx);
+                                    self.selected_notes.clear();
                                     dirty_pattern = true;
                                 }
                             }
 
-                            // Left press on grid: resize edge, drag body, or create new note
+                            let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+
+                            // Left press on grid: marquee select (Ctrl), resize edge, drag body, or create new note
                             if primary_pressed && grid_rect.contains(pos) {
-                                if let Some(idx) = find_note_at(notes, pos, grid_rect, px_per_tick, self.row_height) {
+                                if ctrl_held {
+                                    self.drag_mode = Some(NoteDragMode::Marquee { start: pos });
+                                    self.selected_notes.clear();
+                                } else if let Some(idx) = find_note_at(notes, pos, grid_rect, px_per_tick, self.row_height) {
+                                    if !self.selected_notes.contains(&idx) {
+                                        self.selected_notes = vec![idx];
+                                    }
                                     let nr = note_rect(&notes[idx], grid_rect, px_per_tick, self.row_height);
                                     if (nr.right() - pos.x) <= 8.0 {
                                         self.drag_mode = Some(NoteDragMode::Resize { note_idx: idx });
@@ -974,10 +1117,13 @@ impl PianoRollState {
                                         self.drag_mode = Some(NoteDragMode::Move {
                                             note_idx: idx,
                                             grab_tick_offset: cursor_tick - notes[idx].start_tick as i64,
+                                            last_tick: notes[idx].start_tick,
+                                            last_pitch: notes[idx].midi_note,
                                         });
                                         preview_note = Some(notes[idx].midi_note);
                                     }
                                 } else {
+                                    self.selected_notes.clear();
                                     // Place new note snapped to grid
                                     let raw_tick = ((pos.x - grid_rect.left()) / px_per_tick).max(0.0) as u32;
                                     let start_tick = snap_tick(raw_tick, self.snap).min(total_ticks.saturating_sub(6));
@@ -1011,6 +1157,27 @@ impl PianoRollState {
                             if primary_down {
                                 if let Some(mode) = self.drag_mode {
                                     match mode {
+                                        NoteDragMode::Marquee { start } => {
+                                            let mrect = Rect::from_two_pos(start, pos);
+                                            p.rect_filled(
+                                                mrect,
+                                                CornerRadius::same(2),
+                                                Color32::from_rgba_unmultiplied(45, 212, 191, 42),
+                                            );
+                                            p.rect_stroke(
+                                                mrect,
+                                                CornerRadius::same(2),
+                                                Stroke::new(1.2_f32, ACCENT_TEAL),
+                                                StrokeKind::Inside,
+                                            );
+                                            self.selected_notes.clear();
+                                            for (idx, n) in notes.iter().enumerate() {
+                                                let nr = note_rect(n, grid_rect, px_per_tick, self.row_height);
+                                                if nr.intersects(mrect) {
+                                                    self.selected_notes.push(idx);
+                                                }
+                                            }
+                                        }
                                         NoteDragMode::Resize { note_idx } => {
                                             if let Some(n) = notes.get_mut(note_idx) {
                                                 let end_raw = ((pos.x - grid_rect.left()) / px_per_tick).max(0.0) as u32;
@@ -1033,24 +1200,41 @@ impl PianoRollState {
                                         NoteDragMode::Move {
                                             note_idx,
                                             grab_tick_offset,
+                                            last_tick,
+                                            last_pitch,
                                         } => {
-                                            if let Some(n) = notes.get_mut(note_idx) {
-                                                let cursor_tick = ((pos.x - grid_rect.left()) / px_per_tick).max(0.0) as i64;
-                                                let raw_start = (cursor_tick - grab_tick_offset).max(0) as u32;
-                                                let new_start = snap_tick_round(raw_start, self.snap)
-                                                    .min(total_ticks.saturating_sub(6));
-                                                let row = ((pos.y - grid_rect.top()) / self.row_height)
-                                                    .clamp(0.0, (KEY_COUNT - 1) as f32)
-                                                    as u8;
-                                                let new_pitch = MAX_MIDI - row;
-                                                if new_start != n.start_tick || new_pitch != n.midi_note {
-                                                    if new_pitch != n.midi_note {
-                                                        preview_note = Some(new_pitch);
+                                            let cursor_tick = ((pos.x - grid_rect.left()) / px_per_tick).max(0.0) as i64;
+                                            let raw_start = (cursor_tick - grab_tick_offset).max(0) as u32;
+                                            let new_start = snap_tick_round(raw_start, self.snap)
+                                                .min(total_ticks.saturating_sub(6));
+                                            let row = ((pos.y - grid_rect.top()) / self.row_height)
+                                                .clamp(0.0, (KEY_COUNT - 1) as f32)
+                                                as u8;
+                                            let new_pitch = MAX_MIDI - row;
+                                            let dt = new_start as i64 - last_tick as i64;
+                                            let dp = new_pitch as i32 - last_pitch as i32;
+                                            if dt != 0 || dp != 0 {
+                                                if dp != 0 {
+                                                    preview_note = Some(new_pitch);
+                                                }
+                                                if self.selected_notes.len() > 1 && self.selected_notes.contains(&note_idx) {
+                                                    for &sidx in &self.selected_notes {
+                                                        if let Some(sn) = notes.get_mut(sidx) {
+                                                            sn.start_tick = (sn.start_tick as i64 + dt).max(0) as u32;
+                                                            sn.midi_note = (sn.midi_note as i32 + dp).clamp(MIN_MIDI as i32, MAX_MIDI as i32) as u8;
+                                                        }
                                                     }
+                                                } else if let Some(n) = notes.get_mut(note_idx) {
                                                     n.start_tick = new_start;
                                                     n.midi_note = new_pitch;
-                                                    dirty_pattern = true;
                                                 }
+                                                self.drag_mode = Some(NoteDragMode::Move {
+                                                    note_idx,
+                                                    grab_tick_offset,
+                                                    last_tick: new_start,
+                                                    last_pitch: new_pitch,
+                                                });
+                                                dirty_pattern = true;
                                             }
                                         }
                                     }

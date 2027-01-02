@@ -165,7 +165,7 @@ pub fn show_mixer(
     ui.add_space(6.0);
 
     let fx_inspector_w = 304.0;
-    let total_h = (ui.available_height() - 6.0).max(240.0);
+    let total_h = (ui.available_height() - 4.0).max(160.0);
 
     ui.horizontal(|ui| {
         // Pinned Master strip on the left (explicit top_down layout!)
@@ -298,7 +298,7 @@ fn show_track_strip(
         .inner_margin(Margin::symmetric(6, 7))
         .show(ui, |ui| {
             ui.set_width(66.0);
-            ui.set_min_height((height - 14.0).max(220.0));
+            ui.set_min_height((height - 14.0).max(140.0));
             ui.vertical_centered(|ui| {
                 let track = &mut project.mixer.tracks[track_idx];
                 let short_name = if is_master {
@@ -327,21 +327,26 @@ fn show_track_strip(
                     *selected_track = track_idx;
                 }
 
-                // Active FX indicator LED dots (4 slots)
-                ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    for s in 0..FX_SLOTS_PER_TRACK {
-                        let slot = &track.fx_slots[s];
-                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                        if slot.fx_type != FxType::None && slot.enabled {
-                            paint_led_dot(ui.painter(), dr.center(), 2.8, true, ACCENT_TEAL);
-                        } else if slot.fx_type != FxType::None {
-                            paint_led_dot(ui.painter(), dr.center(), 2.8, false, TEXT_MUTED);
-                        } else {
-                            paint_led_dot(ui.painter(), dr.center(), 2.6, false, BG_DEEP);
+                // Active FX indicator LED dots (8 slots arranged in a compact 2x4 grid)
+                for row in 0..2 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let start = row * 4;
+                        let end = (start + 4).min(FX_SLOTS_PER_TRACK);
+                        for s in start..end {
+                            let slot = &track.fx_slots[s];
+                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            if slot.fx_type != FxType::None && slot.enabled {
+                                paint_led_dot(ui.painter(), dr.center(), 2.5, true, ACCENT_TEAL);
+                            } else if slot.fx_type != FxType::None {
+                                paint_led_dot(ui.painter(), dr.center(), 2.5, false, TEXT_MUTED);
+                            } else {
+                                paint_led_dot(ui.painter(), dr.center(), 2.3, false, BG_DEEP);
+                            }
                         }
-                    }
-                });
+                    });
+                }
 
                 let peak_db = linear_to_db(ml.max(mr));
                 ui.label(
@@ -360,7 +365,7 @@ fn show_track_strip(
                 );
 
                 // Segmented Vertical LED Meter + Vertical Fader side by side
-                let fader_h = (height - 178.0).clamp(90.0, 260.0);
+                let fader_h = (height - 178.0).clamp(54.0, 260.0);
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     draw_vertical_peak_meter(ui, ml, mr, Vec2::new(18.0, fader_h));
@@ -1299,6 +1304,225 @@ fn show_fx_rack_inspector(
                                                 params: slot.widener,
                                             });
                                         }
+                                    }
+                                    FxType::NoiseGate => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.gate.threshold_db, -60.0..=0.0).text(lang.pick("Eşik dB", "Thresh dB"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.gate.attack_ms, 0.5..=50.0).text(lang.pick("Atak ms", "Attack ms"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.gate.hold_ms, 0.0..=300.0).text(lang.pick("Tutma ms", "Hold ms"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.gate.release_ms, 10.0..=800.0).text(lang.pick("Bırakma ms", "Release ms"))).changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxGate {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.gate,
+                                            });
+                                        }
+                                    }
+                                    FxType::TransientShaper => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.transient.attack, -1.0..=1.0).text(lang.pick("Atak", "Attack"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.transient.sustain, -1.0..=1.0).text(lang.pick("Sustain", "Sustain"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.transient.output_gain, 0.2..=2.0).text(lang.pick("Çıkış", "Output"))).changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxTransient {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.transient,
+                                            });
+                                        }
+                                    }
+                                    FxType::GrossBeat => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ui.horizontal(|ui| {
+                                            for (m, lbl) in [
+                                                (0u8, lang.pick("Half-Time", "Half-Time")),
+                                                (1u8, lang.pick("Trance Gate", "Trance Gate")),
+                                                (2u8, lang.pick("Stutter", "Stutter")),
+                                            ] {
+                                                if ui
+                                                    .selectable_label(slot.gross_beat.mode == m, lbl)
+                                                    .clicked()
+                                                {
+                                                    slot.gross_beat.mode = m;
+                                                    ch = true;
+                                                }
+                                            }
+                                        });
+                                        ch |= ui
+                                            .add(
+                                                egui::Slider::new(&mut slot.gross_beat.mix, 0.0..=1.0)
+                                                    .text(lang.pick("Islak", "Mix")),
+                                            )
+                                            .changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxGrossBeat {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.gross_beat,
+                                            });
+                                        }
+                                    }
+                                    FxType::Phaser => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.phaser.rate_hz, 0.05..=8.0).text(lang.pick("Hız Hz", "Rate Hz"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.phaser.depth, 0.0..=1.0).text(lang.pick("Derinlik", "Depth"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.phaser.feedback, 0.0..=0.9).text(lang.pick("Geri B.", "Feedback"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.phaser.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxPhaser {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.phaser,
+                                            });
+                                        }
+                                    }
+                                    FxType::Flanger => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.flanger.rate_hz, 0.05..=6.0).text(lang.pick("Hız Hz", "Rate Hz"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.flanger.depth, 0.0..=1.0).text(lang.pick("Derinlik", "Depth"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.flanger.feedback, 0.0..=0.88).text(lang.pick("Geri B.", "Feedback"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.flanger.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxFlanger {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.flanger,
+                                            });
+                                        }
+                                    }
+                                    FxType::AutoPan => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ch |= ui.checkbox(&mut slot.auto_pan.pan_mode, lang.pick("Pan Modu (kapalı=Tremolo)", "Pan Mode (off=Tremolo)")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.auto_pan.rate_hz, 0.1..=16.0).text(lang.pick("Hız Hz", "Rate Hz"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.auto_pan.depth, 0.0..=1.0).text(lang.pick("Derinlik", "Depth"))).changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxAutoPan {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.auto_pan,
+                                            });
+                                        }
+                                    }
+                                    FxType::RingMod => {
+                                        ui.add_space(4.0);
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.ring_mod.freq_hz, 20.0..=4000.0).logarithmic(true).text(lang.pick("Frekans Hz", "Freq Hz"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.ring_mod.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch {
+                                            audio.send(AudioCommand::UpdateFxRingMod {
+                                                track_idx,
+                                                slot_idx,
+                                                params: slot.ring_mod,
+                                            });
+                                        }
+                                    }
+                                    FxType::SoftClipper => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.soft_clip.drive, 1.0..=8.0).text("Drive")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.soft_clip.ceiling, 0.2..=1.0).text(lang.pick("Tavan", "Ceiling"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.soft_clip.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::HardDistortion => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.hard_dist.drive, 1.0..=16.0).text("Drive")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.hard_dist.tone_hz, 400.0..=12000.0).logarithmic(true).text("Tone Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.hard_dist.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::SubHarmonic => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.sub_harm.amount, 0.0..=1.5).text(lang.pick("Miktar", "Amount"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.sub_harm.cutoff_hz, 40.0..=260.0).text("Cutoff Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.sub_harm.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::Exciter => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.exciter.freq_hz, 1500.0..=12000.0).logarithmic(true).text("Freq Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.exciter.amount, 0.0..=2.0).text(lang.pick("Miktar", "Amount"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.exciter.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::AutoFilter => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.auto_filter.sensitivity, 0.0..=2.0).text(lang.pick("Hassasiyet", "Sens"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.auto_filter.freq_hz, 80.0..=3000.0).logarithmic(true).text("Base Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.auto_filter.res, 0.6..=6.0).text("Res")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.auto_filter.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::FormantFilter => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.formant.vowel, 0.0..=4.0).text(lang.pick("Ünlü (A-E-I-O-U)", "Vowel (A-U)"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.formant.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::StereoPan => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.stereo_pan.pan, -1.0..=1.0).text("Pan")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.stereo_pan.mono_bass_hz, 20.0..=320.0).text("Mono Bass Hz")).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::HaasDelay => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.haas.delay_ms, 0.5..=40.0).text("Delay ms")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.haas.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::FreqShifter => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.freq_shift.shift_hz, -500.0..=500.0).text("Shift Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.freq_shift.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::LoFiVinyl => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.vinyl.wobble, 0.0..=1.0).text("Wobble")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.vinyl.crackle, 0.0..=1.0).text(lang.pick("Çıtırtı", "Crackle"))).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.vinyl.tone_hz, 800.0..=12000.0).logarithmic(true).text("Tone Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.vinyl.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::DeEsser => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.de_esser.freq_hz, 2500.0..=10000.0).text("Freq Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.de_esser.threshold_db, -40.0..=0.0).text("Thresh dB")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.de_esser.ratio, 1.0..=10.0).text("Ratio")).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::CombFilter => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.comb.freq_hz, 40.0..=2000.0).logarithmic(true).text("Freq Hz")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.comb.feedback, -0.92..=0.92).text("Feedback")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.comb.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::Waveshaper => {
+                                        let mut ch = false;
+                                        ui.horizontal(|ui| {
+                                            for (m, lbl) in [(0u8, "Tanh"), (1u8, "Fold"), (2u8, "Cubic")] {
+                                                if ui.selectable_label(slot.waveshaper.mode == m, lbl).clicked() {
+                                                    slot.waveshaper.mode = m; ch = true;
+                                                }
+                                            }
+                                        });
+                                        ch |= ui.add(egui::Slider::new(&mut slot.waveshaper.drive, 1.0..=10.0).text("Drive")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.waveshaper.mix, 0.0..=1.0).text(lang.pick("Islak", "Mix"))).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
+                                    }
+                                    FxType::TiltEq => {
+                                        let mut ch = false;
+                                        ch |= ui.add(egui::Slider::new(&mut slot.tilt_eq.tilt_db, -12.0..=12.0).text("Tilt dB")).changed();
+                                        ch |= ui.add(egui::Slider::new(&mut slot.tilt_eq.pivot_hz, 200.0..=4000.0).logarithmic(true).text("Pivot Hz")).changed();
+                                        if ch { audio.send(AudioCommand::UpdateFxConfig { track_idx, slot_idx, config: Box::new(*slot) }); }
                                     }
                                 }
                                 });

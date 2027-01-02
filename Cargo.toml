@@ -1,6 +1,6 @@
 [package]
 name = "jam"
-version = "2027.1.0"
+version = "2027.1.1"
 edition = "2021"
 authors = ["MOzcelik14"]
 license = "GPL-3.0-only"

@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod command;
 pub mod engine;
 pub mod export;
+pub mod extra_instruments;
 pub mod input_rec;
 pub mod midi_in;
 pub mod sampler;
@@ -54,7 +55,32 @@ impl AudioEngine {
         engine
     }
 
+    pub fn list_output_devices() -> Vec<String> {
+        let host = cpal::default_host();
+        let Ok(devs) = host.output_devices() else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for d in devs {
+            if let Ok(name) = d.name() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
     pub fn reconnect(&mut self, project: &ProjectState) {
+        self.reconnect_with_prefs(project, None, None);
+    }
+
+    pub fn reconnect_with_prefs(
+        &mut self,
+        project: &ProjectState,
+        preferred_device: Option<&str>,
+        preferred_buffer_size: Option<u32>,
+    ) {
         // Drop previous stream cleanly before creating a fresh one.
         self.stream = None;
         self.drain_gc();
@@ -64,7 +90,7 @@ impl AudioEngine {
         self.gc_rx = gc_rx;
         self.telemetry.audio_error.store(false, Ordering::Relaxed);
         self.telemetry.audio_running.store(false, Ordering::Relaxed);
-        self.open_stream(cmd_rx, gc_tx, project);
+        self.open_stream_with_prefs(cmd_rx, gc_tx, project, preferred_device, preferred_buffer_size);
     }
 
     fn open_stream(
@@ -73,8 +99,24 @@ impl AudioEngine {
         gc_tx: HeapProd<RetiredAudioData>,
         project: &ProjectState,
     ) {
+        self.open_stream_with_prefs(cmd_rx, gc_tx, project, None, None);
+    }
+
+    fn open_stream_with_prefs(
+        &mut self,
+        cmd_rx: HeapCons<AudioCommand>,
+        gc_tx: HeapProd<RetiredAudioData>,
+        project: &ProjectState,
+        preferred_device: Option<&str>,
+        preferred_buffer_size: Option<u32>,
+    ) {
         let host = cpal::default_host();
-        let Some(device) = host.default_output_device() else {
+        let picked = preferred_device.and_then(|target| {
+            host.output_devices()
+                .ok()?
+                .find(|d| d.name().ok().as_deref() == Some(target))
+        });
+        let Some(device) = picked.or_else(|| host.default_output_device()) else {
             self.telemetry.audio_running.store(false, Ordering::Relaxed);
             self.telemetry.audio_error.store(true, Ordering::Relaxed);
             self.status_message = "No audio output device found".to_string();
@@ -96,7 +138,10 @@ impl AudioEngine {
         };
 
         let sample_format = supported.sample_format();
-        let config: StreamConfig = supported.into();
+        let mut config: StreamConfig = supported.into();
+        if let Some(buf_frames) = preferred_buffer_size.filter(|&b| b >= 64 && b <= 4096) {
+            config.buffer_size = cpal::BufferSize::Fixed(buf_frames);
+        }
         let sample_rate = config.sample_rate.0.max(8000) as f32;
         let channels = (config.channels as usize).max(1);
 

@@ -21,6 +21,7 @@ pub struct TransportAction {
     pub open_welcome: bool,
     pub open_about: bool,
     pub open_shortcuts_modal: bool,
+    pub open_prefs_modal: bool,
     pub reconnect_audio: bool,
     pub new_project: bool,
     pub open_project: bool,
@@ -80,6 +81,7 @@ pub fn show_transport(
         open_welcome: false,
         open_about: false,
         open_shortcuts_modal: false,
+        open_prefs_modal: false,
         reconnect_audio: false,
         new_project: false,
         open_project: false,
@@ -566,6 +568,13 @@ pub fn show_transport(
                     }
                     ui.separator();
                     if ui
+                        .button(l.pick("Ses & MIDI Ayarları...", "Audio & MIDI Settings..."))
+                        .clicked()
+                    {
+                        action.open_prefs_modal = true;
+                        ui.close_menu();
+                    }
+                    if ui
                         .button(l.pick("Sesi Yeniden Bağla", "Reconnect Audio Engine"))
                         .clicked()
                     {
@@ -931,6 +940,53 @@ pub fn show_transport(
                     );
                     if bpm_resp.changed() {
                         audio.send(AudioCommand::SetBpm(project.bpm));
+                    }
+
+                    let tap_id = egui::Id::new("jam_tap_tempo_times");
+                    let tap_resp = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("TAP")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .fill(BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(4))
+                            .min_size(Vec2::new(32.0, 20.0)),
+                        )
+                        .on_hover_text(lang.pick(
+                            "Ritime tıklayarak BPM ayarla",
+                            "Click repeatedly in time to set BPM",
+                        ));
+                    if tap_resp.clicked() {
+                        let now = std::time::Instant::now();
+                        let mut taps: Vec<std::time::Instant> = ui
+                            .ctx()
+                            .data_mut(|d| d.get_temp(tap_id).unwrap_or_default());
+                        if let Some(last) = taps.last() {
+                            if now.duration_since(*last).as_secs_f32() > 2.5 {
+                                taps.clear();
+                            }
+                        }
+                        taps.push(now);
+                        if taps.len() > 8 {
+                            let excess = taps.len() - 8;
+                            taps.drain(0..excess);
+                        }
+                        if taps.len() >= 2 {
+                            let span = now.duration_since(taps[0]).as_secs_f32();
+                            let intervals = (taps.len() - 1) as f32;
+                            if span > 0.1 {
+                                let new_bpm = (60.0 * intervals / span)
+                                    .round()
+                                    .clamp(MIN_BPM, MAX_BPM);
+                                project.bpm = new_bpm;
+                                audio.send(AudioCommand::SetBpm(project.bpm));
+                            }
+                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(tap_id, taps));
                     }
 
                     ui.add_space(6.0);

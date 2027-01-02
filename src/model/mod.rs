@@ -9,9 +9,13 @@ pub mod project;
 
 pub use channel::{Channel, InstrumentKind, KickParams, SynthWaveform};
 pub use mixer::{
-    BiquadFilterParams, BitcrusherParams, ChorusParams, CompressorParams, DelaySync, Eq3BandParams,
-    FilterMode, FxSlotConfig, FxType, MixerState, ReverbParams, SaturationParams,
-    StereoDelayParams, WidenerParams,
+    AutoFilterParams, AutoPanParams, BiquadFilterParams, BitcrusherParams, ChorusParams,
+    CombFilterParams, CompressorParams, DeEsserParams, DelaySync, Eq3BandParams, ExciterParams,
+    FilterMode, FlangerParams, FormantFilterParams, FreqShifterParams, FxSlotConfig, FxType,
+    GrossBeatParams, HaasDelayParams, HardDistortionParams, LoFiVinylParams, MixerState,
+    NoiseGateParams, PhaserParams, ReverbParams, RingModParams, SaturationParams,
+    SoftClipperParams, StereoDelayParams, StereoPanParams, SubHarmonicParams, TiltEqParams,
+    TransientShaperParams, WaveshaperParams, WidenerParams,
 };
 pub use pattern::{Note, Pattern};
 pub use playlist::{
@@ -25,15 +29,15 @@ pub const PPQ: u32 = 96;
 pub const TICKS_PER_STEP: u32 = PPQ / 4; // 24
 pub const TICKS_PER_BAR: u32 = PPQ * 4; // 384
 
-pub const MAX_CHANNELS: usize = 32;
+pub const MAX_CHANNELS: usize = 64;
 pub const MAX_PATTERNS: usize = 64;
 /// Number of insert mixer tracks (index 0 is Master, 1..=MAX_MIXER_TRACKS are Inserts).
-pub const MAX_MIXER_TRACKS: usize = 16;
+pub const MAX_MIXER_TRACKS: usize = 32;
 pub const TOTAL_MIXER_TRACKS: usize = MAX_MIXER_TRACKS + 1;
-pub const FX_SLOTS_PER_TRACK: usize = 4;
-pub const MAX_PLAYLIST_TRACKS: usize = 16;
+pub const FX_SLOTS_PER_TRACK: usize = 8;
+pub const MAX_PLAYLIST_TRACKS: usize = 32;
 pub const MAX_SAMPLES: usize = 256;
-pub const MAX_VOICES: usize = 64;
+pub const MAX_VOICES: usize = 128;
 pub const MAX_BLOCK_SIZE: usize = 4096;
 
 pub const DEFAULT_BPM: f32 = 128.0;
