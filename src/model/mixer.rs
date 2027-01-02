@@ -34,10 +34,14 @@ pub enum FxType {
     CombFilter,
     Waveshaper,
     TiltEq,
+    MultibandComp,
+    PitchShifter,
+    AmpSim,
+    Vocoder,
 }
 
 impl FxType {
-    pub const ALL: [FxType; 31] = [
+    pub const ALL: [FxType; 35] = [
         FxType::None,
         FxType::Eq3Band,
         FxType::BiquadFilter,
@@ -69,6 +73,10 @@ impl FxType {
         FxType::CombFilter,
         FxType::Waveshaper,
         FxType::TiltEq,
+        FxType::MultibandComp,
+        FxType::PitchShifter,
+        FxType::AmpSim,
+        FxType::Vocoder,
     ];
 }
 
@@ -485,6 +493,22 @@ pub struct TiltEqParams { pub tilt_db: f32, pub pivot_hz: f32 }
 impl Default for TiltEqParams { fn default() -> Self { Self { tilt_db: 0.0, pivot_hz: 900.0 } } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MultibandCompParams { pub low_thresh_db: f32, pub mid_thresh_db: f32, pub high_thresh_db: f32, pub ratio: f32, pub mix: f32 }
+impl Default for MultibandCompParams { fn default() -> Self { Self { low_thresh_db: -14.0, mid_thresh_db: -14.0, high_thresh_db: -16.0, ratio: 4.0, mix: 1.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PitchShifterParams { pub semitones: f32, pub mix: f32 }
+impl Default for PitchShifterParams { fn default() -> Self { Self { semitones: 0.0, mix: 1.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AmpSimParams { pub gain: f32, pub cab_hz: f32, pub mix: f32 }
+impl Default for AmpSimParams { fn default() -> Self { Self { gain: 3.5, cab_hz: 3800.0, mix: 1.0 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VocoderParams { pub carrier_hz: f32, pub mix: f32 }
+impl Default for VocoderParams { fn default() -> Self { Self { carrier_hz: 110.0, mix: 0.85 } } }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FxSlotConfig {
     pub enabled: bool,
     pub fx_type: FxType,
@@ -518,6 +542,10 @@ pub struct FxSlotConfig {
     #[serde(default)] pub comb: CombFilterParams,
     #[serde(default)] pub waveshaper: WaveshaperParams,
     #[serde(default)] pub tilt_eq: TiltEqParams,
+    #[serde(default)] pub mb_comp: MultibandCompParams,
+    #[serde(default)] pub pitch_shift: PitchShifterParams,
+    #[serde(default)] pub amp_sim: AmpSimParams,
+    #[serde(default)] pub vocoder: VocoderParams,
 }
 
 impl Default for FxSlotConfig {
@@ -555,6 +583,10 @@ impl Default for FxSlotConfig {
             comb: CombFilterParams::default(),
             waveshaper: WaveshaperParams::default(),
             tilt_eq: TiltEqParams::default(),
+            mb_comp: MultibandCompParams::default(),
+            pitch_shift: PitchShifterParams::default(),
+            amp_sim: AmpSimParams::default(),
+            vocoder: VocoderParams::default(),
         }
     }
 }

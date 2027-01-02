@@ -1787,6 +1787,14 @@ impl eframe::App for JamApp {
                     if let Some(target) = cr_action.create_automation {
                         pending_auto_target = Some(target);
                     }
+                    if let Some((sid, new_data)) = cr_action.updated_sample {
+                        self.loaded_samples.insert(sid, new_data.clone());
+                        self.audio.send(AudioCommand::LoadSampleSlot {
+                            sample_id: sid,
+                            data: new_data,
+                        });
+                        self.toast(lang.pick("Edison düzenlemesi uygulandı.", "Applied Edison edit."));
+                    }
                 }
                 ActiveTab::PianoRoll => {
                     self.piano_roll.show(

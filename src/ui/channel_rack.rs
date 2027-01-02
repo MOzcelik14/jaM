@@ -28,10 +28,11 @@ struct StepPaintState {
     target_on: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ChannelRackAction {
     pub open_piano_roll: Option<usize>,
     pub create_automation: Option<AutomationTarget>,
+    pub updated_sample: Option<(usize, Arc<SampleData>)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -46,6 +47,7 @@ pub fn show_channel_rack(
 ) -> ChannelRackAction {
     let mut open_piano_roll: Option<usize> = None;
     let mut create_automation: Option<AutomationTarget> = None;
+    let mut updated_sample: Option<(usize, Arc<SampleData>)> = None;
     let is_playing = audio.telemetry.is_playing.load(Ordering::Relaxed);
     let current_step = audio.telemetry.current_step.load(Ordering::Relaxed);
     let active_pat_idx = project.active_pattern;
@@ -283,7 +285,7 @@ pub fn show_channel_rack(
                             }
                             ui.separator();
                             ui.menu_button(
-                                lang.pick("Diğer Enstrümanlar (+16)", "More Instruments (+16)"),
+                                lang.pick("Diğer Enstrümanlar (+19)", "More Instruments (+19)"),
                                 |ui| {
                                     for kind in crate::model::channel::ExtraInstrumentKind::ALL {
                                         if ui.button(format!("[{}] {}", kind.short_tag(), kind.display_name())).clicked() {
@@ -938,12 +940,13 @@ pub fn show_channel_rack(
 
     // Inline Hardware Inspector right beneath the channel list (no empty void!)
     if *selected_channel < project.channels.len() {
-        show_channel_inspector(ui, project, audio, *selected_channel, loaded_samples, lang);
+        updated_sample = show_channel_inspector(ui, project, audio, *selected_channel, loaded_samples, lang);
     }
 
     ChannelRackAction {
         open_piano_roll,
         create_automation,
+        updated_sample,
     }
 }
 
@@ -959,10 +962,13 @@ fn show_channel_inspector(
     ch_idx: usize,
     loaded_samples: &HashMap<usize, Arc<SampleData>>,
     lang: Lang,
-) {
+) -> Option<(usize, Arc<SampleData>)> {
     let mut changed = false;
     let mut audition = false;
     let mut quick_fill: Option<u8> = None; // 0=4/4, 1=each2, 2=offbeat, 3=clear
+    let mut slicex_count: Option<usize> = None;
+    let mut detected_bpm_sync: Option<f32> = None;
+    let mut updated_sample: Option<(usize, Arc<SampleData>)> = None;
     let inspector_min_w = (ui.available_width() - 28.0).max(320.0);
 
     Frame::new()
@@ -1834,6 +1840,144 @@ fn show_channel_inspector(
                                         p.trim_end = 1.0;
                                         changed = true;
                                     }
+                                    // Slicex-style Auto-Slice transients to Piano Roll
+                                    if ui
+                                        .add_sized(
+                                            Vec2::new(76.0, 22.0),
+                                            egui::Button::new(
+                                                RichText::new("Slicex → PR")
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(BG_DEEP),
+                                            )
+                                            .fill(ACCENT_TEAL),
+                                        )
+                                        .on_hover_text(lang.pick(
+                                            "Transient'leri algılayıp Piano Roll'a otomatik dilimle (Slicex)",
+                                            "Detect transients and auto-slice onto Piano Roll (Slicex)",
+                                        ))
+                                        .clicked()
+                                    {
+                                        let onsets = crate::audio::analysis::detect_transients(sample, 0.55);
+                                        slicex_count = Some(onsets.len().clamp(4, 16));
+                                    }
+                                    // Edison-lite BPM detection button
+                                    if let Some(est_bpm) = crate::audio::analysis::estimate_bpm(sample) {
+                                        if ui
+                                            .add_sized(
+                                                Vec2::new(78.0, 22.0),
+                                                egui::Button::new(
+                                                    RichText::new(format!("~{est_bpm:.0} BPM"))
+                                                        .size(9.5)
+                                                        .color(ACCENT_ORANGE),
+                                                )
+                                                .fill(BG_ELEVATED),
+                                            )
+                                            .on_hover_text(lang.pick(
+                                                "Edison Analizi: Proje temposunu bu sample'ın BPM'ine eşitle",
+                                                "Edison Analysis: Sync project tempo to detected sample BPM",
+                                            ))
+                                            .clicked()
+                                        {
+                                            detected_bpm_sync = Some(est_bpm);
+                                        }
+                                    }
+                                });
+                                // Edison-lite destructive waveform DSP toolbar
+                                ui.add_space(3.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("EDISON:")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    let apply_edison = |op: u8, src: &SampleData| -> SampleData {
+                                        let mut l = src.samples_l.clone();
+                                        let mut r = src.samples_r.clone();
+                                        let sr = src.sample_rate.max(8000) as usize;
+                                        match op {
+                                            0 => {
+                                                // Normalize to 0.98 peak
+                                                let peak = l.iter().chain(r.iter()).fold(0.0_f32, |a, &b| a.max(b.abs()));
+                                                if peak > 1e-5 {
+                                                    let g = 0.98 / peak;
+                                                    for v in l.iter_mut().chain(r.iter_mut()) { *v *= g; }
+                                                }
+                                            }
+                                            1 => {
+                                                // Remove DC offset
+                                                let n = l.len().max(1) as f32;
+                                                let ml = l.iter().sum::<f32>() / n;
+                                                let mr = r.iter().sum::<f32>() / n;
+                                                for v in &mut l { *v -= ml; }
+                                                for v in &mut r { *v -= mr; }
+                                            }
+                                            2 => {
+                                                l.reverse();
+                                                r.reverse();
+                                            }
+                                            3 => {
+                                                // Fade-In 10 ms
+                                                let k = (sr / 100).min(l.len()).max(1);
+                                                for i in 0..k {
+                                                    let t = i as f32 / k as f32;
+                                                    l[i] *= t;
+                                                    r[i] *= t;
+                                                }
+                                            }
+                                            4 => {
+                                                // Fade-Out 50 ms
+                                                let k = (sr / 20).min(l.len()).max(1);
+                                                let start = l.len() - k;
+                                                for i in 0..k {
+                                                    let t = 1.0 - (i as f32 / k as f32);
+                                                    l[start + i] *= t;
+                                                    r[start + i] *= t;
+                                                }
+                                            }
+                                            5 => {
+                                                // +3 dB
+                                                let g = 1.4125_f32;
+                                                for v in l.iter_mut().chain(r.iter_mut()) { *v = (*v * g).clamp(-1.0, 1.0); }
+                                            }
+                                            _ => {
+                                                // -3 dB
+                                                let g = 0.7079_f32;
+                                                for v in l.iter_mut().chain(r.iter_mut()) { *v *= g; }
+                                            }
+                                        }
+                                        SampleData {
+                                            name: src.name.clone(),
+                                            samples_l: l,
+                                            samples_r: r,
+                                            sample_rate: src.sample_rate,
+                                        }
+                                    };
+                                    for (op, lbl_tr, lbl_en) in [
+                                        (0u8, "Normalize", "Normalize"),
+                                        (1, "DC Sil", "DC Fix"),
+                                        (2, "Ters", "Flip"),
+                                        (3, "Fade In", "Fade In"),
+                                        (4, "Fade Out", "Fade Out"),
+                                        (5, "+3 dB", "+3 dB"),
+                                        (6, "-3 dB", "-3 dB"),
+                                    ] {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(lang.pick(lbl_tr, lbl_en))
+                                                        .size(9.5)
+                                                        .color(TEXT_PRIMARY),
+                                                )
+                                                .fill(BG_ELEVATED),
+                                            )
+                                            .clicked()
+                                        {
+                                            let edited = Arc::new(apply_edison(op, sample));
+                                            updated_sample = Some((sid, edited));
+                                        }
+                                    }
                                 });
                             }
                         }
@@ -1844,6 +1988,29 @@ fn show_channel_inspector(
 
     if changed {
         audio.sync_channel(ch_idx, project);
+    }
+    if let Some(count) = slicex_count {
+        let pat_idx = project.active_pattern;
+        let notes = &mut project.patterns[pat_idx].piano_roll[ch_idx];
+        notes.clear();
+        let step_ticks = crate::model::TICKS_PER_STEP * 2;
+        for i in 0..count {
+            notes.push(crate::model::Note {
+                midi_note: (48 + i as u8).min(84),
+                start_tick: (i as u32) * step_ticks,
+                duration_ticks: step_ticks.saturating_sub(4).max(12),
+                velocity: 0.85,
+                slide: false,
+            });
+        }
+        if project.patterns[pat_idx].step_count < count * 2 {
+            project.patterns[pat_idx].step_count = (count * 2).min(64);
+        }
+        audio.sync_pattern(pat_idx, project);
+    }
+    if let Some(est_bpm) = detected_bpm_sync {
+        project.bpm = est_bpm.clamp(crate::model::MIN_BPM, crate::model::MAX_BPM);
+        audio.send(AudioCommand::SetBpm(project.bpm));
     }
     if let Some(fill_mode) = quick_fill {
         let pat_idx = project.active_pattern;
@@ -1869,6 +2036,7 @@ fn show_channel_inspector(
             duration_ticks: Some(96),
         });
     }
+    updated_sample
 }
 
 fn draw_waveform_preview(

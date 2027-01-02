@@ -9,13 +9,14 @@ pub mod project;
 
 pub use channel::{Channel, InstrumentKind, KickParams, SynthWaveform};
 pub use mixer::{
-    AutoFilterParams, AutoPanParams, BiquadFilterParams, BitcrusherParams, ChorusParams,
-    CombFilterParams, CompressorParams, DeEsserParams, DelaySync, Eq3BandParams, ExciterParams,
-    FilterMode, FlangerParams, FormantFilterParams, FreqShifterParams, FxSlotConfig, FxType,
-    GrossBeatParams, HaasDelayParams, HardDistortionParams, LoFiVinylParams, MixerState,
-    NoiseGateParams, PhaserParams, ReverbParams, RingModParams, SaturationParams,
-    SoftClipperParams, StereoDelayParams, StereoPanParams, SubHarmonicParams, TiltEqParams,
-    TransientShaperParams, WaveshaperParams, WidenerParams,
+    AmpSimParams, AutoFilterParams, AutoPanParams, BiquadFilterParams, BitcrusherParams,
+    ChorusParams, CombFilterParams, CompressorParams, DeEsserParams, DelaySync, Eq3BandParams,
+    ExciterParams, FilterMode, FlangerParams, FormantFilterParams, FreqShifterParams, FxSlotConfig,
+    FxType, GrossBeatParams, HaasDelayParams, HardDistortionParams, LoFiVinylParams, MixerState,
+    MultibandCompParams, NoiseGateParams, PhaserParams, PitchShifterParams, ReverbParams,
+    RingModParams, SaturationParams, SoftClipperParams, StereoDelayParams, StereoPanParams,
+    SubHarmonicParams, TiltEqParams, TransientShaperParams, VocoderParams, WaveshaperParams,
+    WidenerParams,
 };
 pub use pattern::{Note, Pattern};
 pub use playlist::{

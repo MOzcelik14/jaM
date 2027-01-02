@@ -472,6 +472,45 @@ impl PianoRollState {
                                 ui.selectable_value(&mut self.scale_guide, sc, sc.label(lang));
                             }
                         });
+                    // Scale Snap (NewTone-style pitch quantizer to active scale)
+                    if self.scale_guide != ScaleGuide::None {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(lang.pick("Gam'a Kilitle", "Scale Snap"))
+                                        .size(10.5)
+                                        .color(BG_DEEP),
+                                )
+                                .fill(ACCENT_TEAL),
+                            )
+                            .on_hover_text(lang.pick(
+                                "Tüm notaları seçili gamdaki en yakın perdeye hizalar (NewTone tarzı)",
+                                "Snaps all notes to the nearest pitch in the active scale (NewTone-style)",
+                            ))
+                            .clicked()
+                        {
+                            let notes = &mut project.patterns[pat_idx].piano_roll[*selected_channel];
+                            let root = self.scale_root;
+                            let sc = self.scale_guide;
+                            for n in notes.iter_mut() {
+                                if !sc.contains_midi(root, n.midi_note) {
+                                    for delta in 1..=6_i32 {
+                                        let up = (n.midi_note as i32 + delta).clamp(MIN_MIDI as i32, MAX_MIDI as i32) as u8;
+                                        let dn = (n.midi_note as i32 - delta).clamp(MIN_MIDI as i32, MAX_MIDI as i32) as u8;
+                                        if sc.contains_midi(root, up) {
+                                            n.midi_note = up;
+                                            break;
+                                        }
+                                        if sc.contains_midi(root, dn) {
+                                            n.midi_note = dn;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            dirty_pattern = true;
+                        }
+                    }
                     // Humanize button
                     if ui
                         .add(

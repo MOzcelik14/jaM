@@ -4,6 +4,7 @@ pub mod compressor;
 pub mod delay;
 pub mod eq;
 pub mod filter;
+pub mod fl_gaps;
 pub mod gate;
 pub mod gross_beat;
 pub mod modulation;
@@ -23,6 +24,7 @@ use bitcrusher::Bitcrusher;
 use chorus::StereoChorus;
 use compressor::StereoCompressor;
 use gate::NoiseGate;
+use fl_gaps::{AmpSimFx, MultibandCompFx, PitchShifterFx, VocoderFx};
 use gross_beat::GrossBeat;
 use modulation::{AutoPanTremolo, RingModulator, StereoFlanger, StereoPhaser};
 use studio_fx::{
@@ -262,6 +264,10 @@ pub enum FxProcessor {
     CombFilter(CombFilterFx),
     Waveshaper(WaveshaperFx),
     TiltEq(TiltEqFx),
+    MultibandComp(MultibandCompFx),
+    PitchShifter(PitchShifterFx),
+    AmpSim(AmpSimFx),
+    Vocoder(VocoderFx),
 }
 
 impl FxProcessor {
@@ -306,6 +312,10 @@ impl FxProcessor {
             FxType::CombFilter => FxProcessor::CombFilter(CombFilterFx::new(&cfg.comb, sample_rate)),
             FxType::Waveshaper => FxProcessor::Waveshaper(WaveshaperFx::new(&cfg.waveshaper)),
             FxType::TiltEq => FxProcessor::TiltEq(TiltEqFx::new(&cfg.tilt_eq, sample_rate)),
+            FxType::MultibandComp => FxProcessor::MultibandComp(MultibandCompFx::new(&cfg.mb_comp, sample_rate)),
+            FxType::PitchShifter => FxProcessor::PitchShifter(PitchShifterFx::new(&cfg.pitch_shift, sample_rate)),
+            FxType::AmpSim => FxProcessor::AmpSim(AmpSimFx::new(&cfg.amp_sim, sample_rate)),
+            FxType::Vocoder => FxProcessor::Vocoder(VocoderFx::new(&cfg.vocoder, sample_rate)),
         }
     }
 
@@ -421,6 +431,10 @@ impl FxProcessor {
             FxProcessor::CombFilter(fx) => fx.update(&cfg.comb, sample_rate),
             FxProcessor::Waveshaper(fx) => fx.update(&cfg.waveshaper),
             FxProcessor::TiltEq(fx) => fx.update(&cfg.tilt_eq, sample_rate),
+            FxProcessor::MultibandComp(fx) => fx.update(&cfg.mb_comp, sample_rate),
+            FxProcessor::PitchShifter(fx) => fx.update(&cfg.pitch_shift),
+            FxProcessor::AmpSim(fx) => fx.update(&cfg.amp_sim, sample_rate),
+            FxProcessor::Vocoder(fx) => fx.update(&cfg.vocoder, sample_rate),
             _ => {}
         }
     }
@@ -547,6 +561,10 @@ impl FxProcessor {
             FxProcessor::CombFilter(fx) => fx.process_block(left, right),
             FxProcessor::Waveshaper(fx) => fx.process_block(left, right),
             FxProcessor::TiltEq(fx) => fx.process_block(left, right),
+            FxProcessor::MultibandComp(fx) => fx.process_block(left, right),
+            FxProcessor::PitchShifter(fx) => fx.process_block(left, right),
+            FxProcessor::AmpSim(fx) => fx.process_block(left, right),
+            FxProcessor::Vocoder(fx) => fx.process_block(left, right),
         }
     }
 }

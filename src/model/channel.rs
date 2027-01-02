@@ -556,10 +556,13 @@ pub enum ExtraInstrumentKind {
     Mallet,
     NoiseRiser,
     LaserZap,
+    GranularPad,
+    ElectricBass,
+    AdditiveSynth,
 }
 
 impl ExtraInstrumentKind {
-    pub const ALL: [ExtraInstrumentKind; 16] = [
+    pub const ALL: [ExtraInstrumentKind; 19] = [
         Self::Rimshot,
         Self::RideCymbal,
         Self::CrashCymbal,
@@ -576,6 +579,9 @@ impl ExtraInstrumentKind {
         Self::Mallet,
         Self::NoiseRiser,
         Self::LaserZap,
+        Self::GranularPad,
+        Self::ElectricBass,
+        Self::AdditiveSynth,
     ];
 
     pub fn short_tag(self) -> &'static str {
@@ -596,6 +602,9 @@ impl ExtraInstrumentKind {
             Self::Mallet => "MLT",
             Self::NoiseRiser => "RSR",
             Self::LaserZap => "ZAP",
+            Self::GranularPad => "GRN",
+            Self::ElectricBass => "EBS",
+            Self::AdditiveSynth => "ADD",
         }
     }
 
@@ -617,6 +626,9 @@ impl ExtraInstrumentKind {
             Self::Mallet => "Marimba / Mallet",
             Self::NoiseRiser => "Noise Riser FX",
             Self::LaserZap => "Laser Zap FX",
+            Self::GranularPad => "Granular Pad (Granulizer)",
+            Self::ElectricBass => "Electric Bass (BooBass)",
+            Self::AdditiveSynth => "Additive Synth (Harmor)",
         }
     }
 
@@ -625,9 +637,9 @@ impl ExtraInstrumentKind {
             Self::Rimshot | Self::Woodblock => [251, 191, 36],
             Self::RideCymbal | Self::CrashCymbal | Self::TrianglePerc => [148, 163, 184],
             Self::Conga | Self::Bongo => [249, 115, 22],
-            Self::Acid303 | Self::SubSine => [244, 63, 94],
-            Self::Chip8Bit => [163, 230, 53],
-            Self::StringPad | Self::ChoirPad => [192, 132, 252],
+            Self::Acid303 | Self::SubSine | Self::ElectricBass => [244, 63, 94],
+            Self::Chip8Bit | Self::AdditiveSynth => [163, 230, 53],
+            Self::StringPad | Self::ChoirPad | Self::GranularPad => [192, 132, 252],
             Self::BellChime | Self::Mallet => [56, 189, 248],
             Self::NoiseRiser | Self::LaserZap => [45, 212, 191],
         }
@@ -662,6 +674,9 @@ impl ExtraSynthParams {
             ExtraInstrumentKind::Mallet => (2600.0, 0.48, 0.5, 1.0),
             ExtraInstrumentKind::NoiseRiser => (3200.0, 1.1, 0.5, 1.0),
             ExtraInstrumentKind::LaserZap => (2400.0, 0.22, 0.5, 1.6),
+            ExtraInstrumentKind::GranularPad => (2800.0, 1.6, 0.6, 1.0),
+            ExtraInstrumentKind::ElectricBass => (800.0, 0.45, 0.4, 1.5),
+            ExtraInstrumentKind::AdditiveSynth => (3200.0, 0.8, 0.55, 1.0),
         };
         Self { kind, tone_hz, decay, param, drive }
     }

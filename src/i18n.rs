@@ -65,6 +65,10 @@ impl Lang {
             FxType::CombFilter => self.pick("Comb Filtre (Rezonant)", "Comb Filter"),
             FxType::Waveshaper => self.pick("Waveshaper (Foldback)", "Waveshaper"),
             FxType::TiltEq => self.pick("Tilt EQ (Analog Eğim)", "Tilt EQ"),
+            FxType::MultibandComp => self.pick("Multiband Comp (Maximus)", "Multiband Comp (Maximus)"),
+            FxType::PitchShifter => self.pick("Pitch Shifter (Pitcher)", "Pitch Shifter (Pitcher)"),
+            FxType::AmpSim => self.pick("Gitar Amfisi (Hardcore)", "Amp Sim (Hardcore)"),
+            FxType::Vocoder => self.pick("Vocoder (Vocodex)", "Vocoder (Vocodex)"),
         }
     }
 

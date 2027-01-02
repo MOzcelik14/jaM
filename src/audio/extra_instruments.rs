@@ -253,6 +253,36 @@ impl ExtraVoice {
                 self.phases[0] = (self.phases[0] + f * inv_sr).fract();
                 ((self.phases[0] * TAU).sin() * self.drive).tanh() * 0.72
             }
+            ExtraInstrumentKind::GranularPad => {
+                let shimmer = (self.phases[4] * TAU).sin() * 0.015;
+                self.phases[4] = (self.phases[4] + (3.5 + self.param * 8.0) * inv_sr).fract();
+                let mut sum = 0.0_f32;
+                for i in 0..3 {
+                    let mult = 1.0 + i as f32 * 0.5 + shimmer;
+                    sum += (self.phases[i] * TAU).sin() * (0.45 / (i as f32 + 1.0));
+                    self.phases[i] = (self.phases[i] + self.freq * mult * inv_sr).fract();
+                }
+                let grain_env = 0.6 + 0.4 * (self.phases[5] * TAU).sin().abs();
+                self.phases[5] = (self.phases[5] + (9.0 + self.param * 16.0) * inv_sr).fract();
+                self.svf.process_lp(sum * grain_env) * 0.72
+            }
+            ExtraInstrumentKind::ElectricBass => {
+                let f = (self.freq * 0.5).clamp(32.0, 320.0);
+                let p = self.phases[0];
+                let raw = (p * TAU).sin() * 0.65 + (p * 2.0 - 1.0) * 0.35;
+                self.phases[0] = (p + f * inv_sr).fract();
+                ((self.svf.process_lp(raw) * self.drive).tanh()) * 0.85
+            }
+            ExtraInstrumentKind::AdditiveSynth => {
+                let mut sum = 0.0_f32;
+                let tilt = 0.4 + self.param * 0.55;
+                for h in 1..=6 {
+                    let amp = 1.0 / (h as f32).powf(2.0 - tilt);
+                    sum += (self.phases[h - 1] * TAU).sin() * amp;
+                    self.phases[h - 1] = (self.phases[h - 1] + self.freq * h as f32 * inv_sr).fract();
+                }
+                self.svf.process_lp(sum * 0.48)
+            }
         };
 
         let out = sanitize(sig * self.env * self.attack_env * self.velocity * 0.78);
